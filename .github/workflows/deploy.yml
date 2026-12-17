@@ -1,0 +1,80 @@
+name: Update DTCC Data & Deploy GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    # Twice daily on weekdays (13:00 UTC / ~8-9am ET and 23:00 UTC / ~6-7pm ET)
+    - cron: "0 13,23 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      days_back:
+        description: "Calendar days of DTCC cumulative reports to fetch"
+        required: false
+        default: "90"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Restore cached DTCC ZIP archive
+        uses: actions/cache@v4
+        with:
+          path: cache/zips
+          key: dtcc-zips-${{ github.run_id }}
+          restore-keys: |
+            dtcc-zips-
+
+      - name: Fetch DTCC SEC cumulative reports and build dashboard JSON
+        run: |
+          python scripts/build_data.py \
+            --days-back "${{ inputs.days_back || '90' }}" \
+            --cache-dir cache \
+            --out-json site/data/cds_data.json
+
+      - name: Verify generated dashboard dataset
+        run: |
+          python -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'])"
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

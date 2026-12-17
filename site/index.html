@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DTCC AI Buildout &amp; Distressed CDS Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="sidebarToggle" class="icon-btn mobile-only" aria-label="Toggle filters" title="Toggle filters">☰</button>
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>AI Buildout &amp; Distressed CDS Tracker</h1>
+          <div id="freshnessBadge" class="freshness-badge">Loading DTCC dataset…</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <nav class="tab-nav" aria-label="Dashboard Views">
+        <button class="tab-btn active" data-tab="trends" id="tabBtnTrends">Spread Trends</button>
+        <button class="tab-btn" data-tab="grid" id="tabBtnGrid">Latest Grid</button>
+      </nav>
+      <button id="themeToggle" class="icon-btn" aria-label="Toggle color theme" title="Toggle Dark/Light theme">☀️</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header-mobile mobile-only">
+        <strong>Filters &amp; Watchlist</strong>
+        <button id="sidebarClose" class="icon-btn" aria-label="Close filters">✕</button>
+      </div>
+
+      <section class="sidebar-section">
+        <h2>Data Filters</h2>
+
+        <div class="field">
+          <label for="outlierCap">Outlier cap (bps)</label>
+          <input id="outlierCap" type="number" min="200" max="25000" step="250" value="5000" />
+        </div>
+
+        <div class="field">
+          <label for="lookbackSelect">Lookback window</label>
+          <select id="lookbackSelect">
+            <option value="14">Last 14 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="45" selected>Last 45 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="0">All dates</option>
+          </select>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="hideInferred" type="checkbox" />
+          <span>Hide unsigned UFRO prints</span>
+        </label>
+
+        <label class="checkbox-row" title="DTCC caps reported block notionals (e.g. 5,000,000+), which can inflate implied upfront % on uncapped upfront payments.">
+          <input id="hideCappedUfro" type="checkbox" checked />
+          <span>Hide capped-notional UFRO prints <span class="info-pill" title="DTCC caps large block notionals (e.g. 5M+), which distorts implied upfront % when dividing uncapped upfront cash by a capped notional.">?</span></span>
+        </label>
+
+        <div class="field">
+          <label for="minPrintsTop10">Min 5Y prints for Top 10</label>
+          <input id="minPrintsTop10" type="number" min="1" max="20" step="1" value="2" />
+        </div>
+      </section>
+
+      <section class="sidebar-section">
+        <h2>Watchlist Control</h2>
+
+        <div class="radio-group" role="radiogroup" aria-label="Quick Preset">
+          <label class="radio-row">
+            <input type="radio" name="preset" value="both" checked />
+            <span>Core AI + Top 10 Worst</span>
+          </label>
+          <label class="radio-row">
+            <input type="radio" name="preset" value="core" />
+            <span>Core AI Only</span>
+          </label>
+          <label class="radio-row">
+            <input type="radio" name="preset" value="top10" />
+            <span>Top 10 Worst Only</span>
+          </label>
+        </div>
+
+        <div class="watchlist-header">
+          <span id="watchlistCountLabel">Issuer Watchlist</span>
+          <div class="watchlist-actions">
+            <button id="resetWatchlistBtn" class="text-btn" type="button">Reset</button>
+            <button id="clearWatchlistBtn" class="text-btn" type="button">Clear</button>
+          </div>
+        </div>
+
+        <div class="search-wrap">
+          <input id="issuerSearch" type="search" placeholder="Search &amp; add issuer…" autocomplete="off" />
+          <div id="issuerDropdown" class="issuer-dropdown hidden" role="listbox"></div>
+        </div>
+
+        <div id="selectedPills" class="pills-container"></div>
+      </section>
+    </aside>
+
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <main class="main-content">
+      <div id="errorBanner" class="error-banner hidden"></div>
+
+      <!-- Page 1: Spread Trends -->
+      <section id="viewTrends" class="tab-view active">
+        <div class="view-header">
+          <h2>AI Buildout &amp; Distressed — 5Y CDS Spreads</h2>
+        </div>
+
+        <div class="kpi-strip" id="kpiStrip">
+          <div class="kpi-card">
+            <span class="kpi-label">Selected Issuers</span>
+            <span class="kpi-value" id="kpiIssuers">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Matching 5Y Prints</span>
+            <span class="kpi-value" id="kpiPrints">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Widest Selected 5Y</span>
+            <span class="kpi-value" id="kpiWidest">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Core AI 5Y Median</span>
+            <span class="kpi-value" id="kpiCoreMedian">—</span>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-title">5Y Daily Median Par Spreads (bps)</div>
+          <div id="chartLine" class="chart-box"></div>
+          <div id="chartLineEmpty" class="empty-state hidden"></div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-title">Individual 5Y Execution Prints (Sized by Notional)</div>
+          <div id="chartScatter" class="chart-box chart-box-sm"></div>
+          <div id="chartScatterEmpty" class="empty-state hidden"></div>
+        </div>
+      </section>
+
+      <!-- Page 2: Latest Grid -->
+      <section id="viewGrid" class="tab-view hidden">
+        <div class="view-header">
+          <h2>Latest CDS Spreads by Issuer</h2>
+        </div>
+
+        <div class="grid-controls">
+          <div class="field">
+            <label for="primaryTenor">Primary Tenor</label>
+            <select id="primaryTenor">
+              <option value="5Y" selected>5Y</option>
+              <option value="1Y">1Y</option>
+              <option value="3Y">3Y</option>
+              <option value="7Y">7Y</option>
+              <option value="10Y">10Y</option>
+              <option value="ALL">All Tenors</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="priceMode">Headline Value</label>
+            <select id="priceMode">
+              <option value="latest" selected>Latest Print</option>
+              <option value="median">Latest Day Median</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sortGrid">Sort Grid</label>
+            <select id="sortGrid">
+              <option value="spread_desc" selected>Spread: High → Low</option>
+              <option value="spread_asc">Spread: Low → High</option>
+              <option value="alpha">Issuer A–Z</option>
+              <option value="recent">Most Recent</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cardsPerRow">Cards / Row: <span id="cardsPerRowVal">3</span></label>
+            <input id="cardsPerRow" type="range" min="2" max="5" step="1" value="3" />
+          </div>
+        </div>
+
+        <div id="cardsGrid" class="cards-grid"></div>
+        <div id="gridEmpty" class="empty-state hidden"></div>
+
+        <div class="table-section">
+          <div class="table-header">
+            <h3>All Watchlist Issuers × Tenors (Most Recent Spread in bps)</h3>
+            <button id="exportCsvBtn" class="btn-secondary" type="button">Download CSV</button>
+          </div>
+          <div class="table-wrap">
+            <table id="summaryTable">
+              <thead id="summaryTableHead"></thead>
+              <tbody id="summaryTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

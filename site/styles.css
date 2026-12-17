@@ -381,6 +381,69 @@ html, body {
   margin-bottom: 1rem;
 }
 
+.guide-banner {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.7rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.guide-banner summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: var(--text);
+  user-select: none;
+}
+
+.guide-banner[open] summary {
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.guide-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.guide-col h3 {
+  margin: 0 0 0.45rem;
+  font-size: 0.85rem;
+  color: var(--accent);
+}
+
+.guide-col ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  font-size: 0.81rem;
+  color: var(--text-muted);
+}
+
+.guide-col li strong {
+  color: var(--text);
+}
+
+.guide-col code {
+  font-family: var(--font-mono);
+  font-size: 0.77rem;
+  background: var(--bg);
+  padding: 0.08rem 0.3rem;
+  border-radius: 4px;
+  color: var(--text);
+}
+
+@media (max-width: 960px) {
+  .guide-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .kpi-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

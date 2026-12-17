@@ -364,3 +364,282 @@ def test_sec_numeric_spread_notations_and_commas(tmp_path: Path):
     assert np.isclose(by_id.loc["N2", "par_spread_bps"], 125.0)
     assert np.isclose(by_id.loc["N3", "par_spread_bps"], 295.0)
     assert np.isclose(by_id.loc["N4", "par_spread_bps"], 1250.0)
+
+
+def test_ufro_dual_branch_anchoring_and_isda_accrued(tmp_path: Path):
+    """Netflix-style 500bp unsigned UFRO resolves to ~55 bps via direct or cross-coupon anchor."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_10.csv"
+    rows = [
+        # 1. Netflix 500bp coupon unsigned UFRO: tight ~55.7 bps (wide would be ~1221 bps)
+        {
+            "UPI Underlier Name": "NETFLIX, INC.",
+            "Underlying Asset Name": "NETFLIX;INC.",
+            "Underlier ID-Leg 1": "6A521L",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "NF1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-09T17:10:01Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "624609.45031",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 2. Netflix 100bp coupon unsigned UFRO: tight ~55 bps (no direct spread needed -> cross-coupon anchor!)
+        {
+            "UPI Underlier Name": "SR NT 144A",
+            "Underlying Asset Name": "Netflix;Inc.",
+            "Underlier ID-Leg 1": "6A521L",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "NF2",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-11-02T19:26:58Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "4,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "80624.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 3. Unambiguous wide UFRO: 100bp coupon + 10.6% upfront (impossible tight branch)
+        {
+            "UPI Underlier Name": "TEST WIDE CORP",
+            "Underlying Asset Name": "TEST WIDE CORP",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "TW1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T15:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "212000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 4. Ambiguous 500bp UFRO with no direct or cross-coupon anchor -> ufro_ambiguous
+        {
+            "UPI Underlier Name": "MYSTERY CORP",
+            "Underlying Asset Name": "MYSTERY CORP",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "MY1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T15:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "360000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+    by_id = df.set_index("dissem_id")
+
+    # Cross-coupon anchor resolves both Netflix prints to ~50-65 bps
+    assert by_id.loc["NF1", "pricing_source"] == "ufro_anchored"
+    assert 45.0 <= by_id.loc["NF1", "par_spread_bps"] <= 65.0
+    assert by_id.loc["NF2", "pricing_source"] == "ufro_anchored"
+    assert 45.0 <= by_id.loc["NF2", "par_spread_bps"] <= 70.0
+    assert by_id.loc["NF1", "issuer"] == by_id.loc["NF2", "issuer"]
+
+    # 100bp coupon + 10.6% upfront cannot trade tight -> mathematically unambiguous
+    assert by_id.loc["TW1", "pricing_source"] == "ufro_unambiguous"
+    assert 360.0 <= by_id.loc["TW1", "par_spread_bps"] <= 400.0
+
+    # Unanchored 500bp dual-feasible print -> ufro_ambiguous
+    assert by_id.loc["MY1", "pricing_source"] == "ufro_ambiguous"
+
+
+def test_entity_cleaning_red6_rescue_sub_and_fisn_filters(tmp_path: Path):
+    """Verify entity priority, RED6 rescue, bond rejection, Sub suffix, and TRS exclusion."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_16.csv"
+    rows = [
+        # 1. Direct entity name in Underlying Asset Name even when UPI Underlier Name is "SR NT 144A"
+        {
+            "UPI Underlier Name": "SR NT 144A",
+            "Underlying Asset Name": "Netflix;Inc.",
+            "Underlier ID-Leg 1": "6A521L",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "E1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T14:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.006",
+            "Spread notation-Leg 1": "3",
+        },
+        # 2. Blank Underlying Asset Name + bond title, rescued via 6A521LSN1 -> prefix 6A521L
+        {
+            "UPI Underlier Name": "SR NT 144A",
+            "Underlying Asset Name": "",
+            "Underlier ID-Leg 1": "6A521LSN1",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "E2",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T14:05:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.0061",
+            "Spread notation-Leg 1": "3",
+        },
+        # 3. Subordinated CDS gets " (Sub)" suffix
+        {
+            "UPI Underlier Name": "BARCLAYS BANK PLC",
+            "Underlying Asset Name": "BARCLAYS BANK PLC",
+            "Underlier ID-Leg 1": "06DABK",
+            "UPI FISN": "NA/CDS Corp SN Sub",
+            "Dissemination Identifier": "E3",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T14:10:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.012",
+            "Spread notation-Leg 1": "3",
+        },
+        # 4. Unresolvable generic bond name "BD" with unknown ID -> dropped
+        {
+            "UPI Underlier Name": "BD",
+            "Underlying Asset Name": "US999999AA11",
+            "Underlier ID-Leg 1": "US999999AA11",
+            "UPI FISN": "NA/CDS Sov SN Sr",
+            "Dissemination Identifier": "E4",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T14:15:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.05",
+            "Spread notation-Leg 1": "3",
+        },
+        # 5. Non-CDS loan/total-return swap FISN -> dropped
+        {
+            "UPI Underlier Name": "",
+            "Underlying Asset Name": "CoreWeave Financing DDTL",
+            "Underlier ID-Leg 1": "21882EAB4",
+            "UPI FISN": "NA/Cr Sw Oth Oth Corp Cs",
+            "Dissemination Identifier": "E5",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T14:20:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.011",
+            "Spread notation-Leg 1": "3",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+    assert set(df["dissem_id"]) == {"E1", "E2", "E3"}
+    by_id = df.set_index("dissem_id")
+    assert by_id.loc["E1", "issuer"] == by_id.loc["E2", "issuer"]
+    assert by_id.loc["E1", "issuer"] == "Netflix, Inc"
+    assert by_id.loc["E3", "issuer"] == "BARCLAYS BANK PLC (Sub)"
+
+
+def test_portfolio_burst_notation3_bps_and_currency_mismatch(tmp_path: Path):
+    """Verify CDX skew burst exclusion, notation-3 >=1 bps guard, and currency mismatch guard."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_16.csv"
+    rows = [
+        # 1-3: 3 distinct issuers sharing exact ($1M, $55,983.33) UFRO on same date -> neutralized
+        {
+            "Underlying Asset Name": "Issuer Alpha",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "B1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T19:04:47Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "1,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "55983.33",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        {
+            "Underlying Asset Name": "Issuer Beta",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "B2",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T19:04:48Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "1,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "55983.33",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        {
+            "Underlying Asset Name": "Issuer Gamma",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "B3",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T19:04:49Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "1,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "55983.33",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 4: Notation 3 with >= 1.0 value ("60.56") stays 60.56 bps instead of 605,600 bps
+        {
+            "Underlying Asset Name": "Issuer Delta",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "N3B",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T12:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "4,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "60.56",
+            "Spread notation-Leg 1": "3",
+        },
+        # 5: Cross-currency UFRO (EUR notional vs USD other payment) -> not priced
+        {
+            "Underlying Asset Name": "Issuer Delta",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "FX1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-16T13:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "200000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+    by_id = df.set_index("dissem_id")
+    for bid in ("B1", "B2", "B3"):
+        assert np.isnan(by_id.loc[bid, "par_spread_bps"])
+    assert np.isclose(by_id.loc["N3B", "par_spread_bps"], 60.56)
+    assert np.isnan(by_id.loc["FX1", "par_spread_bps"])

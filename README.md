@@ -14,11 +14,12 @@ Automated static dashboard tracking single-name Credit Default Swap (CDS) prints
    - Coalesces non-empty underlier fields row-by-row and checks all underlier columns (so `Underlier ID-Leg 1` such as Oracle RED6 `6EC42L` is never skipped when `Underlying Asset Name` exists).
    - Evaluates index exclusions (`CDX`, `iTraxx`, etc.) before watchlist matching and merges case-only issuer duplicates.
    - Sorts by `Event timestamp` / `Execution Timestamp`, deduplicates `Dissemination Identifier`, supersedes `MODI`/`CORR`/`EROR`/`CANC`/`CANCEL` via `Original Dissemination Identifier`, and excludes `TERM`/`COMP` events without wiping prior `NEWT` executions.
-4. **Financial Math & Block Capping Fixes:**
-   - Fixed `normalize_coupon_bps` threshold so `25 bps` (`0.25%`) coupons are not multiplied into `2,500 bps`.
-   - Replaced the fixed-iteration solver with a safeguarded damped Newton-Raphson solver that returns `NaN` on infeasible solves instead of clamping to `1 bp` or `50,000 bps`.
-   - Preserves `is_capped` (`+` block notionals) and adds a dashboard toggle (**Hide capped-notional UFRO prints**, enabled by default) to prevent DTCC block notional capping from distorting implied UFRO spreads.
-   - Maps out-of-range tenors to `"Other"` instead of literal `"nan"`.
+4. **Institutional CDS Pricing & Data Hygiene:**
+   - Filters strictly to Single-Name CDS (`UPI FISN`), separating Subordinated (`(Sub)`) prints from Senior Unsecured benchmarks and dropping non-CDS loan/total-return swaps, custom baskets, post-priced swaps, novations (`NOVA`), and non-IMM term-loan artifacts.
+   - Resolves true issuer names from `Underlying Asset Name` + cross-CSV RED6/CUSIP6/ISIN entity lookup, eliminating generic bond titles (`BD`, `SR NT 144A`, `SHORT TERM NOTES`).
+   - Detects and strips multi-issuer CDX skew / portfolio package allocations (`>= 3` issuers sharing identical penny upfronts).
+   - Adjusts DTCC dirty `UFRO` cash payments for ISDA quarterly IMM accrued interest (`T+1`, Act/360) and resolves unsigned UFRO sign ambiguity via mathematical bounds (`ufro_unambiguous`), direct/cross-coupon issuer anchors (`ufro_anchored`), and Core AI market conventions (`ufro_prior`), hiding unanchored `ufro_ambiguous` and capped-notional UFRO prints by default.
+   - Fixed `normalize_coupon_bps`, `Spread notation-Leg 1` SEC codes (`1`/`2`/`3`/`4`), and safeguarded damped Newton-Raphson convergence.
 
 ## One-Time GitHub Pages Setup
 

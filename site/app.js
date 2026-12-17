@@ -6,9 +6,26 @@
     direct_bps: "#3b82f6",
     direct_spread: "#10b981",
     clean_price: "#f59e0b",
-    ufro_signed: "#a855f7",
-    ufro_inferred: "#f43f5e",
+    ufro_signed: "#06b6d4",
+    ufro_unambiguous: "#8b5cf6",
+    ufro_anchored: "#ec4899",
+    ufro_prior: "#eab308",
+    ufro_ambiguous: "#94a3b8",
   };
+  const SOURCE_LABELS = {
+    direct_bps: "Direct BPS",
+    direct_spread: "Direct Spread",
+    clean_price: "Clean Price",
+    ufro_signed: "UFRO (Signed)",
+    ufro_unambiguous: "UFRO (Exact)",
+    ufro_anchored: "UFRO (Anchored)",
+    ufro_prior: "UFRO (Watchlist)",
+    ufro_ambiguous: "UFRO (Ambiguous)",
+  };
+
+  function sourceLabel(srcName) {
+    return SOURCE_LABELS[srcName] || srcName;
+  }
 
   const state = {
     raw: null,
@@ -77,7 +94,7 @@
     return {
       outlierCap: Math.max(200, Number(el("outlierCap").value) || 5000),
       lookbackDays: Number(el("lookbackSelect").value) || 0,
-      hideInferred: el("hideInferred").checked,
+      hideAmbiguous: el("hideAmbiguous").checked,
       hideCappedUfro: el("hideCappedUfro").checked,
       minPrintsTop10: Math.max(1, Number(el("minPrintsTop10").value) || 2),
       preset: document.querySelector('input[name="preset"]:checked')?.value || "both",
@@ -128,14 +145,15 @@
     for (const r of state.rows) {
       if (r.spread < 0.5 || r.spread > f.outlierCap) continue;
       if (cutoffDate && r.date < cutoffDate) continue;
-      if (f.hideInferred && r.source === "ufro_inferred") continue;
-      if (f.hideCappedUfro && r.isCapped && (r.source === "ufro_signed" || r.source === "ufro_inferred")) continue;
+      if (f.hideAmbiguous && r.source === "ufro_ambiguous") continue;
+      if (f.hideCappedUfro && r.isCapped && r.source.startsWith("ufro_")) continue;
       cleanRows.push(r);
     }
 
-    // Compute Top 10 Worst on cleaned 5Y daily medians (fallback to all cleanRows)
-    const clean5y = cleanRows.filter((r) => r.tenor === "5Y");
-    const rankPool = clean5y.length ? clean5y : cleanRows;
+    // Compute Top 10 Worst on cleaned 5Y daily medians (always excluding ufro_ambiguous)
+    const trustedRows = cleanRows.filter((r) => r.source !== "ufro_ambiguous");
+    const clean5y = trustedRows.filter((r) => r.tenor === "5Y");
+    const rankPool = clean5y.length ? clean5y : trustedRows;
 
     const countsByIssuer = new Map();
     for (const r of rankPool) {
@@ -379,7 +397,7 @@
       scatTraces.push({
         type: "scatter",
         mode: "markers",
-        name: srcName,
+        name: sourceLabel(srcName),
         x: list.map((r) => new Date(r.ts * 1000).toISOString()),
         y: list.map((r) => r.spread),
         customdata: list.map((r) => [
@@ -579,7 +597,7 @@
               ${deltaHtml}
             </div>
             ${renderSparklineSvg(item.spark)}
-            <div class="card-meta">Last: ${fmtUtc(item.lastTs)} · ${cpnTxt} · ${item.trades} prints (${escapeHtml(item.source)})</div>
+            <div class="card-meta">Last: ${fmtUtc(item.lastTs)} · ${cpnTxt} · ${item.trades} prints (${escapeHtml(sourceLabel(item.source))})</div>
             ${item.strip ? `<div class="card-strip">Curve (bps): ${escapeHtml(item.strip)}</div>` : ""}
           </article>`;
         })
@@ -735,7 +753,7 @@
     el("sidebarBackdrop").addEventListener("click", closeSidebar);
 
     // Filter controls
-    for (const id of ["outlierCap", "lookbackSelect", "hideInferred", "hideCappedUfro", "minPrintsTop10"]) {
+    for (const id of ["outlierCap", "lookbackSelect", "hideAmbiguous", "hideCappedUfro", "minPrintsTop10"]) {
       el(id).addEventListener("change", renderActiveView);
     }
 

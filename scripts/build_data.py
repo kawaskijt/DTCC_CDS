@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
@@ -40,18 +41,42 @@ AI_WATCHLIST: dict[str, tuple[str, bool]] = {
 }
 
 INDEX_EXCLUDE_RE = re.compile(
-    r"\b(CDX|ITRAXX|CMBX|MCDX|ABX|LCDX|SOVX|MBX|TRX|PRIMEX|BASKET|INDEX|TRANCHE|BESPOKE)\b",
+    r"\b(?:CDX|ITRAXX|CMBX|MCDX|ABX|LCDX|SOVX|MBX|TRX|PRIMEX|BASKET|INDEX|TRANCHE|BESPOKE|DDTL|DELAYED\s+TL|TERM\s+LOAN|TL\s+B|TLB)\b",
     re.I,
 )
 
+CDS_SN_FISN_RE = re.compile(
+    r"(?=.*\bCDS\b)(?=.*\bSN\b)(?!.*\b(?:TRTN|BASKET|BSKT|IDX|INDEX|OTHR|OTH|NSTD|LN)\b)",
+    re.I,
+)
+SUB_FISN_RE = re.compile(r"\b(?:SUB|JR|MZ)\b", re.I)
+
+BOND_GARBAGE_RE = re.compile(
+    r"^(?:NO NAME OBTAINABLE|BASKET|BD|NT|BOND\b.*|NOTES?|LOAN|TRANCHE|INDEX|GOVT|TREASURY|"
+    r"(?:SR|SUB|JR|GTD|1ST|2ND|3RD|GLOBAL|SHORT TERM|MEDIUM TERM|FIXED|FLTG|VAR|CONV|SECD|UNSECD|MTN|CALL|PUT|BORROWER|REGS)\b.*|"
+    r"(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|US\$)\s+[\d.,]+.*|"
+    r"[A-Z]{2}[A-Z0-9]{9}\d|[0-9A-Z]{9}|[A-Z0-9]{6})$",
+    re.I,
+)
+PLACEHOLDER_ID_RE = re.compile(r"^XS(?:SNR|SUB|NO)REFOBL", re.I)
+DUMMY_PACKAGE_PRICES = {"0.000005", "0.000001", "9.9999999999"}
+
 TENOR_ORDER = ["1Y", "3Y", "5Y", "7Y", "10Y"]
-SOURCE_ORDER = ["direct_bps", "direct_spread", "clean_price", "ufro_signed", "ufro_inferred"]
+SOURCE_ORDER = [
+    "direct_bps",
+    "direct_spread",
+    "clean_price",
+    "ufro_signed",
+    "ufro_unambiguous",
+    "ufro_anchored",
+    "ufro_prior",
+    "ufro_ambiguous",
+]
 
 UNDERLIER_COLS = [
-    "UPI Underlier Name",
     "Underlying Asset Name",
+    "UPI Underlier Name",
     "Underlier ID-Leg 1",
-    "UPI FISN",
     "UPI Reference Entity",
     "Product name",
 ]
@@ -214,7 +239,7 @@ def solve_par_spread_vec(
     r: float = 0.042,
     recovery: float = 0.40,
 ) -> np.ndarray:
-    """Safeguarded damped Newton-Raphson solver: (Upfront %, Coupon bps, Tenor) -> Par Spread (bps).
+    """Safeguarded damped Newton-Raphson solver: (Clean Upfront %, Coupon bps, Tenor) -> Par Spread (bps).
 
     Solves g(s) = (s - c) * RPV01(s) - u = 0 with RPV01 = (1 - exp(-k*T)) / k,
     k = r + s / (1 - recovery). Returns NaN when inputs are invalid, infeasible,
@@ -249,7 +274,6 @@ def solve_par_spread_vec(
         dg = rpv01 + (s - c) * drpv01_ds
 
         step = np.where(np.abs(dg) > 1e-8, g / dg, 0.0)
-        # Damp large Newton steps to prevent overshooting into negative spreads
         max_step = np.maximum(0.5 * s, 0.05)
         step = np.clip(step, -max_step, max_step)
         s = np.clip(s - step, lo, hi)
@@ -264,6 +288,34 @@ def solve_par_spread_vec(
     res[ok] = s[ok] * 10_000.0
     out[valid] = res
     return out
+
+
+def compute_isda_accrued_pct(trade_dates: pd.Series, coupon_bps: np.ndarray) -> np.ndarray:
+    """Compute standard ISDA quarterly IMM accrued coupon fraction (T+1 cash settlement, Act/360)."""
+    acc_days = np.zeros(len(trade_dates), dtype=float)
+    date_cache: dict[date, int] = {}
+
+    for idx, dt in enumerate(trade_dates):
+        if pd.isna(dt) or not isinstance(dt, date):
+            continue
+        days = date_cache.get(dt)
+        if days is None:
+            settle = dt + timedelta(days=1)
+            y = settle.year
+            imms = (
+                date(y - 1, 12, 20),
+                date(y, 3, 20),
+                date(y, 6, 20),
+                date(y, 9, 20),
+                date(y, 12, 20),
+            )
+            prev_imm = max(d for d in imms if d <= settle)
+            days = max(0, (settle - prev_imm).days)
+            date_cache[dt] = days
+        acc_days[idx] = float(days)
+
+    cpn = np.asarray(coupon_bps, dtype=float)
+    return np.where(np.isfinite(cpn) & (cpn > 0), (cpn / 10_000.0) * (acc_days / 360.0), 0.0)
 
 
 def _to_numeric_clean(series: pd.Series) -> pd.Series:
@@ -283,35 +335,61 @@ def normalize_coupon_bps(series: pd.Series) -> pd.Series:
     return pd.Series(out, index=series.index, dtype=float)
 
 
+def _clean_entity_string(val: object) -> str | None:
+    """Clean raw DTCC entity text and reject generic bond titles, ISINs, and index labels."""
+    if not isinstance(val, str):
+        return None
+    s = val.replace(";", ", ")
+    s = re.sub(r"\s+CDS\s+(?:USD|EUR|GBP|JPY|CHF)\b.*$", "", s, flags=re.I)
+    s = re.sub(r"\s+", " ", s).strip(" -|,;.")
+    if len(s) < 2 or s.upper() in {"NAN", "NONE", "N/A", "NA", "OTHER", "NULL"}:
+        return None
+    if BOND_GARBAGE_RE.match(s) or INDEX_EXCLUDE_RE.search(s):
+        return None
+    return s
+
+
+def _extract_id_keys(raw_id: object) -> list[str]:
+    """Extract normalized lookup keys (full ID ahead of 6-char RED6/CUSIP6 prefix) from Underlier ID."""
+    if not isinstance(raw_id, str):
+        return []
+    keys: list[str] = []
+    for part in raw_id.split(";"):
+        p = part.strip().upper()
+        if not p or PLACEHOLDER_ID_RE.match(p):
+            continue
+        keys.append(f"FULL:{p}")
+        if re.match(r"^(?:US|CA)[A-Z0-9]{9}\d$", p):
+            keys.append(f"PREFIX6:{p[2:8]}")
+        elif re.match(r"^[A-Z0-9]{9}$", p):
+            keys.append(f"PREFIX6:{p[:6]}")
+        elif re.match(r"^[A-Z0-9]{6}$", p):
+            keys.append(f"PREFIX6:{p}")
+    return keys
+
+
+def _match_watchlist(text: str) -> tuple[str, bool] | None:
+    """Return (canonical_label, wide_default) if text matches AI_WATCHLIST, else None."""
+    for label, (pattern, wide_flag) in AI_WATCHLIST.items():
+        if re.search(pattern, text, flags=re.IGNORECASE):
+            return label, wide_flag
+    return None
+
+
 def clean_issuer_name(primary: str | float | None, blob: str | float | None) -> tuple[str | None, bool, bool]:
     """Resolve canonical issuer name, wide_default flag, and core AI watchlist membership."""
     blob_str = "" if blob is None or (isinstance(blob, float) and np.isnan(blob)) else str(blob)
     if INDEX_EXCLUDE_RE.search(blob_str):
         return None, True, False
 
-    for label, (pattern, wide_flag) in AI_WATCHLIST.items():
-        if re.search(pattern, blob_str, flags=re.IGNORECASE):
-            return label, wide_flag, True
+    wl = _match_watchlist(blob_str)
+    if wl is not None:
+        return wl[0], wl[1], True
 
-    name = re.sub(r"\s+", " ", "" if primary is None or (isinstance(primary, float) and np.isnan(primary)) else str(primary))
-    name = name.strip(" -|,;.")
-    if not name or name.upper() in {"NAN", "NONE", "N/A", "NA", "OTHER"}:
+    name = _clean_entity_string(primary)
+    if name is None:
         return None, True, False
     return name, True, False
-
-
-def _coalesce_nonempty(raw: pd.DataFrame, cols_map: dict[str, str], names: list[str]) -> pd.Series:
-    """Return first non-empty string across candidate column names per row."""
-    result = pd.Series(np.nan, index=raw.index, dtype="object")
-    for name in names:
-        col = cols_map.get(name.lower())
-        if col is None:
-            continue
-        vals = raw[col].astype("object").where(raw[col].notna(), np.nan)
-        cleaned = vals.map(lambda v: v.strip() if isinstance(v, str) else v)
-        cleaned = cleaned.replace({"": np.nan, "nan": np.nan, "NaN": np.nan, "None": np.nan})
-        result = result.fillna(cleaned)
-    return result
 
 
 def _get_col(raw: pd.DataFrame, cols_map: dict[str, str], *names: str) -> pd.Series:
@@ -323,24 +401,330 @@ def _get_col(raw: pd.DataFrame, cols_map: dict[str, str], *names: str) -> pd.Ser
     return pd.Series(np.nan, index=raw.index, dtype="object")
 
 
-def _unify_issuer_case(df: pd.DataFrame) -> pd.DataFrame:
-    """Merge case-only duplicates for non-watchlist issuers using the most frequent observed form."""
+def _resolve_issuers_two_pass(df: pd.DataFrame) -> pd.DataFrame:
+    """Resolve canonical entity names across all rows using direct match + cross-CSV ID lookup."""
+    asset = df["asset_name"].fillna("").astype(str)
+    upi_name = df["upi_underlier"].fillna("").astype(str)
+    uid = df["underlier_id"].fillna("").astype(str)
+    ref_ent = df["ref_entity"].fillna("").astype(str)
+    prod_name = df["product_name"].fillna("").astype(str)
+
+    blob = asset + " | " + upi_name + " | " + uid + " | " + ref_ent + " | " + prod_name
+    not_index = ~blob.str.contains(INDEX_EXCLUDE_RE, na=False)
+    df = df[not_index].copy()
     if df.empty:
         return df
-    non_core = df.loc[~df["is_core"], "issuer"]
+
+    blob = blob[not_index]
+    n = len(df)
+    issuers: list[str | None] = [None] * n
+    wide_defaults = np.ones(n, dtype=bool)
+    is_cores = np.zeros(n, dtype=bool)
+
+    asset_clean = [_clean_entity_string(v) for v in df["asset_name"].tolist()]
+    upi_clean = [_clean_entity_string(v) for v in df["upi_underlier"].tolist()]
+    ref_clean = [_clean_entity_string(v) for v in df["ref_entity"].tolist()]
+    blob_list = blob.tolist()
+
+    for idx in range(n):
+        wl = _match_watchlist(blob_list[idx])
+        if wl is not None:
+            issuers[idx], wide_defaults[idx] = wl
+            is_cores[idx] = True
+            continue
+        direct = asset_clean[idx] or upi_clean[idx] or ref_clean[idx]
+        if direct is not None:
+            issuers[idx] = direct
+
+    # Build cross-CSV majority-vote Underlier ID -> Entity Name dictionary
+    votes: dict[str, Counter[str]] = defaultdict(Counter)
+    uid_list = df["underlier_id"].tolist()
+    for idx, resolved_name in enumerate(issuers):
+        if resolved_name is not None:
+            for key in _extract_id_keys(uid_list[idx]):
+                votes[key][resolved_name] += 1
+    id_lookup = {k: cnt.most_common(1)[0][0] for k, cnt in votes.items()}
+
+    # Second pass: rescue rows whose bond description lacked an entity name via RED6/CUSIP6/ISIN
+    for idx in range(n):
+        if issuers[idx] is not None:
+            continue
+        rescued = next((id_lookup[k] for k in _extract_id_keys(uid_list[idx]) if k in id_lookup), None)
+        if rescued is None:
+            continue
+        wl = _match_watchlist(rescued)
+        if wl is not None:
+            issuers[idx], wide_defaults[idx] = wl
+            is_cores[idx] = True
+        else:
+            issuers[idx] = rescued
+
+    df["issuer"] = issuers
+    df["wide_default"] = wide_defaults
+    df["is_core"] = is_cores
+    df = df[df["issuer"].notna()].copy()
+    if df.empty:
+        return df
+
+    # Separate subordinated CDS prints from Senior Unsecured benchmarks
+    sub_mask = df["is_sub"].astype(bool)
+    if sub_mask.any():
+        df.loc[sub_mask, "issuer"] = df.loc[sub_mask, "issuer"].astype(str) + " (Sub)"
+        df.loc[sub_mask, "is_core"] = False
+
+    return _unify_issuer_case(df)
+
+
+def _unify_issuer_case(df: pd.DataFrame) -> pd.DataFrame:
+    """Merge case and punctuation duplicates for non-watchlist issuers using the most frequent form."""
+    if df.empty:
+        return df
+    non_core = df[~df["is_core"]]
     if non_core.empty:
         return df
 
-    counts = non_core.value_counts()
-    canonical_by_upper: dict[str, str] = {}
-    for name, _cnt in counts.items():
-        key = name.upper()
-        if key not in canonical_by_upper:
-            canonical_by_upper[key] = name
+    def _canon_key(name: str, is_sub: bool) -> tuple[bool, str]:
+        base = name[:-6] if is_sub and name.endswith(" (Sub)") else name
+        norm = re.sub(r"[^A-Z0-9&]+", " ", base.upper().replace(".", "")).strip()
+        return (is_sub, norm or base.upper())
+
+    counts = non_core.groupby(["issuer", "is_sub"]).size().sort_values(ascending=False)
+    canonical_map: dict[tuple[bool, str], str] = {}
+    for (name, is_sub), _cnt in counts.items():
+        k = _canon_key(str(name), bool(is_sub))
+        if k not in canonical_map:
+            canonical_map[k] = str(name)
 
     mask = ~df["is_core"]
-    df.loc[mask, "issuer"] = df.loc[mask, "issuer"].map(lambda s: canonical_by_upper.get(s.upper(), s))
+    df.loc[mask, "issuer"] = [
+        canonical_map.get(_canon_key(str(nm), bool(sb)), str(nm))
+        for nm, sb in zip(df.loc[mask, "issuer"], df.loc[mask, "is_sub"])
+    ]
     return df
+
+
+def _filter_portfolio_bursts(df: pd.DataFrame) -> pd.DataFrame:
+    """Neutralize multi-issuer CDX skew / basket package allocations from single-name pricing."""
+    if df.empty:
+        return df
+
+    # 1. Equal-penny UFRO bursts: >= 3 distinct issuers sharing (trade_date, notional, other_pmt)
+    ufro_mask = (
+        df["other_pmt"].notna()
+        & (df["other_pmt"] > 0)
+        & df["notional"].notna()
+        & (df["notional"] > 0)
+        & df["trade_date"].notna()
+    )
+    if ufro_mask.any():
+        ufro_df = df.loc[ufro_mask, ["issuer", "trade_date"]].copy()
+        ufro_df["_not"] = np.round(df.loc[ufro_mask, "notional"].values, 0)
+        ufro_df["_pmt"] = np.round(df.loc[ufro_mask, "other_pmt"].values, 2)
+        issuer_cnt = ufro_df.groupby(["trade_date", "_not", "_pmt"])["issuer"].transform("nunique")
+        burst_idx = ufro_df.index[issuer_cnt >= 3]
+        if len(burst_idx) > 0:
+            df.loc[burst_idx, "other_pmt"] = np.nan
+
+    # 2. Simultaneous direct-spread bursts: >= 4 distinct issuers sharing (5min bucket, notional, spread)
+    spr_mask = (
+        df["spread_raw"].notna()
+        & (df["spread_raw"] > 0)
+        & df["notional"].notna()
+        & (df["notional"] > 0)
+        & df["exec_ts"].notna()
+    )
+    if spr_mask.any():
+        spr_df = df.loc[spr_mask, ["issuer"]].copy()
+        spr_df["_bucket"] = df.loc[spr_mask, "exec_ts"].dt.floor("5min").values
+        spr_df["_not"] = np.round(df.loc[spr_mask, "notional"].values, 0)
+        spr_df["_spr"] = np.round(df.loc[spr_mask, "spread_raw"].values, 5)
+        issuer_cnt = spr_df.groupby(["_bucket", "_not", "_spr"])["issuer"].transform("nunique")
+        burst_idx = spr_df.index[issuer_cnt >= 4]
+        if len(burst_idx) > 0:
+            df.loc[burst_idx, "spread_raw"] = np.nan
+
+    return df
+
+
+def _resolve_ufro_spreads(
+    df: pd.DataFrame,
+    par_bps: np.ndarray,
+    src: np.ndarray,
+    m_already_priced: np.ndarray,
+    risk_free_rate: float,
+    recovery: float,
+) -> None:
+    """Resolve UFRO prints using ISDA accrued adjustment, dual-branch bounds, and issuer anchors."""
+    notional = df["notional"].fillna(0.0).values
+    notional_ccy = df["notional_ccy"].values
+    other_pmt_ccy = df["other_pmt_ccy"].values
+    ccy_ok = np.array(
+        [
+            (";" not in oc) and (nc == "" or oc == "" or nc == oc)
+            for nc, oc in zip(notional_ccy, other_pmt_ccy)
+        ],
+        dtype=bool,
+    )
+
+    m_ufro = (
+        (~m_already_priced)
+        & df["other_pmt"].notna().values
+        & (df["other_pmt"].fillna(0.0).values != 0.0)
+        & (notional >= 50_000.0)
+        & df["other_pmt_type"].isin(["", "UFRO", "UPFR"]).values
+        & ccy_ok
+    )
+    if not m_ufro.any():
+        return
+
+    coupon_arr = df["coupon_bps"].values
+    tenor_arr = df["tenor_yrs"].values
+    acc_pct = compute_isda_accrued_pct(df["trade_date"], coupon_arr)
+
+    ufro_idx = np.where(m_ufro)[0]
+    raw_upf = df["other_pmt"].values[ufro_idx] / notional[ufro_idx]
+
+    neg_mask = raw_upf < 0
+    if neg_mask.any():
+        neg_i = ufro_idx[neg_mask]
+        clean_u = raw_upf[neg_mask] + acc_pct[neg_i]
+        solved = solve_par_spread_vec(
+            clean_u, coupon_arr[neg_i], tenor_arr[neg_i], r=risk_free_rate, recovery=recovery
+        )
+        ok = np.isfinite(solved)
+        par_bps[neg_i[ok]] = solved[ok]
+        src[neg_i[ok]] = "ufro_signed"
+
+    pos_mask = raw_upf > 0
+    if not pos_mask.any():
+        return
+
+    pos_i = ufro_idx[pos_mask]
+    u_pos = raw_upf[pos_mask]
+    s_plus = solve_par_spread_vec(
+        u_pos + acc_pct[pos_i], coupon_arr[pos_i], tenor_arr[pos_i], r=risk_free_rate, recovery=recovery
+    )
+    s_minus = solve_par_spread_vec(
+        -u_pos + acc_pct[pos_i], coupon_arr[pos_i], tenor_arr[pos_i], r=risk_free_rate, recovery=recovery
+    )
+
+    fin_plus = np.isfinite(s_plus)
+    fin_minus = np.isfinite(s_minus)
+    pos_cpn = coupon_arr[pos_i]
+    high_cpn_uncertain = np.isfinite(pos_cpn) & (pos_cpn >= 300.0) & (u_pos <= 0.28)
+
+    only_plus = fin_plus & (~fin_minus) & (~high_cpn_uncertain)
+    if only_plus.any():
+        par_bps[pos_i[only_plus]] = s_plus[only_plus]
+        src[pos_i[only_plus]] = "ufro_unambiguous"
+
+    only_minus = (~fin_plus) & fin_minus
+    if only_minus.any():
+        par_bps[pos_i[only_minus]] = s_minus[only_minus]
+        src[pos_i[only_minus]] = "ufro_unambiguous"
+
+    both_ok = (fin_plus & fin_minus) | (fin_plus & (~fin_minus) & high_cpn_uncertain)
+    if not both_ok.any():
+        return
+
+    # Tier 1 anchors: median of direct / signed / uncapped unambiguous prints (>= $50k notional).
+    # Prefer recent prints within 45 days of max_exec_ts; fall back to older prints only if needed.
+    anchor_sources = {"direct_bps", "direct_spread", "clean_price", "ufro_signed"}
+    is_capped = df["is_capped"].values
+    tier1_base = (
+        (np.isin(src, list(anchor_sources)) | ((src == "ufro_unambiguous") & (~is_capped)))
+        & (notional >= 50_000.0)
+        & np.isfinite(tenor_arr)
+        & (tenor_arr >= 1.5)
+        & np.isfinite(par_bps)
+        & (par_bps >= 0.5)
+        & (par_bps <= 5_000.0)
+    )
+    anchors: dict[str, float] = {}
+    if tier1_base.any():
+        max_ts = df["exec_ts"].max()
+        recent_mask = tier1_base & (df["exec_ts"] >= (max_ts - pd.Timedelta(days=45))).values
+        if recent_mask.any():
+            t1_rec = pd.DataFrame({"issuer": df["issuer"].values[recent_mask], "s": par_bps[recent_mask]})
+            anchors.update(t1_rec.groupby("issuer")["s"].median().to_dict())
+        older_mask = tier1_base & (~np.isin(df["issuer"].values, list(anchors.keys())))
+        if older_mask.any():
+            t1_old = pd.DataFrame({"issuer": df["issuer"].values[older_mask], "s": par_bps[older_mask]})
+            old_stats = t1_old.groupby("issuer")["s"].agg(["count", "median"])
+            for iss, row in old_stats[old_stats["count"] >= 2].iterrows():
+                anchors[str(iss)] = float(row["median"])
+
+    # Tier 2 cross-coupon anchors for issuers without Tier 1 anchors
+    dual_i = pos_i[both_ok]
+    dual_plus = s_plus[both_ok]
+    dual_minus = s_minus[both_ok]
+    dual_df = pd.DataFrame(
+        {
+            "idx": dual_i,
+            "issuer": df["issuer"].values[dual_i],
+            "cpn": np.round(coupon_arr[dual_i]).astype(float),
+            "s_plus": dual_plus,
+            "s_minus": dual_minus,
+            "capped": is_capped[dual_i],
+        }
+    )
+    t2_pool = dual_df[
+        (~dual_df["capped"])
+        & (~dual_df["issuer"].isin(anchors))
+        & dual_df["cpn"].notna()
+        & np.isfinite(dual_df["s_minus"])
+    ]
+    for issuer, grp in t2_pool.groupby("issuer"):
+        by_cpn = grp.groupby("cpn")[["s_minus", "s_plus"]].median()
+        if len(by_cpn) < 2:
+            continue
+        c_low, c_high = by_cpn.index.min(), by_cpn.index.max()
+        if c_high - c_low < 50:
+            continue
+        m_low, p_low = float(by_cpn.loc[c_low, "s_minus"]), float(by_cpn.loc[c_low, "s_plus"])
+        m_high, p_high = float(by_cpn.loc[c_high, "s_minus"]), float(by_cpn.loc[c_high, "s_plus"])
+        best_diff = float("inf")
+        best_geom = None
+        for a in (m_low, p_low):
+            for b in (m_high, p_high):
+                if a > 0 and b > 0:
+                    diff = abs(float(np.log(a / b)))
+                    if diff < best_diff:
+                        best_diff = diff
+                        best_geom = float(np.sqrt(a * b))
+        if best_geom is not None and best_diff <= float(np.log(1.6)):
+            anchors[str(issuer)] = best_geom
+
+    is_core_arr = df["is_core"].values
+    wide_arr = df["wide_default"].values
+
+    for row_idx, sp, sm in zip(dual_i, dual_plus, dual_minus):
+        issuer = str(df["issuer"].iloc[row_idx])
+        if issuer in anchors and np.isfinite(sp) and sp > 0 and np.isfinite(sm) and sm > 0:
+            anc = anchors[issuer]
+            par_bps[row_idx] = sm if abs(np.log(sm / anc)) <= abs(np.log(sp / anc)) else sp
+            src[row_idx] = "ufro_anchored"
+        elif issuer in anchors and np.isfinite(sp) and sp > 0 and not np.isfinite(sm):
+            # 500bp <= 28% upfront where tight branch hit 0 bps boundary: accept wide only if near anchor
+            if anchors[issuer] >= 300.0:
+                par_bps[row_idx] = sp
+                src[row_idx] = "ufro_anchored"
+            else:
+                par_bps[row_idx] = sp
+                src[row_idx] = "ufro_ambiguous"
+        elif bool(is_core_arr[row_idx]):
+            if bool(wide_arr[row_idx]) or not np.isfinite(sm):
+                par_bps[row_idx] = sp
+            else:
+                par_bps[row_idx] = sm
+            src[row_idx] = "ufro_prior"
+        else:
+            cpn = coupon_arr[row_idx]
+            if np.isfinite(cpn) and cpn >= 300.0 and np.isfinite(sm):
+                par_bps[row_idx] = sm
+            else:
+                par_bps[row_idx] = sp
+            src[row_idx] = "ufro_ambiguous"
 
 
 def parse_all_cds_csvs(
@@ -361,38 +745,45 @@ def parse_all_cds_csvs(
             continue
 
         cols_map = {c.strip().lower(): c for c in raw.columns}
-        primary = _coalesce_nonempty(raw, cols_map, UNDERLIER_COLS)
 
-        blob_parts = []
-        for col_name in UNDERLIER_COLS:
-            col = cols_map.get(col_name.lower())
-            if col is not None:
-                blob_parts.append(raw[col].fillna("").astype(str))
-        if blob_parts:
-            blob = blob_parts[0]
-            for part in blob_parts[1:]:
-                blob = blob + " | " + part
-        else:
-            blob = pd.Series("", index=raw.index)
+        # Filter to Single-Name CDS instruments (allow empty UPI FISN for synthetic test fixtures)
+        upi_fisn = _get_col(raw, cols_map, "UPI FISN").fillna("").astype(str).str.strip()
+        is_sn_cds = (upi_fisn == "") | upi_fisn.str.contains(CDS_SN_FISN_RE, na=False)
 
-        pairs = pd.DataFrame({"p": primary, "b": blob})
-        uniq = pairs.drop_duplicates()
-        mapped = [clean_issuer_name(r.p, r.b) for r in uniq.itertuples(index=False)]
-        uniq = uniq.assign(
-            issuer=[m[0] for m in mapped],
-            wide_default=[m[1] for m in mapped],
-            is_core=[m[2] for m in mapped],
+        custom_basket = (
+            _get_col(raw, cols_map, "Custom basket indicator").fillna("").astype(str).str.strip().str.lower()
+            == "true"
         )
-        resolved = pairs.merge(uniq, on=["p", "b"], how="left")
-        mask = resolved["issuer"].notna().values
+        post_priced = (
+            _get_col(raw, cols_map, "Post-priced swap indicator").fillna("").astype(str).str.strip().str.lower()
+            == "true"
+        )
+        id_src_bad = (
+            _get_col(raw, cols_map, "Underlier ID source-Leg 1")
+            .fillna("")
+            .astype(str)
+            .str.contains(r"INDEX|BASKET", case=False, na=False)
+        )
+        pkg_dummy = (
+            _get_col(raw, cols_map, "Package transaction price")
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .isin(DUMMY_PACKAGE_PRICES)
+        )
+
+        mask = (is_sn_cds & (~custom_basket) & (~post_priced) & (~id_src_bad) & (~pkg_dummy)).values
         if not mask.any():
             continue
 
         sub = pd.DataFrame(
             {
-                "issuer": resolved.loc[mask, "issuer"].values,
-                "wide_default": resolved.loc[mask, "wide_default"].values,
-                "is_core": resolved.loc[mask, "is_core"].values,
+                "asset_name": _get_col(raw, cols_map, "Underlying Asset Name")[mask].astype("object").values,
+                "upi_underlier": _get_col(raw, cols_map, "UPI Underlier Name")[mask].astype("object").values,
+                "underlier_id": _get_col(raw, cols_map, "Underlier ID-Leg 1")[mask].astype("object").values,
+                "ref_entity": _get_col(raw, cols_map, "UPI Reference Entity")[mask].astype("object").values,
+                "product_name": _get_col(raw, cols_map, "Product name")[mask].astype("object").values,
+                "is_sub": upi_fisn[mask].str.contains(SUB_FISN_RE, na=False).values,
                 "dissem_id": _get_col(raw, cols_map, "Dissemination Identifier")[mask].astype("object").values,
                 "orig_id": _get_col(raw, cols_map, "Original Dissemination Identifier")[mask].astype("object").values,
                 "action": (
@@ -421,6 +812,14 @@ def parse_all_cds_csvs(
                     _get_col(raw, cols_map, "Expiration Date")[mask], errors="coerce", utc=True
                 ).values,
                 "notional_raw": _get_col(raw, cols_map, "Notional amount-Leg 1")[mask].values,
+                "notional_ccy": (
+                    _get_col(raw, cols_map, "Notional currency-Leg 1")[mask]
+                    .fillna("")
+                    .astype(str)
+                    .str.strip()
+                    .str.upper()
+                    .values
+                ),
                 "coupon_bps": normalize_coupon_bps(_get_col(raw, cols_map, "Fixed rate-Leg 1")[mask]).values,
                 "price": _to_numeric_clean(_get_col(raw, cols_map, "Price")[mask]).values,
                 "price_unit": (
@@ -430,21 +829,31 @@ def parse_all_cds_csvs(
                     .str.strip()
                     .values
                 ),
-                "spread_raw": _to_numeric_clean(
-                    _get_col(raw, cols_map, "Spread-Leg 1")[mask]
-                ).values,
+                "spread_raw": _to_numeric_clean(_get_col(raw, cols_map, "Spread-Leg 1")[mask]).values,
                 "spread_unit": (
-                    _get_col(raw, cols_map, "Spread notation-Leg 1", "Spread unit of measure-Leg 1", "Spread unit of measure")[mask]
+                    _get_col(
+                        raw,
+                        cols_map,
+                        "Spread notation-Leg 1",
+                        "Spread unit of measure-Leg 1",
+                        "Spread unit of measure",
+                    )[mask]
                     .fillna("")
                     .astype(str)
                     .str.strip()
                     .values
                 ),
-                "other_pmt": _to_numeric_clean(
-                    _get_col(raw, cols_map, "Other payment amount")[mask]
-                ).values,
+                "other_pmt": _to_numeric_clean(_get_col(raw, cols_map, "Other payment amount")[mask]).values,
                 "other_pmt_type": (
                     _get_col(raw, cols_map, "Other payment type")[mask]
+                    .fillna("")
+                    .astype(str)
+                    .str.strip()
+                    .str.upper()
+                    .values
+                ),
+                "other_pmt_ccy": (
+                    _get_col(raw, cols_map, "Other payment currency")[mask]
                     .fillna("")
                     .astype(str)
                     .str.strip()
@@ -464,7 +873,6 @@ def parse_all_cds_csvs(
     df["event_ts"] = pd.to_datetime(df["event_ts"], utc=True, errors="coerce")
     df["exp_dt"] = pd.to_datetime(df["exp_dt"], utc=True, errors="coerce")
 
-    # Clean dissemination IDs
     for id_col in ("dissem_id", "orig_id"):
         df[id_col] = df[id_col].map(lambda v: v.strip() if isinstance(v, str) else v)
         df[id_col] = df[id_col].replace({"": np.nan, "nan": np.nan, "NaN": np.nan, "None": np.nan})
@@ -479,21 +887,31 @@ def parse_all_cds_csvs(
     df = pd.concat([df_with_id, df_no_id], ignore_index=True).drop(columns=["_sort_ts"])
 
     # Lifecycle filtering: EROR/CANC/CANCEL/MODI/CORR supersede their orig_id.
-    # TERM & COMP are excluded as pricing prints without wiping prior NEWT prints.
+    # TERM/COMP/ETRM/NOVA are excluded as non-price-forming without wiping prior NEWT prints.
     supersede_actions = {"EROR", "CANC", "CANCEL", "MODI", "CORR"}
     drop_actions = {"EROR", "CANC", "CANCEL", "TERM"}
+    drop_events = {"COMP", "ETRM", "NOVA"}
     superseded_ids = set(df.loc[df["action"].isin(supersede_actions), "orig_id"].dropna())
 
     keep_mask = (
         ~df["dissem_id"].isin(superseded_ids)
         & ~df["action"].isin(drop_actions)
-        & (df["event_type"] != "COMP")
+        & ~df["event_type"].isin(drop_events)
     )
     df = df[keep_mask].copy()
     if df.empty:
         return df
 
-    df = _unify_issuer_case(df)
+    df = _resolve_issuers_two_pass(df)
+    if df.empty:
+        return df
+
+    # Require standard IMM expiration date (20th of Mar/Jun/Sep/Dec) OR explicit fixed coupon
+    # to filter out misclassified non-IMM Term Loan swaps (e.g. exp 2032-12-03, coupon NaN).
+    is_imm_exp = df["exp_dt"].dt.day.eq(20) & df["exp_dt"].dt.month.isin([3, 6, 9, 12])
+    df = df[is_imm_exp | df["coupon_bps"].notna()].copy()
+    if df.empty:
+        return df
 
     df["is_capped"] = df["notional_raw"].astype(str).str.contains(r"\+", na=False)
     df["notional"] = pd.to_numeric(
@@ -508,6 +926,8 @@ def parse_all_cds_csvs(
     )
     df["tenor_bucket"] = bucket.astype("object").fillna("Other")
     df["trade_date"] = df["exec_ts"].dt.date
+
+    df = _filter_portfolio_bursts(df)
 
     # Vectorized spread resolution
     n = len(df)
@@ -529,8 +949,9 @@ def parse_all_cds_csvs(
     is_monetary_spread = spread_unit.str.contains(MONETARY_UNIT_RE, na=False).values
     m_spr = (~m_bps) & (~is_monetary_spread) & np.isfinite(spread_vals) & (spread_vals > 0)
     if m_spr.any():
-        sr = spread_vals[m_spr]
-        su = spread_unit.iloc[m_spr]
+        spr_idx = np.where(m_spr)[0]
+        sr = spread_vals[spr_idx]
+        su = spread_unit.iloc[spr_idx]
         is_bps_unit = su.str.contains(BPS_UNIT_RE, na=False).values
         is_dec_unit = su.str.contains(DEC_UNIT_RE, na=False).values
         is_pct_unit = su.str.contains(PCT_UNIT_RE, na=False).values
@@ -539,12 +960,20 @@ def parse_all_cds_csvs(
             sr,
             np.where(
                 is_dec_unit,
-                sr * 10_000.0,
+                np.where(sr < 1.0, sr * 10_000.0, sr),
                 np.where(is_pct_unit, sr * 100.0, np.where(sr < 1.0, sr * 10_000.0, sr)),
             ),
         )
-        par_bps[m_spr] = resolved_spr
-        src[m_spr] = "direct_spread"
+        # Guard against points-upfront/100 misreported in Spread-Leg 1 when coupon is blank and UFRO > 1.5%
+        upf_ratio = df["other_pmt"].fillna(0.0).values[spr_idx] / np.maximum(df["notional"].fillna(0.0).values[spr_idx], 1.0)
+        looks_like_pts_upfront = (
+            np.isnan(df["coupon_bps"].values[spr_idx])
+            & (upf_ratio > 0.015)
+            & (resolved_spr <= (upf_ratio * 100.0 + 3.0))
+        )
+        valid_spr = spr_idx[~looks_like_pts_upfront]
+        par_bps[valid_spr] = resolved_spr[~looks_like_pts_upfront]
+        src[valid_spr] = "direct_spread"
 
     is_monetary_unit = price_unit.str.contains(MONETARY_UNIT_RE, na=False).values
     is_pct_or_blank = (price_unit == "").values | price_unit.str.contains(PCT_UNIT_RE, na=False).values
@@ -557,35 +986,27 @@ def parse_all_cds_csvs(
     )
     if m_px.any():
         upf_px = (100.0 - df.loc[m_px, "price"].values) / 100.0
-        par_bps[m_px] = solve_par_spread_vec(
+        solved_px = solve_par_spread_vec(
             upf_px,
             df.loc[m_px, "coupon_bps"].values,
             df.loc[m_px, "tenor_yrs"].values,
             r=risk_free_rate,
             recovery=recovery,
         )
-        src[m_px] = "clean_price"
+        px_idx = np.where(m_px)[0]
+        ok_px = np.isfinite(solved_px)
+        par_bps[px_idx[ok_px]] = solved_px[ok_px]
+        src[px_idx[ok_px]] = "clean_price"
 
-    m_ufro = (
-        (~m_bps)
-        & (~m_spr)
-        & (~m_px)
-        & df["other_pmt"].notna().values
-        & (df["notional"].fillna(0).values > 0)
-        & df["other_pmt_type"].isin(["", "UFRO", "UPFR"]).values
+    m_already_priced = np.isfinite(par_bps)
+    _resolve_ufro_spreads(
+        df=df,
+        par_bps=par_bps,
+        src=src,
+        m_already_priced=m_already_priced,
+        risk_free_rate=risk_free_rate,
+        recovery=recovery,
     )
-    if m_ufro.any():
-        raw_upf = df.loc[m_ufro, "other_pmt"].values / df.loc[m_ufro, "notional"].values
-        wide_flag = df.loc[m_ufro, "wide_default"].values.astype(bool)
-        adj_upf = np.where((raw_upf > 0) & (~wide_flag), -raw_upf, raw_upf)
-        par_bps[m_ufro] = solve_par_spread_vec(
-            adj_upf,
-            df.loc[m_ufro, "coupon_bps"].values,
-            df.loc[m_ufro, "tenor_yrs"].values,
-            r=risk_free_rate,
-            recovery=recovery,
-        )
-        src[m_ufro] = np.where(raw_upf < 0, "ufro_signed", "ufro_inferred")
 
     df["par_spread_bps"] = par_bps
     df["pricing_source"] = src

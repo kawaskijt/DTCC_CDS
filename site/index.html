@@ -59,9 +59,9 @@
           </select>
         </div>
 
-        <label class="checkbox-row">
-          <input id="hideInferred" type="checkbox" />
-          <span>Hide unsigned UFRO prints</span>
+        <label class="checkbox-row" title="Hides unsigned upfront (UFRO) prints where no direct spread, cross-coupon match, mathematical bound, or watchlist prior could prove whether the trade was wide or tight of the coupon.">
+          <input id="hideAmbiguous" type="checkbox" checked />
+          <span>Hide ambiguous UFRO prints <span class="info-pill" title="DTCC reports upfront cash as an unsigned positive number. Unchecked prints lack an anchor to distinguish tight vs. wide of coupon (e.g. 500 bps contracts).">?</span></span>
         </label>
 
         <label class="checkbox-row" title="DTCC caps reported block notionals (e.g. 5,000,000+), which can inflate implied upfront % on uncapped upfront payments.">
@@ -114,6 +114,33 @@
 
     <main class="main-content">
       <div id="errorBanner" class="error-banner hidden"></div>
+
+      <details class="guide-banner">
+        <summary>📘 New to CDS Spreads? Click for a quick guide to reading bps &amp; DTCC pricing badges</summary>
+        <div class="guide-grid">
+          <div class="guide-col">
+            <h3>How to Read CDS Spreads</h3>
+            <ul>
+              <li><strong>Basis Points (bps):</strong> <code>100 bps = 1.00%/yr</code> — the annual cost to insure debt against default (<code>$100k/yr</code> per <code>$10M</code> notional).</li>
+              <li><strong>&lt; 100 bps:</strong> Investment Grade (low default risk, e.g. Microsoft ~45 bps, Netflix ~55 bps).</li>
+              <li><strong>100–350 bps:</strong> Crossover / BB credit (elevated leverage or capex risk).</li>
+              <li><strong>350–800 bps:</strong> High Yield (meaningful credit risk, e.g. Oracle ~380 bps).</li>
+              <li><strong>&gt; 1,000 bps:</strong> Distressed (high implied multi-year default probability).</li>
+            </ul>
+          </div>
+          <div class="guide-col">
+            <h3>How DTCC Data &amp; Quality Filters Work</h3>
+            <ul>
+              <li><strong>Fixed Coupons + Upfront (UFRO):</strong> Standard CDS trade with a fixed <code>100 bps</code> or <code>500 bps</code> coupon plus an upfront cash payment adjusted for ISDA quarterly IMM accrued interest.</li>
+              <li><strong>Direct Spread:</strong> Quoted directly in spread/bps in DTCC.</li>
+              <li><strong>UFRO (Exact):</strong> Only one sign branch (wide vs. tight) is mathematically possible.</li>
+              <li><strong>UFRO (Anchored):</strong> Unsigned upfront resolved by matching an issuer's direct spreads or multi-coupon trades.</li>
+              <li><strong>UFRO (Watchlist):</strong> Core AI issuer resolved via its known market convention.</li>
+              <li><strong>Auto-Filtered Noise:</strong> Non-CDS loan/total-return swaps, CDX index-skew package allocations, cross-currency mismatches, capped block UFROs, and unanchored <code>UFRO (Ambiguous)</code> prints are hidden by default.</li>
+            </ul>
+          </div>
+        </div>
+      </details>
 
       <!-- Page 1: Spread Trends -->
       <section id="viewTrends" class="tab-view active">
@@ -174,8 +201,8 @@
           <div class="field">
             <label for="priceMode">Headline Value</label>
             <select id="priceMode">
-              <option value="latest" selected>Latest Print</option>
-              <option value="median">Latest Day Median</option>
+              <option value="median" selected>Latest Day Median</option>
+              <option value="latest">Latest Print</option>
             </select>
           </div>
           <div class="field">

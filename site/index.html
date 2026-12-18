@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
-  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+  <script src="vendor/lightweight-charts.standalone.production.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -157,10 +157,10 @@
         </div>
       </details>
 
-      <!-- Page 1: Spread Trends -->
+      <!-- Page 1: Spread Trends (TradingView Terminal) -->
       <section id="viewTrends" class="tab-view active">
         <div class="view-header">
-          <h2>AI Buildout &amp; Distressed — 5Y CDS Spreads</h2>
+          <h2 id="trendsViewTitle">AI Buildout &amp; Distressed — 5Y CDS Terminal</h2>
         </div>
 
         <div class="kpi-strip" id="kpiStrip">
@@ -169,29 +169,102 @@
             <span class="kpi-value" id="kpiIssuers">—</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Matching 5Y Prints</span>
+            <span class="kpi-label" id="kpiPrintsLabel">Matching 5Y Prints</span>
             <span class="kpi-value" id="kpiPrints">—</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Widest Selected 5Y</span>
+            <span class="kpi-label" id="kpiWidestLabel">Widest Selected 5Y</span>
             <span class="kpi-value" id="kpiWidest">—</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Core AI 5Y Median</span>
+            <span class="kpi-label" id="kpiCoreMedianLabel">Core AI 5Y Median</span>
             <span class="kpi-value" id="kpiCoreMedian">—</span>
           </div>
         </div>
 
-        <div class="chart-card">
-          <div class="chart-title">5Y Daily Median Par Spreads (bps)</div>
-          <div id="chartLine" class="chart-box"></div>
-          <div id="chartLineEmpty" class="empty-state hidden"></div>
+        <div class="tv-card">
+          <div class="tv-toolbar" role="toolbar" aria-label="Chart Controls">
+            <div class="tv-seg" id="tvModeGroup" role="group" aria-label="Chart Mode">
+              <button type="button" class="tv-btn active" data-tv-mode="single">Single Issuer</button>
+              <button type="button" class="tv-btn" data-tv-mode="compare">Compare Watchlist</button>
+            </div>
+
+            <div class="tv-symbol-wrap" id="tvSymbolWrap">
+              <select id="tvIssuerSelect" class="tv-symbol-select" aria-label="Select issuer to chart"></select>
+              <button id="tvWatchToggleBtn" type="button" class="tv-btn" title="Toggle issuer on Watchlist">★ Watch</button>
+            </div>
+
+            <span class="tv-divider" aria-hidden="true"></span>
+
+            <div class="tv-seg" id="tvTenorGroup" role="group" aria-label="Tenor">
+              <button type="button" class="tv-btn" data-tv-tenor="1Y">1Y</button>
+              <button type="button" class="tv-btn" data-tv-tenor="3Y">3Y</button>
+              <button type="button" class="tv-btn active" data-tv-tenor="5Y">5Y</button>
+              <button type="button" class="tv-btn" data-tv-tenor="7Y">7Y</button>
+              <button type="button" class="tv-btn" data-tv-tenor="10Y">10Y</button>
+            </div>
+
+            <div class="tv-seg" id="tvStyleGroup" role="group" aria-label="Chart Type">
+              <button type="button" class="tv-btn active" data-tv-style="candles" title="OHLC Candlesticks">🕯 Candles</button>
+              <button type="button" class="tv-btn" data-tv-style="area" title="Daily Median Area">⛰ Area</button>
+              <button type="button" class="tv-btn" data-tv-style="line" title="Daily Median Line">📈 Line</button>
+              <button type="button" class="tv-btn" data-tv-style="bars" title="OHLC Bars">📊 Bars</button>
+            </div>
+
+            <div class="tv-seg" id="tvMetricGroup" role="group" aria-label="Y-Axis Metric">
+              <button type="button" class="tv-btn active" data-tv-metric="spread" title="Par Spread in basis points">bps</button>
+              <button type="button" class="tv-btn" data-tv-metric="pd" title="Inferred Cumulative Default Probability %">Def %</button>
+            </div>
+
+            <div class="tv-seg" id="tvScaleGroup" role="group" aria-label="Price Scale">
+              <button type="button" class="tv-btn active" data-tv-scale="normal" title="Linear scale">Lin</button>
+              <button type="button" class="tv-btn" data-tv-scale="log" title="Logarithmic scale">Log</button>
+              <button type="button" class="tv-btn" data-tv-scale="pct" title="Percentage change scale">%</button>
+            </div>
+
+            <div class="tv-seg tv-indicators">
+              <button type="button" class="tv-btn active" id="tvToggleMa5" title="5-Trading-Day Moving Average">MA 5</button>
+              <button type="button" class="tv-btn" id="tvToggleMa20" title="20-Trading-Day Moving Average">MA 20</button>
+              <button type="button" class="tv-btn active" id="tvToggleVol" title="Daily Reported Notional Volume ($M)">Vol</button>
+              <button type="button" class="tv-btn" id="tvToggleCurve" title="Overlay all available tenors (1Y–10Y) for this issuer">+ Curve</button>
+            </div>
+
+            <div class="tv-seg tv-tools">
+              <button type="button" class="tv-btn" id="tvFitBtn" title="Auto-fit time &amp; price scale">⛶ Fit</button>
+              <button type="button" class="tv-btn" id="tvShotBtn" title="Download PNG chart snapshot">📷</button>
+            </div>
+          </div>
+
+          <div class="tv-stage">
+            <div id="tvMainLegend" class="tv-legend"></div>
+            <div id="tvMainCanvas" class="tv-canvas"></div>
+            <div id="tvMainEmpty" class="empty-state hidden"></div>
+          </div>
+
+          <div class="tv-footer">
+            <div class="tv-seg tv-range-seg" id="tvRangeGroup" role="group" aria-label="Lookback Range">
+              <button type="button" class="tv-btn" data-tv-range="14">14D</button>
+              <button type="button" class="tv-btn" data-tv-range="30">1M</button>
+              <button type="button" class="tv-btn active" data-tv-range="45">45D</button>
+              <button type="button" class="tv-btn" data-tv-range="90">3M</button>
+              <button type="button" class="tv-btn" data-tv-range="180">6M</button>
+              <button type="button" class="tv-btn" data-tv-range="365">1Y</button>
+              <button type="button" class="tv-btn" data-tv-range="0">ALL</button>
+            </div>
+            <span class="tv-hint">Scroll/pinch to zoom · Drag axis to scale · Double-click axis to reset · <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts</a></span>
+          </div>
         </div>
 
-        <div class="chart-card">
-          <div class="chart-title">Individual 5Y Execution Prints (Sized by Notional)</div>
-          <div id="chartScatter" class="chart-box chart-box-sm"></div>
-          <div id="chartScatterEmpty" class="empty-state hidden"></div>
+        <div class="tv-card">
+          <div class="tv-tape-header">
+            <div class="tv-tape-title" id="tvTapeTitle">Execution Print Tape — Timestamped DTCC Trades &amp; Notional ($M)</div>
+            <div class="tv-tape-sources" id="tvTapeSources"></div>
+          </div>
+          <div class="tv-stage tv-stage-sm">
+            <div id="tvTapeLegend" class="tv-legend tv-tape-legend"></div>
+            <div id="tvTapeCanvas" class="tv-canvas tv-canvas-sm"></div>
+            <div id="tvTapeEmpty" class="empty-state hidden"></div>
+          </div>
         </div>
       </section>
 

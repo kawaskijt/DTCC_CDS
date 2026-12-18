@@ -129,7 +129,39 @@
     dbSort: { col: "5Y", asc: false },
     dbPage: 1,
     sparkCards: [],
+    tv: {
+      mode: "single",
+      focusIssuer: "",
+      tenor: "5Y",
+      style: "candles",
+      metric: "spread",
+      singleScale: "normal",
+      compareScale: "log",
+      ma5: true,
+      ma20: false,
+      showVol: true,
+      showCurve: false,
+      hiddenIssuers: new Set(),
+      hiddenSources: new Set(),
+    },
   };
+
+  const TV_PALETTE = [
+    "#3b82f6", "#f43f5e", "#10b981", "#f59e0b",
+    "#8b5cf6", "#06b6d4", "#ec4899", "#84cc16",
+    "#f97316", "#14b8a6", "#6366f1", "#eab308",
+    "#38bdf8", "#a855f7", "#22c55e", "#fb7185",
+  ];
+  const TV_TENOR_COLORS = {
+    "1Y": "#38bdf8",
+    "3Y": "#a78bfa",
+    "5Y": "#3b82f6",
+    "7Y": "#fbbf24",
+    "10Y": "#f472b6",
+  };
+  let tvMainChart = null;
+  let tvTapeChart = null;
+  let tvLastBarCount = 0;
 
   const el = (id) => document.getElementById(id);
 
@@ -370,58 +402,721 @@
     return window.matchMedia("(max-width: 640px)").matches;
   }
 
-  function plotlyLayoutBase(mobile = false) {
+  function destroyTvCharts() {
+    if (tvMainChart) {
+      tvMainChart.remove();
+      tvMainChart = null;
+    }
+    if (tvTapeChart) {
+      tvTapeChart.remove();
+      tvTapeChart = null;
+    }
+  }
+
+  function tvMetricVal(spreadBps, tenorKey, recovery) {
+    if (state.tv.metric === "pd") {
+      return computeImpliedDefaultPct(spreadBps, tenorKey, recovery);
+    }
+    return Number.isFinite(spreadBps) && spreadBps > 0 ? spreadBps : null;
+  }
+
+  function tvFormatVal(v) {
+    if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+    if (state.tv.metric === "pd") {
+      return v > 0 && v < 0.05 ? "<0.1%" : `${fmtNum(v, 1)}%`;
+    }
+    return `${fmtNum(v, 1)} bps`;
+  }
+
+  function tvPriceFormatter(v) {
+    if (!Number.isFinite(v)) return "";
+    return state.tv.metric === "pd" ? `${v.toFixed(1)}%` : `${v.toFixed(1)} bps`;
+  }
+
+  function buildDailyBars(rows, tenorKey, recovery) {
+    const byDate = new Map();
+    for (const r of rows) {
+      const val = tvMetricVal(r.spread, tenorKey, recovery);
+      if (val === null || !Number.isFinite(val) || val <= 0) continue;
+      if (!byDate.has(r.date)) byDate.set(r.date, []);
+      byDate.get(r.date).push({ ts: r.ts, val, notionalM: r.notionalM || 0 });
+    }
+    const dates = [...byDate.keys()].sort();
+    const bars = [];
+    for (const d of dates) {
+      const list = byDate.get(d);
+      list.sort((a, b) => a.ts - b.ts);
+      const vals = list.map((x) => x.val);
+      const open = vals[0];
+      const close = vals[vals.length - 1];
+      let high = -Infinity;
+      let low = Infinity;
+      let volM = 0;
+      for (const item of list) {
+        if (item.val > high) high = item.val;
+        if (item.val < low) low = item.val;
+        if (item.notionalM > 0) volM += item.notionalM;
+      }
+      bars.push({
+        time: d,
+        open: Number(open.toFixed(2)),
+        high: Number(high.toFixed(2)),
+        low: Number(low.toFixed(2)),
+        close: Number(close.toFixed(2)),
+        med: Number(median(vals).toFixed(2)),
+        volM: Number(volM.toFixed(2)),
+        count: vals.length,
+      });
+    }
+    return bars;
+  }
+
+  function computeSmaSeries(bars, period) {
+    if (!bars.length) return [];
+    const eff = bars.length >= period ? period : Math.max(2, bars.length);
+    if (bars.length < 2) return [];
+    const out = [];
+    let sum = 0;
+    for (let i = 0; i < bars.length; i++) {
+      sum += bars[i].med;
+      if (i >= eff) sum -= bars[i - eff].med;
+      if (i >= eff - 1) {
+        out.push({ time: bars[i].time, value: Number((sum / eff).toFixed(2)) });
+      }
+    }
+    return out;
+  }
+
+  function buildUniqueTimePoints(rows, tenorKey) {
+    const sorted = [...rows].sort((a, b) => a.ts - b.ts);
+    const points = [];
+    const metaByTime = new Map();
+    let prev = -Infinity;
+    for (const r of sorted) {
+      const tInfo = classifyIssuerTheme(r.issuer);
+      const v = tvMetricVal(r.spread, tenorKey, tInfo.recovery);
+      if (v === null || !Number.isFinite(v) || v <= 0) continue;
+      let t = Math.floor(r.ts);
+      if (t <= prev) t = prev + 1;
+      prev = t;
+      points.push({ time: t, value: Number(v.toFixed(2)) });
+      metaByTime.set(t, { ...r, plotVal: v, themeInfo: tInfo });
+    }
+    return { points, metaByTime };
+  }
+
+  function createTvChartInstance(container, { isIntraday = false, scaleMode = "normal", showVol = false } = {}) {
     const isDark = state.theme === "dark";
-    return {
-      paper_bgcolor: "rgba(0,0,0,0)",
-      plot_bgcolor: "rgba(0,0,0,0)",
-      dragmode: mobile ? false : "zoom",
-      font: {
-        family: "Inter, -apple-system, BlinkMacSystemFont, sans-serif",
-        color: isDark ? "#e6edf5" : "#111827",
-        size: mobile ? 10 : 12,
+    const bg = isDark ? "#131b26" : "#ffffff";
+    const textCol = isDark ? "#94a3b8" : "#475569";
+    const gridCol = isDark ? "rgba(38, 50, 68, 0.55)" : "#eef2f7";
+    const borderCol = isDark ? "#263244" : "#d7e0ea";
+    const crossCol = isDark ? "#475569" : "#94a3b8";
+
+    const modeEnum =
+      scaleMode === "log"
+        ? LightweightCharts.PriceScaleMode.Logarithmic
+        : scaleMode === "pct"
+        ? LightweightCharts.PriceScaleMode.Percentage
+        : LightweightCharts.PriceScaleMode.Normal;
+
+    return LightweightCharts.createChart(container, {
+      autoSize: true,
+      layout: {
+        background: { type: "solid", color: bg },
+        textColor: textCol,
+        fontFamily: '"JetBrains Mono", "Inter", ui-monospace, monospace',
+        fontSize: isMobileViewport() ? 10 : 11,
       },
-      xaxis: {
-        gridcolor: isDark ? "#222e3f" : "#e5eaf1",
-        linecolor: isDark ? "#2d3b50" : "#cbd5e1",
-        zeroline: false,
-        tickfont: { size: mobile ? 10 : 11 },
+      grid: {
+        vertLines: { color: gridCol },
+        horzLines: { color: gridCol },
       },
-      yaxis: {
-        gridcolor: isDark ? "#222e3f" : "#e5eaf1",
-        linecolor: isDark ? "#2d3b50" : "#cbd5e1",
-        zeroline: false,
-        tickfont: { size: mobile ? 10 : 11 },
+      crosshair: {
+        mode: LightweightCharts.CrosshairMode.Normal,
+        vertLine: { color: crossCol, labelBackgroundColor: "#2563eb" },
+        horzLine: { color: crossCol, labelBackgroundColor: "#2563eb" },
       },
-      legend: mobile
-        ? {
-            orientation: "h",
-            yanchor: "top",
-            y: -0.22,
-            xanchor: "left",
-            x: 0,
-            font: { size: 10 },
-          }
-        : {
-            orientation: "h",
-            yanchor: "bottom",
-            y: 1.02,
-            xanchor: "left",
-            x: 0,
-          },
-      margin: mobile ? { l: 44, r: 10, t: 14, b: 56 } : { l: 58, r: 20, t: 36, b: 48 },
+      rightPriceScale: {
+        mode: modeEnum,
+        borderColor: borderCol,
+        scaleMargins: { top: 0.14, bottom: showVol ? 0.25 : 0.08 },
+      },
+      timeScale: {
+        borderColor: borderCol,
+        timeVisible: isIntraday,
+        secondsVisible: false,
+        rightOffset: 4,
+      },
+      localization: {
+        priceFormatter: tvPriceFormatter,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        axisPressedMouseMove: true,
+        mouseWheel: true,
+        pinch: true,
+      },
+    });
+  }
+
+  function syncTvToolbarUI() {
+    const tv = state.tv;
+    const isSingle = tv.mode === "single";
+    const activeScale = isSingle ? tv.singleScale : tv.compareScale;
+
+    document.querySelectorAll("#tvModeGroup .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tvMode === tv.mode);
+    });
+    el("tvSymbolWrap").classList.toggle("hidden", !isSingle);
+    el("tvStyleGroup").classList.toggle("hidden", !isSingle);
+    el("tvToggleMa5").classList.toggle("hidden", !isSingle);
+    el("tvToggleMa20").classList.toggle("hidden", !isSingle);
+    el("tvToggleCurve").classList.toggle("hidden", !isSingle);
+
+    document.querySelectorAll("#tvTenorGroup .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tvTenor === tv.tenor);
+    });
+    document.querySelectorAll("#tvStyleGroup .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tvStyle === tv.style);
+    });
+    document.querySelectorAll("#tvMetricGroup .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tvMetric === tv.metric);
+    });
+    document.querySelectorAll("#tvScaleGroup .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tvScale === activeScale);
+    });
+    el("tvToggleMa5").classList.toggle("active", tv.ma5);
+    el("tvToggleMa20").classList.toggle("active", tv.ma20);
+    el("tvToggleVol").classList.toggle("active", tv.showVol);
+    el("tvToggleCurve").classList.toggle("active", tv.showCurve);
+
+    const curRange = String(el("lookbackSelect")?.value ?? "45");
+    document.querySelectorAll("#tvRangeGroup .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tvRange === curRange);
+    });
+  }
+
+  function populateTvIssuerSelect(cleanRows) {
+    const sel = el("tvIssuerSelect");
+    if (!sel) return;
+    const counts = new Map();
+    for (const r of cleanRows) {
+      if (r.tenor === state.tv.tenor) counts.set(r.issuer, (counts.get(r.issuer) || 0) + 1);
+      else if (!counts.has(r.issuer)) counts.set(r.issuer, 0);
+    }
+    const watched = [...state.selectedIssuers].filter((i) => state.allAvailable.includes(i)).sort((a, b) => a.localeCompare(b));
+    const watchedSet = new Set(watched);
+    const others = state.allAvailable
+      .filter((i) => !watchedSet.has(i))
+      .sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0) || a.localeCompare(b))
+      .slice(0, 120);
+    if (state.tv.focusIssuer && !watchedSet.has(state.tv.focusIssuer) && !others.includes(state.tv.focusIssuer) && state.allAvailable.includes(state.tv.focusIssuer)) {
+      others.unshift(state.tv.focusIssuer);
+    }
+
+    const optHtml = (iss) => {
+      const cnt = counts.get(iss) || 0;
+      const lbl = cnt > 0 ? `${iss} (${cnt} ${state.tv.tenor})` : iss;
+      return `<option value="${escapeHtml(iss)}"${iss === state.tv.focusIssuer ? " selected" : ""}>${escapeHtml(lbl)}</option>`;
     };
+
+    const parts = [];
+    if (watched.length) parts.push(`<optgroup label="Active Watchlist">${watched.map(optHtml).join("")}</optgroup>`);
+    if (others.length) parts.push(`<optgroup label="Top Active Database Issuers">${others.map(optHtml).join("")}</optgroup>`);
+    sel.innerHTML = parts.join("");
+    sel.value = state.tv.focusIssuer;
+
+    const watchBtn = el("tvWatchToggleBtn");
+    if (watchBtn) {
+      const isW = state.selectedIssuers.has(state.tv.focusIssuer);
+      watchBtn.textContent = isW ? "★ Watched" : "☆ Watch";
+      watchBtn.classList.toggle("active", isW);
+    }
+  }
+
+  function renderTvTape(tapeRows) {
+    const canvas = el("tvTapeCanvas");
+    const emptyEl = el("tvTapeEmpty");
+    const legendEl = el("tvTapeLegend");
+    const srcWrap = el("tvTapeSources");
+    const titleEl = el("tvTapeTitle");
+
+    const modeLbl = state.tv.mode === "single" ? `${state.tv.focusIssuer} (${state.tv.tenor})` : `Watchlist (${state.tv.tenor})`;
+    titleEl.textContent = `Execution Print Tape — ${modeLbl} Timestamped DTCC Trades & Notional ($M)`;
+
+    const presentSources = [...new Set(tapeRows.map((r) => r.source))].sort();
+    srcWrap.innerHTML = presentSources
+      .map((s) => {
+        const muted = state.tv.hiddenSources.has(s);
+        const col = SOURCE_COLORS[s] || "#94a3b8";
+        return `<button type="button" class="tv-source-pill ${muted ? "muted" : ""}" data-tape-src="${escapeHtml(s)}" title="Toggle ${escapeHtml(sourceLabel(s))}"><span class="tv-dot" style="background:${col}"></span>${escapeHtml(sourceLabel(s))}</button>`;
+      })
+      .join("");
+
+    const activeRows = tapeRows.filter((r) => !state.tv.hiddenSources.has(r.source));
+    if (!activeRows.length) {
+      canvas.classList.add("hidden");
+      legendEl.innerHTML = "";
+      emptyEl.textContent = tapeRows.length
+        ? "All pricing sources are muted. Click a source pill above to show trades."
+        : `No ${state.tv.tenor} execution prints match the current filters.`;
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+
+    canvas.classList.remove("hidden");
+    emptyEl.classList.add("hidden");
+
+    const activeScale = state.tv.mode === "single" ? state.tv.singleScale : state.tv.compareScale;
+    tvTapeChart = createTvChartInstance(canvas, {
+      isIntraday: true,
+      scaleMode: activeScale === "pct" ? "normal" : activeScale,
+      showVol: true,
+    });
+
+    const bySource = new Map();
+    for (const r of activeRows) {
+      if (!bySource.has(r.source)) bySource.set(r.source, []);
+      bySource.get(r.source).push(r);
+    }
+
+    const seriesMetaList = [];
+    for (const [srcName, list] of bySource.entries()) {
+      const { points, metaByTime } = buildUniqueTimePoints(list, state.tv.tenor);
+      if (!points.length) continue;
+      const s = tvTapeChart.addLineSeries({
+        color: SOURCE_COLORS[srcName] || "#94a3b8",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: isMobileViewport() ? 3.5 : 4.2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: true,
+      });
+      s.setData(points);
+      seriesMetaList.push({ series: s, metaByTime, lastPoint: points[points.length - 1] });
+    }
+
+    // Bottom notional histogram across active tape prints
+    const sortedAll = [...activeRows].sort((a, b) => a.ts - b.ts);
+    const volPts = [];
+    let prevVolT = -Infinity;
+    for (const r of sortedAll) {
+      if (!r.notionalM || r.notionalM <= 0) continue;
+      let t = Math.floor(r.ts);
+      if (t <= prevVolT) t = prevVolT + 1;
+      prevVolT = t;
+      const col = SOURCE_COLORS[r.source] || "#94a3b8";
+      volPts.push({ time: t, value: Number(r.notionalM.toFixed(3)), color: `${col}80` });
+    }
+    if (volPts.length) {
+      const vSer = tvTapeChart.addHistogramSeries({
+        priceFormat: { type: "custom", formatter: (v) => `$${v.toFixed(1)}M` },
+        priceScaleId: "vol",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      });
+      tvTapeChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
+      vSer.setData(volPts);
+    }
+
+    tvTapeChart.timeScale().fitContent();
+
+    const defaultRow = sortedAll[sortedAll.length - 1];
+    const defaultMeta = {
+      ...defaultRow,
+      themeInfo: classifyIssuerTheme(defaultRow.issuer),
+      plotVal: tvMetricVal(defaultRow.spread, state.tv.tenor, classifyIssuerTheme(defaultRow.issuer).recovery),
+    };
+
+    const renderTapeLegend = (meta) => {
+      if (!meta) return;
+      const col = SOURCE_COLORS[meta.source] || "#94a3b8";
+      const pdVal = computeImpliedDefaultPct(meta.spread, state.tv.tenor, meta.themeInfo.recovery);
+      const pdTxt = pdVal !== null ? (pdVal > 0 && pdVal < 0.05 ? "<0.1%" : `${fmtNum(pdVal, 1)}%`) : "—";
+      const notTxt = meta.notionalM > 0 ? `$${meta.notionalM.toFixed(2)}M${meta.isCapped ? "+" : ""}` : "n/a";
+      const cpnTxt = meta.coupon !== null ? `${meta.coupon.toFixed(0)}bp cpn` : "n/a cpn";
+      legendEl.innerHTML = `<div class="tv-ohlc-row">
+        <span class="tv-dot" style="background:${col}"></span>
+        <strong>${escapeHtml(meta.issuer)}</strong>
+        <span>${fmtUtc(meta.ts)}</span>
+        <span class="tv-val-hi">${fmtNum(meta.spread, 1)} bps</span>
+        <span>Def: ${pdTxt}</span>
+        <span>Vol: ${escapeHtml(notTxt)}</span>
+        <span>${escapeHtml(cpnTxt)}</span>
+        <span>${escapeHtml(sourceLabel(meta.source))}</span>
+      </div>`;
+    };
+
+    renderTapeLegend(defaultMeta);
+
+    tvTapeChart.subscribeCrosshairMove((param) => {
+      if (!param || param.time === undefined || !param.seriesData) {
+        renderTapeLegend(defaultMeta);
+        return;
+      }
+      for (const item of seriesMetaList) {
+        if (param.seriesData.has(item.series)) {
+          const hit = item.metaByTime.get(param.time);
+          if (hit) {
+            renderTapeLegend(hit);
+            return;
+          }
+        }
+      }
+      renderTapeLegend(defaultMeta);
+    });
+  }
+
+  function renderTvSingle(cleanRows) {
+    const canvas = el("tvMainCanvas");
+    const emptyEl = el("tvMainEmpty");
+    const legendEl = el("tvMainLegend");
+    const tv = state.tv;
+
+    if (!tv.focusIssuer || !state.allAvailable.includes(tv.focusIssuer)) {
+      if (state.allAvailable.includes("CoreWeave")) tv.focusIssuer = "CoreWeave";
+      else if (state.allAvailable.includes("Oracle")) tv.focusIssuer = "Oracle";
+      else {
+        const firstW = [...state.selectedIssuers].find((i) => state.allAvailable.includes(i));
+        tv.focusIssuer = firstW || state.allAvailable[0] || "";
+      }
+    }
+
+    populateTvIssuerSelect(cleanRows);
+
+    const issuer = tv.focusIssuer;
+    if (!issuer) {
+      canvas.classList.add("hidden");
+      legendEl.innerHTML = "";
+      emptyEl.textContent = "No issuers match the current filters.";
+      emptyEl.classList.remove("hidden");
+      renderTvTape([]);
+      return;
+    }
+
+    const themeInfo = classifyIssuerTheme(issuer);
+    const allIssuerRows = cleanRows.filter((r) => r.issuer === issuer);
+    const issuerTenorRows = allIssuerRows.filter((r) => r.tenor === tv.tenor);
+    const bars = buildDailyBars(issuerTenorRows, tv.tenor, themeInfo.recovery);
+
+    if (!bars.length) {
+      const altTenors = TENOR_ORDER.filter((t) => allIssuerRows.some((r) => r.tenor === t));
+      canvas.classList.add("hidden");
+      legendEl.innerHTML = "";
+      emptyEl.textContent = altTenors.length
+        ? `No ${tv.tenor} prints for ${issuer} in this window. Available tenors: ${altTenors.join(", ")}.`
+        : `No prints for ${issuer} match the current filters.`;
+      emptyEl.classList.remove("hidden");
+      renderTvTape(issuerTenorRows);
+      return;
+    }
+
+    canvas.classList.remove("hidden");
+    emptyEl.classList.add("hidden");
+
+    const barByTime = new Map(bars.map((b, i) => [b.time, { ...b, prev: i > 0 ? bars[i - 1] : null }]));
+    tvLastBarCount = bars.length;
+
+    tvMainChart = createTvChartInstance(canvas, {
+      isIntraday: false,
+      scaleMode: tv.singleScale,
+      showVol: tv.showVol,
+    });
+
+    let mainSeries = null;
+    if (tv.style === "candles") {
+      mainSeries = tvMainChart.addCandlestickSeries({
+        upColor: "#f43f5e",
+        downColor: "#10b981",
+        borderUpColor: "#f43f5e",
+        borderDownColor: "#10b981",
+        wickUpColor: "#f43f5e",
+        wickDownColor: "#10b981",
+        title: tv.tenor,
+      });
+      mainSeries.setData(bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+      if (bars.some((b) => b.open === b.close) && !tv.ma5 && bars.length > 1) {
+        const connector = tvMainChart.addLineSeries({
+          color: "rgba(148, 163, 184, 0.45)",
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        connector.setData(bars.map((b) => ({ time: b.time, value: b.med })));
+      }
+    } else if (tv.style === "bars") {
+      mainSeries = tvMainChart.addBarSeries({
+        upColor: "#f43f5e",
+        downColor: "#10b981",
+        thinBars: false,
+        title: tv.tenor,
+      });
+      mainSeries.setData(bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+    } else if (tv.style === "area") {
+      mainSeries = tvMainChart.addAreaSeries({
+        lineColor: "#3b82f6",
+        topColor: "rgba(59, 130, 246, 0.28)",
+        bottomColor: "rgba(59, 130, 246, 0.0)",
+        lineWidth: 2,
+        title: tv.tenor,
+      });
+      mainSeries.setData(bars.map((b) => ({ time: b.time, value: b.med })));
+    } else {
+      mainSeries = tvMainChart.addLineSeries({
+        color: "#3b82f6",
+        lineWidth: 2,
+        title: tv.tenor,
+      });
+      mainSeries.setData(bars.map((b) => ({ time: b.time, value: b.med })));
+    }
+
+    const ma5Map = new Map();
+    if (tv.ma5) {
+      const ma5Pts = computeSmaSeries(bars, 5);
+      if (ma5Pts.length) {
+        const s = tvMainChart.addLineSeries({
+          color: "#06b6d4",
+          lineWidth: 1.6,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        s.setData(ma5Pts);
+        for (const p of ma5Pts) ma5Map.set(p.time, p.value);
+      }
+    }
+
+    const ma20Map = new Map();
+    if (tv.ma20) {
+      const ma20Pts = computeSmaSeries(bars, 20);
+      if (ma20Pts.length) {
+        const s = tvMainChart.addLineSeries({
+          color: "#f59e0b",
+          lineWidth: 1.6,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        s.setData(ma20Pts);
+        for (const p of ma20Pts) ma20Map.set(p.time, p.value);
+      }
+    }
+
+    if (tv.showCurve) {
+      for (const t of TENOR_ORDER) {
+        if (t === tv.tenor) continue;
+        const tRows = allIssuerRows.filter((r) => r.tenor === t);
+        const tBars = buildDailyBars(tRows, t, themeInfo.recovery);
+        if (!tBars.length) continue;
+        const cSer = tvMainChart.addLineSeries({
+          color: TV_TENOR_COLORS[t] || "#94a3b8",
+          lineWidth: 1.4,
+          lineStyle: LightweightCharts.LineStyle.Dashed,
+          title: t,
+          priceLineVisible: false,
+        });
+        cSer.setData(tBars.map((b) => ({ time: b.time, value: b.med })));
+      }
+    }
+
+    if (tv.showVol) {
+      const vSer = tvMainChart.addHistogramSeries({
+        priceFormat: { type: "custom", formatter: (v) => `$${v.toFixed(1)}M` },
+        priceScaleId: "vol",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      });
+      tvMainChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
+      vSer.setData(
+        bars.map((b) => ({
+          time: b.time,
+          value: b.volM,
+          color: b.close >= b.open ? "rgba(244, 63, 94, 0.38)" : "rgba(16, 185, 129, 0.38)",
+        }))
+      );
+    }
+
+    tvMainChart.timeScale().fitContent();
+
+    const lastBar = { ...bars[bars.length - 1], prev: bars.length > 1 ? bars[bars.length - 2] : null };
+    const latestQuality = classifyTier(issuerTenorRows[issuerTenorRows.length - 1]?.spread ?? NaN);
+
+    const renderSingleLegend = (b) => {
+      if (!b) return;
+      const chg = b.prev ? b.close - b.prev.close : b.close - b.open;
+      const chgCls = chg > 0.05 ? "delta-up" : chg < -0.05 ? "delta-down" : "delta-flat";
+      const sign = chg >= 0 ? "+" : "";
+      const ma5Txt = ma5Map.has(b.time) ? `<span class="tv-ma5">MA5: ${tvFormatVal(ma5Map.get(b.time))}</span>` : "";
+      const ma20Txt = ma20Map.has(b.time) ? `<span class="tv-ma20">MA20: ${tvFormatVal(ma20Map.get(b.time))}</span>` : "";
+      const metricTag = tv.metric === "pd" ? `Def % (${themeInfo.recoveryPct}% rec)` : "bps";
+      legendEl.innerHTML = `<div class="tv-ohlc-row tv-ohlc-title">
+          <strong>${escapeHtml(issuer)} · ${escapeHtml(tv.tenor)}</strong>
+          <span class="badge theme-badge ${themeInfo.themeCls}">${escapeHtml(themeInfo.theme)}</span>
+          <span class="badge ${latestQuality.tierCls}">${escapeHtml(latestQuality.tier)}</span>
+          <span class="tv-metric-note">${escapeHtml(metricTag)}</span>
+        </div>
+        <div class="tv-ohlc-row">
+          <span>${escapeHtml(b.time)}</span>
+          <span>O: <b>${tvFormatVal(b.open)}</b></span>
+          <span>H: <b>${tvFormatVal(b.high)}</b></span>
+          <span>L: <b>${tvFormatVal(b.low)}</b></span>
+          <span>C: <b>${tvFormatVal(b.close)}</b></span>
+          <span>Med: <b>${tvFormatVal(b.med)}</b></span>
+          <span class="${chgCls}">${sign}${tv.metric === "pd" ? `${fmtNum(chg, 1)}%` : `${fmtNum(chg, 1)} bps`}</span>
+          <span>Vol: $${fmtNum(b.volM, 1)}M (${b.count}p)</span>
+          ${ma5Txt}${ma20Txt}
+        </div>`;
+    };
+
+    renderSingleLegend(lastBar);
+
+    tvMainChart.subscribeCrosshairMove((param) => {
+      if (!param || !param.time) {
+        renderSingleLegend(lastBar);
+        return;
+      }
+      const hit = barByTime.get(String(param.time));
+      renderSingleLegend(hit || lastBar);
+    });
+
+    renderTvTape(issuerTenorRows);
+  }
+
+  function renderTvCompare(filteredRows) {
+    const canvas = el("tvMainCanvas");
+    const emptyEl = el("tvMainEmpty");
+    const legendEl = el("tvMainLegend");
+    const tv = state.tv;
+
+    if (state.selectedIssuers.size === 0) {
+      canvas.classList.add("hidden");
+      legendEl.innerHTML = "";
+      emptyEl.textContent = "Select at least one issuer in the sidebar watchlist.";
+      emptyEl.classList.remove("hidden");
+      renderTvTape([]);
+      return;
+    }
+
+    const tenorRows = filteredRows.filter((r) => r.tenor === tv.tenor);
+    if (!tenorRows.length) {
+      canvas.classList.add("hidden");
+      legendEl.innerHTML = "";
+      emptyEl.textContent = `No ${tv.tenor} prints match the current watchlist and filters.`;
+      emptyEl.classList.remove("hidden");
+      renderTvTape([]);
+      return;
+    }
+
+    canvas.classList.remove("hidden");
+    emptyEl.classList.add("hidden");
+
+    const byIssuer = new Map();
+    for (const r of tenorRows) {
+      if (!byIssuer.has(r.issuer)) byIssuer.set(r.issuer, []);
+      byIssuer.get(r.issuer).push(r);
+    }
+    const sortedIssuers = [...byIssuer.keys()].sort((a, b) => a.localeCompare(b));
+
+    tvMainChart = createTvChartInstance(canvas, {
+      isIntraday: false,
+      scaleMode: tv.compareScale,
+      showVol: tv.showVol,
+    });
+
+    const chipEntries = [];
+    const volAgg = new Map();
+
+    sortedIssuers.forEach((issuer, idx) => {
+      const col = TV_PALETTE[idx % TV_PALETTE.length];
+      const themeInfo = classifyIssuerTheme(issuer);
+      const bars = buildDailyBars(byIssuer.get(issuer), tv.tenor, themeInfo.recovery);
+      if (!bars.length) return;
+      const muted = tv.hiddenIssuers.has(issuer);
+      const valByTime = new Map(bars.map((b) => [b.time, b.med]));
+      const latestVal = bars[bars.length - 1].med;
+
+      if (!muted) {
+        const ser = tvMainChart.addLineSeries({
+          color: col,
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        ser.setData(bars.map((b) => ({ time: b.time, value: b.med })));
+        for (const b of bars) {
+          volAgg.set(b.time, (volAgg.get(b.time) || 0) + b.volM);
+        }
+      }
+      chipEntries.push({ issuer, col, muted, latestVal, valByTime });
+    });
+
+    if (tv.showVol && volAgg.size) {
+      const vDates = [...volAgg.keys()].sort();
+      const vSer = tvMainChart.addHistogramSeries({
+        priceFormat: { type: "custom", formatter: (v) => `$${v.toFixed(1)}M` },
+        priceScaleId: "vol",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      });
+      tvMainChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+      vSer.setData(vDates.map((d) => ({ time: d, value: Number(volAgg.get(d).toFixed(2)), color: "rgba(59, 130, 246, 0.25)" })));
+    }
+
+    tvMainChart.timeScale().fitContent();
+
+    const renderChips = (timeKey = null) => {
+      legendEl.innerHTML = `<div class="tv-chip-grid">${chipEntries
+        .map((c) => {
+          const v = timeKey ? c.valByTime.get(timeKey) : c.latestVal;
+          return `<span class="tv-chip ${c.muted ? "muted" : ""}" data-cmp-issuer="${escapeHtml(c.issuer)}" title="Click to show/hide ${escapeHtml(c.issuer)}">
+            <span class="tv-dot" style="background:${c.col}"></span>
+            <span class="tv-chip-name">${escapeHtml(c.issuer)}</span>
+            <span class="tv-chip-val">${tvFormatVal(v)}</span>
+            <button type="button" class="tv-chip-focus" data-focus-issuer="${escapeHtml(c.issuer)}" title="Open OHLC view for ${escapeHtml(c.issuer)}">⤢</button>
+          </span>`;
+        })
+        .join("")}</div>`;
+    };
+
+    renderChips(null);
+
+    tvMainChart.subscribeCrosshairMove((param) => {
+      if (!param || !param.time) {
+        renderChips(null);
+        return;
+      }
+      const tk = String(param.time);
+      legendEl.querySelectorAll(".tv-chip").forEach((chipEl, i) => {
+        const entry = chipEntries[i];
+        const valEl = chipEl.querySelector(".tv-chip-val");
+        if (entry && valEl) valEl.textContent = tvFormatVal(entry.valByTime.get(tk));
+      });
+    });
+
+    renderTvTape(tenorRows);
   }
 
   function renderTrends(filteredRows) {
-    const df5y = filteredRows.filter((r) => r.tenor === "5Y");
+    const tenor = state.tv.tenor;
+    el("trendsViewTitle").textContent = `AI Buildout & Distressed — ${tenor} CDS Terminal`;
+    el("kpiPrintsLabel").textContent = `Matching ${tenor} Prints`;
+    el("kpiWidestLabel").textContent = `Widest Selected ${tenor}`;
+    el("kpiCoreMedianLabel").textContent = `Core AI ${tenor} Median`;
 
+    const dfTenor = filteredRows.filter((r) => r.tenor === tenor);
     el("kpiIssuers").textContent = String(state.selectedIssuers.size);
-    el("kpiPrints").textContent = df5y.length.toLocaleString();
+    el("kpiPrints").textContent = dfTenor.length.toLocaleString();
 
-    // Compute latest 5Y daily medians per issuer for KPI summary
     const dailyByIssuer = new Map();
-    for (const r of df5y) {
+    for (const r of dfTenor) {
       if (!dailyByIssuer.has(r.issuer)) dailyByIssuer.set(r.issuer, new Map());
       const dm = dailyByIssuer.get(r.issuer);
       if (!dm.has(r.date)) dm.set(r.date, []);
@@ -439,131 +1134,30 @@
     el("kpiWidest").textContent = widest ? `${widest.issuer} (${fmtNum(widest.spread, 1)} bps)` : "—";
     el("kpiCoreMedian").textContent = coreMedians.length ? `${fmtNum(median(coreMedians), 1)} bps` : "—";
 
-    const lineBox = el("chartLine");
-    const lineEmpty = el("chartLineEmpty");
-    const scatBox = el("chartScatter");
-    const scatEmpty = el("chartScatterEmpty");
+    destroyTvCharts();
+    syncTvToolbarUI();
 
-    if (state.selectedIssuers.size === 0) {
-      lineBox.classList.add("hidden");
-      scatBox.classList.add("hidden");
-      lineEmpty.textContent = "Select at least one issuer in the sidebar watchlist.";
-      scatEmpty.textContent = "Select at least one issuer in the sidebar watchlist.";
-      lineEmpty.classList.remove("hidden");
-      scatEmpty.classList.remove("hidden");
+    if (!window.LightweightCharts) {
+      el("tvMainCanvas").classList.add("hidden");
+      el("tvMainEmpty").textContent = "TradingView Lightweight Charts library failed to load.";
+      el("tvMainEmpty").classList.remove("hidden");
       return;
     }
 
-    if (df5y.length === 0) {
-      lineBox.classList.add("hidden");
-      scatBox.classList.add("hidden");
-      lineEmpty.textContent = "No 5Y prints match the current watchlist and filters.";
-      scatEmpty.textContent = "No 5Y prints match the current watchlist and filters.";
-      lineEmpty.classList.remove("hidden");
-      scatEmpty.classList.remove("hidden");
-      return;
+    if (state.tv.mode === "single") {
+      renderTvSingle(state.cleanRows || []);
+    } else {
+      renderTvCompare(filteredRows);
     }
+  }
 
-    lineBox.classList.remove("hidden");
-    lineEmpty.classList.add("hidden");
-
-    const lineTraces = [];
-    const sortedIssuers = [...dailyByIssuer.keys()].sort((a, b) => a.localeCompare(b));
-    for (const issuer of sortedIssuers) {
-      const dm = dailyByIssuer.get(issuer);
-      const dates = [...dm.keys()].sort();
-      const ys = [];
-      const custom = [];
-      for (const d of dates) {
-        const vals = dm.get(d);
-        ys.push(Number(median(vals).toFixed(2)));
-        custom.push(vals.length);
-      }
-      lineTraces.push({
-        type: "scatter",
-        mode: "lines+markers",
-        name: issuer,
-        x: dates,
-        y: ys,
-        customdata: custom,
-        marker: { size: 6 },
-        line: { width: 2 },
-        hovertemplate: `<b>${escapeHtml(issuer)}</b>: %{y:,.1f} bps (%{customdata} trades)<extra></extra>`,
-      });
-    }
-
-    const mobile = isMobileViewport();
-    const base = plotlyLayoutBase(mobile);
-    Plotly.react(
-      lineBox,
-      lineTraces,
-      {
-        ...base,
-        hovermode: mobile ? "closest" : "x unified",
-        xaxis: mobile ? base.xaxis : { ...base.xaxis, title: "Trade Date" },
-        yaxis: mobile ? base.yaxis : { ...base.yaxis, title: "5Y Par Spread (bps)" },
-      },
-      { responsive: true, displaylogo: false, displayModeBar: !mobile }
-    );
-
-    const scatterRows = df5y.filter((r) => r.notionalM && r.notionalM > 0);
-    if (scatterRows.length === 0) {
-      scatBox.classList.add("hidden");
-      scatEmpty.textContent = "No 5Y prints with positive reported notional match the current filters.";
-      scatEmpty.classList.remove("hidden");
-      return;
-    }
-
-    scatBox.classList.remove("hidden");
-    scatEmpty.classList.add("hidden");
-
-    const bySource = new Map();
-    for (const r of scatterRows) {
-      if (!bySource.has(r.source)) bySource.set(r.source, []);
-      bySource.get(r.source).push(r);
-    }
-
-    const scatterType = scatterRows.length > 4000 ? "scattergl" : "scatter";
-    const scatTraces = [];
-    for (const [srcName, list] of bySource.entries()) {
-      scatTraces.push({
-        type: scatterType,
-        mode: "markers",
-        name: sourceLabel(srcName),
-        x: list.map((r) => new Date(r.ts * 1000).toISOString()),
-        y: list.map((r) => r.spread),
-        customdata: list.map((r) => [
-          r.issuer,
-          r.coupon !== null ? `${r.coupon.toFixed(0)} bps` : "n/a",
-          r.notionalM !== null ? `$${r.notionalM.toFixed(2)}M` : "n/a",
-          r.isCapped ? "Yes (+)" : "No",
-        ]),
-        marker: {
-          color: SOURCE_COLORS[srcName] || "#94a3b8",
-          size: list.map((r) => Math.min(24, Math.max(6, 5 + Math.sqrt(r.notionalM || 1) * 2.2))),
-          opacity: 0.78,
-          line: { width: 0.7, color: "rgba(255,255,255,0.45)" },
-        },
-        hovertemplate:
-          "<b>%{customdata[0]}</b><br>" +
-          "Spread: %{y:,.1f} bps<br>" +
-          "Notional: %{customdata[2]} (Capped: %{customdata[3]})<br>" +
-          "Coupon: %{customdata[1]}<br>" +
-          "Time: %{x}<extra>%{fullData.name}</extra>",
-      });
-    }
-
-    Plotly.react(
-      scatBox,
-      scatTraces,
-      {
-        ...base,
-        hovermode: "closest",
-        xaxis: mobile ? base.xaxis : { ...base.xaxis, title: "Execution Time (UTC)" },
-        yaxis: mobile ? base.yaxis : { ...base.yaxis, title: "Par Spread (bps)" },
-      },
-      { responsive: true, displaylogo: false, displayModeBar: !mobile }
-    );
+  function openIssuerInTvChart(issuer, tenor = null) {
+    if (!issuer) return;
+    state.tv.mode = "single";
+    state.tv.focusIssuer = issuer;
+    if (tenor && TENOR_ORDER.includes(tenor)) state.tv.tenor = tenor;
+    switchTab("trends");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function renderSparkline(points, cardIdx) {
@@ -803,7 +1397,7 @@
           if (state.top10Worst.has(item.issuer)) cardBadges.push(`<span class="badge badge-worst">Top 10 Worst</span>`);
           return `<article class="spread-card">
             <div class="card-top">
-              <div class="card-title">${escapeHtml(item.issuer)} (${escapeHtml(item.tenor)})</div>
+              <div class="card-title"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(item.issuer)}" data-chart-tenor="${escapeHtml(item.tenor)}" title="Open in TradingView Chart">📈</button>${escapeHtml(item.issuer)} (${escapeHtml(item.tenor)})</div>
               <div class="badge-group">${cardBadges.join("")}</div>
             </div>
             <div class="card-metric-row">
@@ -898,7 +1492,7 @@
     el("summaryTableBody").innerHTML = sorted
       .map((r) => {
         const cells = cols.map((c) => {
-          if (c.key === "issuer") return `<td class="issuer-col">${escapeHtml(r.issuer)}</td>`;
+          if (c.key === "issuer") return `<td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><span>${escapeHtml(r.issuer)}</span></div></td>`;
           if (c.key === "theme") {
             return `<td><span class="badge theme-badge ${r.themeCls}" title="Assumed Recovery: ${r.recoveryPct}%${r.isSub ? " (Subordinated)" : ""} · LGD ${100 - r.recoveryPct}%">${escapeHtml(r.theme)}</span></td>`;
           }
@@ -1217,7 +1811,7 @@
 
         return `<tr class="${isWatched ? "is-watched" : ""}">
           <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
-          <td class="issuer-col"><div class="issuer-name">${escapeHtml(r.issuer)}</div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>
+          <td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>
           <td><span class="badge theme-badge ${r.themeCls}" title="Assumed Recovery: ${r.recoveryPct}%${r.isSub ? " (Subordinated)" : ""} · LGD ${100 - r.recoveryPct}%">${escapeHtml(r.theme)}</span></td>
           <td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>
           ${spreadCells}
@@ -1282,12 +1876,6 @@
     const filtered = computeFilteredData();
     if (state.activeTab === "trends") {
       renderTrends(filtered);
-      requestAnimationFrame(() => {
-        if (window.Plotly) {
-          if (!el("chartLine").classList.contains("hidden")) Plotly.Plots.resize(el("chartLine"));
-          if (!el("chartScatter").classList.contains("hidden")) Plotly.Plots.resize(el("chartScatter"));
-        }
-      });
     } else if (state.activeTab === "grid") {
       renderGrid(filtered);
     } else {
@@ -1347,15 +1935,128 @@
           if (!nowMobile) closeSidebar();
           if (state.raw && state.activeTab === "trends") {
             renderActiveView();
-            return;
           }
-        }
-        if (window.Plotly && state.activeTab === "trends") {
-          if (!el("chartLine").classList.contains("hidden")) Plotly.Plots.resize(el("chartLine"));
-          if (!el("chartScatter").classList.contains("hidden")) Plotly.Plots.resize(el("chartScatter"));
         }
       }, 150);
     });
+
+    // TradingView terminal controls
+    el("tvModeGroup").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-tv-mode]");
+      if (!btn) return;
+      state.tv.mode = btn.dataset.tvMode;
+      renderActiveView();
+    });
+    el("tvIssuerSelect").addEventListener("change", () => {
+      state.tv.focusIssuer = el("tvIssuerSelect").value;
+      renderActiveView();
+    });
+    el("tvWatchToggleBtn").addEventListener("click", () => {
+      const iss = state.tv.focusIssuer;
+      if (!iss) return;
+      state.manualOverride = true;
+      if (state.selectedIssuers.has(iss)) state.selectedIssuers.delete(iss);
+      else state.selectedIssuers.add(iss);
+      renderActiveView();
+    });
+    el("tvTenorGroup").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-tv-tenor]");
+      if (!btn) return;
+      state.tv.tenor = btn.dataset.tvTenor;
+      renderActiveView();
+    });
+    el("tvStyleGroup").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-tv-style]");
+      if (!btn) return;
+      state.tv.style = btn.dataset.tvStyle;
+      renderActiveView();
+    });
+    el("tvMetricGroup").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-tv-metric]");
+      if (!btn) return;
+      state.tv.metric = btn.dataset.tvMetric;
+      renderActiveView();
+    });
+    el("tvScaleGroup").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-tv-scale]");
+      if (!btn) return;
+      if (state.tv.mode === "single") state.tv.singleScale = btn.dataset.tvScale;
+      else state.tv.compareScale = btn.dataset.tvScale;
+      renderActiveView();
+    });
+    el("tvToggleMa5").addEventListener("click", () => {
+      state.tv.ma5 = !state.tv.ma5;
+      renderActiveView();
+    });
+    el("tvToggleMa20").addEventListener("click", () => {
+      state.tv.ma20 = !state.tv.ma20;
+      renderActiveView();
+    });
+    el("tvToggleVol").addEventListener("click", () => {
+      state.tv.showVol = !state.tv.showVol;
+      renderActiveView();
+    });
+    el("tvToggleCurve").addEventListener("click", () => {
+      state.tv.showCurve = !state.tv.showCurve;
+      renderActiveView();
+    });
+    el("tvFitBtn").addEventListener("click", () => {
+      if (tvMainChart) tvMainChart.timeScale().fitContent();
+      if (tvTapeChart) tvTapeChart.timeScale().fitContent();
+    });
+    el("tvShotBtn").addEventListener("click", () => {
+      if (!tvMainChart) return;
+      try {
+        const snap = tvMainChart.takeScreenshot();
+        const a = document.createElement("a");
+        const nm = state.tv.mode === "single" ? state.tv.focusIssuer.replace(/[^a-z0-9]+/gi, "_") : "watchlist";
+        a.download = `dtcc_cds_${nm}_${state.tv.tenor}.png`;
+        a.href = snap.toDataURL("image/png");
+        a.click();
+      } catch (err) {
+        const banner = el("errorBanner");
+        banner.textContent = `Chart snapshot failed: ${err.message}`;
+        banner.classList.remove("hidden");
+      }
+    });
+    el("tvRangeGroup").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-tv-range]");
+      if (!btn) return;
+      el("lookbackSelect").value = btn.dataset.tvRange;
+      renderActiveView();
+    });
+    el("tvMainLegend").addEventListener("click", (ev) => {
+      const focusBtn = ev.target.closest("button[data-focus-issuer]");
+      if (focusBtn) {
+        ev.stopPropagation();
+        openIssuerInTvChart(focusBtn.dataset.focusIssuer, state.tv.tenor);
+        return;
+      }
+      const chip = ev.target.closest(".tv-chip[data-cmp-issuer]");
+      if (!chip) return;
+      const iss = chip.dataset.cmpIssuer;
+      if (state.tv.hiddenIssuers.has(iss)) state.tv.hiddenIssuers.delete(iss);
+      else state.tv.hiddenIssuers.add(iss);
+      renderActiveView();
+    });
+    el("tvTapeSources").addEventListener("click", (ev) => {
+      const pill = ev.target.closest("button[data-tape-src]");
+      if (!pill) return;
+      const srcName = pill.dataset.tapeSrc;
+      if (state.tv.hiddenSources.has(srcName)) state.tv.hiddenSources.delete(srcName);
+      else state.tv.hiddenSources.add(srcName);
+      renderActiveView();
+    });
+
+    // One-click "Open in Chart" jump buttons across cards & tables
+    for (const hostId of ["cardsGrid", "dbTableBody", "summaryTableBody"]) {
+      el(hostId).addEventListener("click", (ev) => {
+        const btn = ev.target.closest(".chart-jump-btn[data-chart-issuer]");
+        if (!btn) return;
+        ev.stopPropagation();
+        openIssuerInTvChart(btn.dataset.chartIssuer, btn.dataset.chartTenor || null);
+      });
+    }
 
     // Filter controls
     for (const id of ["outlierCap", "lookbackSelect", "hideAmbiguous", "hideCappedUfro", "minPrintsTop10"]) {

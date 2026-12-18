@@ -657,10 +657,118 @@ html, body {
   color: var(--text-muted);
 }
 
+.sparkline-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.1rem;
+}
+
+.sparkline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  color: var(--text-muted);
+  min-height: 1.05rem;
+}
+
+.spark-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spark-label strong {
+  color: var(--text);
+}
+
+.spark-range {
+  flex-shrink: 0;
+  font-weight: 600;
+  border-radius: 4px;
+  padding: 0 0.28rem;
+}
+
+.sparkline-canvas {
+  position: relative;
+}
+
 .sparkline-svg {
   width: 100%;
-  height: 44px;
+  height: 56px;
   display: block;
+  cursor: crosshair;
+  touch-action: pan-y;
+  overflow: visible;
+}
+
+.spark-guide,
+.spark-dot {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s ease;
+}
+
+.spark-guide {
+  stroke: var(--text-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.sparkline-wrap.is-hovering .spark-guide,
+.sparkline-wrap.is-hovering .spark-dot {
+  opacity: 1;
+}
+
+.spark-tooltip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  transform: translateX(-50%);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.24rem 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text);
+  white-space: nowrap;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.1s ease;
+  z-index: 20;
+}
+
+.spark-tooltip .delta-up {
+  background: none;
+  color: var(--danger);
+}
+
+.spark-tooltip .delta-down {
+  background: none;
+  color: var(--success);
+}
+
+.spark-tooltip .delta-flat {
+  color: var(--text-muted);
+}
+
+.sparkline-wrap.is-hovering .spark-tooltip {
+  opacity: 1;
+}
+
+.sparkline-empty {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  border: 1px dashed var(--border);
+  border-radius: 6px;
 }
 
 .card-meta {

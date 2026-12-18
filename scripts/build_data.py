@@ -842,38 +842,79 @@ def _resolve_ufro_spreads(
         & (notional >= 50_000.0)
         & valid_ts
         & np.isfinite(tenor_arr)
-        & (tenor_arr >= 1.5)
+        & (tenor_arr > 0.25)
         & np.isfinite(par_bps)
         & (par_bps >= 0.5)
         & (par_bps <= 5_000.0)
     )
 
-    t1_by_issuer: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    t1_by_issuer_tenor: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    t1_by_issuer_long: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     if tier1_base.any():
         t1_df = pd.DataFrame(
             {
                 "issuer": df["issuer"].values[tier1_base],
+                "tenor_bucket": df["tenor_bucket"].values[tier1_base],
                 "ts": ts_sec[tier1_base],
                 "s": par_bps[tier1_base],
+                "t": tenor_arr[tier1_base],
             }
         ).sort_values("ts")
-        for iss, grp in t1_df.groupby("issuer", sort=False):
-            t1_by_issuer[str(iss)] = (grp["ts"].to_numpy(dtype=float), grp["s"].to_numpy(dtype=float))
+        for (iss, tb), grp in t1_df.groupby(["issuer", "tenor_bucket"], sort=False):
+            t1_by_issuer_tenor[(str(iss), str(tb))] = (
+                grp["ts"].to_numpy(dtype=float),
+                grp["s"].to_numpy(dtype=float),
+                grp["t"].to_numpy(dtype=float),
+            )
+        t1_long_df = t1_df[t1_df["t"] >= 1.5]
+        for iss, grp in t1_long_df.groupby("issuer", sort=False):
+            t1_by_issuer_long[str(iss)] = (
+                grp["ts"].to_numpy(dtype=float),
+                grp["s"].to_numpy(dtype=float),
+                grp["t"].to_numpy(dtype=float),
+            )
 
     window_45d = 45.0 * 86_400.0
+    window_60d = 60.0 * 86_400.0
+    window_90d = 90.0 * 86_400.0
 
-    def _lookup_tier1_anchor(issuer: str, t_i: float) -> float | None:
-        entry = t1_by_issuer.get(issuer)
+    def _window_anchor(
+        entry: tuple[np.ndarray, np.ndarray, np.ndarray] | None, t_i: float
+    ) -> tuple[float, float] | None:
         if entry is None:
             return None
-        t_arr, s_arr = entry
+        t_arr, s_arr, ten_arr = entry
         lo = int(np.searchsorted(t_arr, t_i - window_45d, side="left"))
         hi = int(np.searchsorted(t_arr, t_i + window_45d, side="right"))
         if hi > lo:
-            return float(np.median(s_arr[lo:hi]))
-        if len(t_arr) >= 2:
-            nearest_idx = np.argsort(np.abs(t_arr - t_i))[:5]
-            return float(np.median(s_arr[nearest_idx]))
+            return float(np.median(s_arr[lo:hi])), float(np.median(ten_arr[lo:hi]))
+        lo60 = int(np.searchsorted(t_arr, t_i - window_60d, side="left"))
+        hi60 = int(np.searchsorted(t_arr, t_i + window_60d, side="right"))
+        if hi60 > lo60:
+            return float(np.median(s_arr[lo60:hi60])), float(np.median(ten_arr[lo60:hi60]))
+        lo90 = int(np.searchsorted(t_arr, t_i - window_90d, side="left"))
+        hi90 = int(np.searchsorted(t_arr, t_i + window_90d, side="right"))
+        if (hi90 - lo90) >= 2:
+            sub_t = t_arr[lo90:hi90]
+            sub_s = s_arr[lo90:hi90]
+            sub_ten = ten_arr[lo90:hi90]
+            nearest = np.argsort(np.abs(sub_t - t_i))[:5]
+            return float(np.median(sub_s[nearest])), float(np.median(sub_ten[nearest]))
+        return None
+
+    def _scale_for_tenor(anc_s: float, anc_t: float, target_t: float, same_bucket: bool) -> float:
+        if anc_s < 350.0 and np.isfinite(target_t) and target_t > 0 and np.isfinite(anc_t) and anc_t > 0:
+            if (same_bucket and target_t < anc_t * 0.85) or ((not same_bucket) and target_t < anc_t):
+                return anc_s * max(0.25, (target_t / anc_t) ** 0.75)
+        return anc_s
+
+    def _lookup_tier1_anchor(issuer: str, t_i: float, tenor_bucket: str, tenor_yrs: float) -> float | None:
+        same = _window_anchor(t1_by_issuer_tenor.get((issuer, tenor_bucket)), t_i)
+        if same is not None:
+            return _scale_for_tenor(same[0], same[1], tenor_yrs, same_bucket=True)
+        cross = _window_anchor(t1_by_issuer_long.get(issuer), t_i)
+        if cross is not None:
+            return _scale_for_tenor(cross[0], cross[1], tenor_yrs, same_bucket=False)
         return None
 
     # Tier 2 cross-coupon data per issuer (prefer +-60d local window, fallback to issuer-wide)
@@ -884,8 +925,10 @@ def _resolve_ufro_spreads(
         {
             "idx": dual_i,
             "issuer": df["issuer"].values[dual_i],
+            "trade_date": df["trade_date"].values[dual_i],
             "ts": ts_sec[dual_i],
             "cpn": np.round(coupon_arr[dual_i]).astype(float),
+            "ten": tenor_arr[dual_i],
             "s_plus": dual_plus,
             "s_minus": dual_minus,
             "capped": is_capped[dual_i],
@@ -894,31 +937,79 @@ def _resolve_ufro_spreads(
     t2_pool = dual_df[
         (~dual_df["capped"])
         & dual_df["cpn"].notna()
+        & dual_df["trade_date"].notna()
+        & np.isfinite(dual_df["ten"])
+        & (dual_df["ten"] >= 1.5)
         & np.isfinite(dual_df["s_minus"])
         & np.isfinite(dual_df["s_plus"])
     ]
-    t2_by_issuer: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
-    for iss, grp in t2_pool.groupby("issuer", sort=False):
-        t2_by_issuer[str(iss)] = (
-            grp["ts"].to_numpy(dtype=float),
-            grp["cpn"].to_numpy(dtype=float),
-            grp["s_minus"].to_numpy(dtype=float),
-            grp["s_plus"].to_numpy(dtype=float),
+    t2_by_issuer: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    if not t2_pool.empty:
+        t2_daily = (
+            t2_pool.groupby(["issuer", "trade_date", "cpn"], as_index=False)
+            .agg(
+                ts=("ts", "median"),
+                s_minus=("s_minus", "median"),
+                s_plus=("s_plus", "median"),
+                ten=("ten", "median"),
+            )
         )
+        for iss, grp in t2_daily.groupby("issuer", sort=False):
+            t2_by_issuer[str(iss)] = (
+                grp["ts"].to_numpy(dtype=float),
+                grp["cpn"].to_numpy(dtype=float),
+                grp["s_minus"].to_numpy(dtype=float),
+                grp["s_plus"].to_numpy(dtype=float),
+                grp["ten"].to_numpy(dtype=float),
+            )
 
-    window_60d = 60.0 * 86_400.0
+    window_30d = 30.0 * 86_400.0
 
-    def _solve_cross_coupon(cpn_arr: np.ndarray, sm_arr: np.ndarray, sp_arr: np.ndarray) -> float | None:
+    def _solve_cross_coupon(
+        t_arr: np.ndarray,
+        cpn_arr: np.ndarray,
+        sm_arr: np.ndarray,
+        sp_arr: np.ndarray,
+        ten_arr: np.ndarray,
+    ) -> tuple[float, float] | None:
         uniq_cpn = np.unique(cpn_arr)
         if len(uniq_cpn) < 2:
             return None
         c_low, c_high = uniq_cpn[0], uniq_cpn[-1]
         if c_high - c_low < 50:
             return None
-        m_low = float(np.median(sm_arr[cpn_arr == c_low]))
-        p_low = float(np.median(sp_arr[cpn_arr == c_low]))
-        m_high = float(np.median(sm_arr[cpn_arr == c_high]))
-        p_high = float(np.median(sp_arr[cpn_arr == c_high]))
+
+        low_m = cpn_arr == c_low
+        high_m = cpn_arr == c_high
+        t_l, sm_l, sp_l, ten_l = t_arr[low_m], sm_arr[low_m], sp_arr[low_m], ten_arr[low_m]
+        t_h, sm_h, sp_h, ten_h = t_arr[high_m], sm_arr[high_m], sp_arr[high_m], ten_arr[high_m]
+
+        pair_geoms: list[float] = []
+        pair_tens: list[float] = []
+        pair_lim = float(np.log(1.45))
+        for i in range(len(t_l)):
+            for j in range(len(t_h)):
+                if abs(t_l[i] - t_h[j]) > window_30d or abs(ten_l[i] - ten_h[j]) > 2.5:
+                    continue
+                best_diff = float("inf")
+                best_g = None
+                for a in (sm_l[i], sp_l[i]):
+                    for b in (sm_h[j], sp_h[j]):
+                        if a > 0 and b > 0:
+                            diff = abs(float(np.log(a / b)))
+                            if diff < best_diff:
+                                best_diff = diff
+                                best_g = float(np.sqrt(a * b))
+                if best_g is not None and best_diff <= pair_lim:
+                    pair_geoms.append(best_g)
+                    pair_tens.append(0.5 * (float(ten_l[i]) + float(ten_h[j])))
+        if pair_geoms:
+            return float(np.median(pair_geoms)), float(np.median(pair_tens))
+
+        m_low = float(np.median(sm_l))
+        p_low = float(np.median(sp_l))
+        m_high = float(np.median(sm_h))
+        p_high = float(np.median(sp_h))
         best_diff = float("inf")
         best_geom = None
         for a in (m_low, p_low):
@@ -929,30 +1020,39 @@ def _resolve_ufro_spreads(
                         best_diff = diff
                         best_geom = float(np.sqrt(a * b))
         if best_geom is not None and best_diff <= float(np.log(1.6)):
-            return best_geom
+            return best_geom, float(np.median(np.concatenate([ten_l, ten_h])))
         return None
 
-    def _lookup_tier2_anchor(issuer: str, t_i: float) -> float | None:
+    def _lookup_tier2_anchor(issuer: str, t_i: float, tenor_yrs: float) -> float | None:
         entry = t2_by_issuer.get(issuer)
         if entry is None:
             return None
-        t_arr, c_arr, sm_arr, sp_arr = entry
+        t_arr, c_arr, sm_arr, sp_arr, ten_arr = entry
         local = np.abs(t_arr - t_i) <= window_60d
         if local.any():
-            anc = _solve_cross_coupon(c_arr[local], sm_arr[local], sp_arr[local])
-            if anc is not None:
-                return anc
-        return _solve_cross_coupon(c_arr, sm_arr, sp_arr)
+            res = _solve_cross_coupon(
+                t_arr[local], c_arr[local], sm_arr[local], sp_arr[local], ten_arr[local]
+            )
+            if res is not None:
+                return _scale_for_tenor(res[0], res[1], tenor_yrs, same_bucket=False)
+        res_all = _solve_cross_coupon(t_arr, c_arr, sm_arr, sp_arr, ten_arr)
+        if res_all is not None:
+            return _scale_for_tenor(res_all[0], res_all[1], tenor_yrs, same_bucket=False)
+        return None
 
     is_core_arr = df["is_core"].values
     wide_arr = df["wide_default"].values
 
+    tenor_buckets_arr = df["tenor_bucket"].values
     for row_idx, sp, sm in zip(dual_i, dual_plus, dual_minus):
         issuer = str(df["issuer"].iloc[row_idx])
         t_i = float(ts_sec[row_idx])
-        anc = _lookup_tier1_anchor(issuer, t_i)
+        t_y = float(tenor_arr[row_idx])
+        anc = _lookup_tier1_anchor(
+            issuer, t_i, str(tenor_buckets_arr[row_idx]), t_y
+        )
         if anc is None:
-            anc = _lookup_tier2_anchor(issuer, t_i)
+            anc = _lookup_tier2_anchor(issuer, t_i, t_y)
 
         if anc is not None and np.isfinite(sp) and sp > 0 and np.isfinite(sm) and sm > 0:
             par_bps[row_idx] = sm if abs(np.log(sm / anc)) <= abs(np.log(sp / anc)) else sp
@@ -1235,24 +1335,50 @@ def process_cds_dataframe(
         is_bps_unit = su.str.contains(BPS_UNIT_RE, na=False).values
         is_dec_unit = su.str.contains(DEC_UNIT_RE, na=False).values
         is_pct_unit = su.str.contains(PCT_UNIT_RE, na=False).values
+        cpn_s = df["coupon_bps"].values[spr_idx]
+        ten_s = df["tenor_yrs"].values[spr_idx]
+        has_ufro_pmt = df["other_pmt"].notna().values[spr_idx] & (df["other_pmt"].fillna(0.0).values[spr_idx] != 0.0)
+        understated_100x = (
+            is_dec_unit
+            & (~has_ufro_pmt)
+            & np.isfinite(cpn_s)
+            & (
+                (sr <= 0.0005)
+                | (np.isfinite(ten_s) & (ten_s >= 2.0) & (sr <= 0.0009))
+                | ((cpn_s >= 300.0) & np.isfinite(ten_s) & (ten_s >= 2.0) & (sr <= 0.0010))
+            )
+        )
         resolved_spr = np.where(
             is_bps_unit,
             sr,
             np.where(
                 is_dec_unit,
-                np.where(sr < 1.0, sr * 10_000.0, sr),
+                np.where(understated_100x, sr * 1_000_000.0, np.where(sr < 1.0, sr * 10_000.0, sr)),
                 np.where(is_pct_unit, sr * 100.0, np.where(sr < 1.0, sr * 10_000.0, sr)),
             ),
         )
-        # Guard against points-upfront/100 misreported in Spread-Leg 1 when coupon is blank and UFRO > 1.5%
+        # Guard against points-upfront/100 misreported in Spread-Leg 1 when coupon is blank
         upf_ratio = df["other_pmt"].fillna(0.0).values[spr_idx] / np.maximum(
             df["notional"].fillna(0.0).values[spr_idx], 1.0
         )
-        looks_like_pts_upfront = (
-            np.isnan(df["coupon_bps"].values[spr_idx])
+        high_upf_guard = (
+            np.isnan(cpn_s)
             & (upf_ratio > 0.015)
             & (resolved_spr <= (upf_ratio * 100.0 + 3.0))
         )
+        pts = resolved_spr / 100.0
+        spr_dates = df["trade_date"].iloc[spr_idx]
+        acc100 = compute_isda_accrued_pct(spr_dates, np.full(len(spr_idx), 100.0))
+        acc500 = compute_isda_accrued_pct(spr_dates, np.full(len(spr_idx), 500.0))
+        err100 = np.minimum(np.abs(upf_ratio - np.abs(pts - acc100)), np.abs(upf_ratio - (pts + acc100)))
+        err500 = np.minimum(np.abs(upf_ratio - np.abs(pts - acc500)), np.abs(upf_ratio - (pts + acc500)))
+        exact_pts_upf = (
+            np.isnan(cpn_s)
+            & (upf_ratio > 0.001)
+            & (resolved_spr <= 50.0)
+            & (np.minimum(err100, err500) <= 0.0015)
+        )
+        looks_like_pts_upfront = high_upf_guard | exact_pts_upf
         valid_spr = spr_idx[~looks_like_pts_upfront]
         par_bps[valid_spr] = resolved_spr[~looks_like_pts_upfront]
         src[valid_spr] = "direct_spread"

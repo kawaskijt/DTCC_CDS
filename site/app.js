@@ -52,6 +52,7 @@
     dbTenors: [],
     dbSort: { col: "5Y", asc: false },
     dbPage: 1,
+    sparkCards: [],
   };
 
   const el = (id) => document.getElementById(id);
@@ -78,6 +79,16 @@
       minimumFractionDigits: decimals,
       maximumFractionDigits: decimals,
     });
+  }
+
+  function fmtShortDate(isoDate) {
+    if (!isoDate || typeof isoDate !== "string") return "";
+    const parts = isoDate.split("-");
+    if (parts.length !== 3) return isoDate;
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const mIdx = Number(parts[1]) - 1;
+    const day = Number(parts[2]);
+    return `${months[mIdx] || parts[1]} ${day}`;
   }
 
   function fmtUtc(tsSec, withYear = false) {
@@ -462,29 +473,85 @@
     );
   }
 
-  function renderSparklineSvg(values) {
-    if (!values || values.length < 2) {
-      return `<svg class="sparkline-svg" viewBox="0 0 180 44" aria-hidden="true"></svg>`;
+  function renderSparkline(points, cardIdx) {
+    if (!points || !points.length) {
+      return `<div class="sparkline-empty">No daily series in window</div>`;
     }
-    const w = 180;
-    const h = 44;
-    const pad = 4;
+
+    if (points.length === 1) {
+      const p = points[0];
+      const lbl = `${fmtShortDate(p.date)}: ${fmtNum(p.value, 1)} bps (${p.count} ${p.count === 1 ? "print" : "prints"})`;
+      return `<div class="sparkline-wrap sparkline-single">
+        <div class="sparkline-header">
+          <span class="spark-label">1 trading day · ${escapeHtml(lbl)}</span>
+        </div>
+        <div class="sparkline-canvas">
+          <svg class="sparkline-svg" viewBox="0 0 240 56" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(lbl)}">
+            <line x1="6" y1="28" x2="234" y2="28" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+            <circle cx="120" cy="28" r="3.5" fill="var(--accent)" />
+          </svg>
+        </div>
+      </div>`;
+    }
+
+    const w = 240;
+    const h = 56;
+    const padX = 6;
+    const padY = 6;
+    const values = points.map((p) => p.value);
     const min = Math.min(...values);
     const max = Math.max(...values);
-    const span = max - min || 1;
+    const isFlat = Math.abs(max - min) < 1e-9;
 
-    const pts = values.map((v, idx) => {
-      const x = pad + (idx / (values.length - 1)) * (w - 2 * pad);
-      const y = h - pad - ((v - min) / span) * (h - 2 * pad);
+    const coords = points.map((p, idx) => {
+      const x = padX + (idx / (points.length - 1)) * (w - 2 * padX);
+      const y = isFlat ? h / 2 : h - padY - ((p.value - min) / (max - min)) * (h - 2 * padY);
+      p._x = x;
+      p._y = y;
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     });
 
-    const isUp = values[values.length - 1] > values[0];
-    const stroke = isUp ? "var(--danger)" : values[values.length - 1] < values[0] ? "var(--success)" : "var(--accent)";
+    const firstVal = values[0];
+    const lastVal = values[values.length - 1];
+    const stroke =
+      lastVal - firstVal > 0.05
+        ? "var(--danger)"
+        : lastVal - firstVal < -0.05
+        ? "var(--success)"
+        : "var(--accent)";
 
-    return `<svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
-      <polyline fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts.join(" ")}" />
-    </svg>`;
+    const gradId = `sparkGrad-${cardIdx}`;
+    const lastPt = points[points.length - 1];
+    const firstDate = fmtShortDate(points[0].date);
+    const lastDate = fmtShortDate(lastPt.date);
+    const defLabel = `${points.length}d daily median · ${firstDate}–${lastDate}`;
+    const defRange = `${fmtNum(min, 0)}–${fmtNum(max, 0)} bps`;
+    const areaPts = `${padX},${h - padY} ${coords.join(" ")} ${(w - padX).toFixed(1)},${h - padY}`;
+
+    return `<div class="sparkline-wrap" data-spark-idx="${cardIdx}">
+      <div class="sparkline-header">
+        <span class="spark-label" data-default="${escapeHtml(defLabel)}">${escapeHtml(defLabel)}</span>
+        <span class="spark-range" data-default="${escapeHtml(defRange)}">${escapeHtml(defRange)}</span>
+      </div>
+      <div class="sparkline-canvas">
+        <svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(defLabel)} (${escapeHtml(defRange)})">
+          <defs>
+            <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="${stroke}" stop-opacity="0.22" />
+              <stop offset="100%" stop-color="${stroke}" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <line x1="${padX}" y1="${padY}" x2="${w - padX}" y2="${padY}" stroke="var(--border)" stroke-width="0.8" stroke-dasharray="2 3" opacity="0.7" />
+          <line x1="${padX}" y1="${h - padY}" x2="${w - padX}" y2="${h - padY}" stroke="var(--border)" stroke-width="0.8" stroke-dasharray="2 3" opacity="0.7" />
+          <polygon fill="url(#${gradId})" points="${areaPts}" />
+          <polyline fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(" ")}" />
+          <circle cx="${lastPt._x.toFixed(1)}" cy="${lastPt._y.toFixed(1)}" r="2.6" fill="${stroke}" />
+          <line class="spark-guide" x1="0" y1="${padY}" x2="0" y2="${h - padY}" />
+          <circle class="spark-dot" cx="0" cy="0" r="3.6" fill="${stroke}" stroke="var(--bg-card)" stroke-width="1.5" />
+        </svg>
+        <div class="spark-tooltip" aria-hidden="true"></div>
+      </div>
+    </div>`;
   }
 
   function badgeHtml(issuer) {
@@ -578,7 +645,10 @@
         const headline = priceMode === "latest" ? lastRow.spread : dailyMedians[dailyMedians.length - 1];
         const prevDay = dailyMedians.length >= 2 ? dailyMedians[dailyMedians.length - 2] : NaN;
         const delta = Number.isFinite(prevDay) ? headline - prevDay : NaN;
-        const spark = dailyMedians.slice(-15);
+        const sparkPoints = sortedDays.slice(-15).map((d) => {
+          const vals = dailyMap.get(d);
+          return { date: d, value: median(vals), count: vals.length };
+        });
 
         const tm = latestByIssuerTenor.get(issuer) || new Map();
         const stripParts = [];
@@ -591,7 +661,7 @@
           issuer,
           headline,
           delta,
-          spark,
+          sparkPoints,
           lastTs: lastRow.ts,
           coupon: lastRow.coupon,
           source: lastRow.source,
@@ -606,8 +676,10 @@
       else if (sortBy === "recent") cards.sort((a, b) => b.lastTs - a.lastTs);
       else cards.sort((a, b) => a.issuer.localeCompare(b.issuer));
 
+      state.sparkCards = cards.map((c) => c.sparkPoints);
+
       gridEl.innerHTML = cards
-        .map((item) => {
+        .map((item, idx) => {
           let deltaHtml = "";
           if (Number.isFinite(item.delta)) {
             const cls = item.delta > 0.05 ? "delta-up" : item.delta < -0.05 ? "delta-down" : "delta-flat";
@@ -624,7 +696,7 @@
               <span class="card-spread">${fmtNum(item.headline, 1)} bps</span>
               ${deltaHtml}
             </div>
-            ${renderSparklineSvg(item.spark)}
+            ${renderSparkline(item.sparkPoints, idx)}
             <div class="card-meta">Last: ${fmtUtc(item.lastTs)} · ${cpnTxt} · ${item.trades} prints (${escapeHtml(sourceLabel(item.source))})</div>
             ${item.strip ? `<div class="card-strip">Curve (bps): ${escapeHtml(item.strip)}</div>` : ""}
           </article>`;
@@ -1135,6 +1207,102 @@
       el(id).addEventListener("input", renderActiveView);
       el(id).addEventListener("change", renderActiveView);
     }
+
+    const cardsGridEl = el("cardsGrid");
+    let activeSparkWrap = null;
+
+    function resetSparkWrap(wrap) {
+      if (!wrap) return;
+      wrap.classList.remove("is-hovering");
+      const lbl = wrap.querySelector(".spark-label");
+      const rng = wrap.querySelector(".spark-range");
+      if (lbl && lbl.dataset.default) lbl.textContent = lbl.dataset.default;
+      if (rng && rng.dataset.default) {
+        rng.textContent = rng.dataset.default;
+        rng.className = "spark-range";
+      }
+    }
+
+    function updateSparkHover(wrap, clientX) {
+      const idx = Number(wrap.getAttribute("data-spark-idx"));
+      const pts = state.sparkCards[idx];
+      if (!pts || pts.length < 2) return;
+      const svg = wrap.querySelector(".sparkline-svg");
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+
+      const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      const pIdx = Math.round(ratio * (pts.length - 1));
+      const pt = pts[pIdx];
+      const prevPt = pIdx > 0 ? pts[pIdx - 1] : null;
+      const chg = prevPt ? pt.value - prevPt.value : null;
+
+      wrap.classList.add("is-hovering");
+      const guide = wrap.querySelector(".spark-guide");
+      const dot = wrap.querySelector(".spark-dot");
+      if (guide) {
+        guide.setAttribute("x1", pt._x.toFixed(1));
+        guide.setAttribute("x2", pt._x.toFixed(1));
+      }
+      if (dot) {
+        dot.setAttribute("cx", pt._x.toFixed(1));
+        dot.setAttribute("cy", pt._y.toFixed(1));
+      }
+
+      const dStr = fmtShortDate(pt.date);
+      const printStr = `${pt.count} ${pt.count === 1 ? "print" : "prints"}`;
+      const lbl = wrap.querySelector(".spark-label");
+      if (lbl) {
+        lbl.innerHTML = `<strong>${escapeHtml(dStr)}</strong> · ${fmtNum(pt.value, 1)} bps (${printStr})`;
+      }
+
+      const rng = wrap.querySelector(".spark-range");
+      let chgTxt = "Start";
+      let chgCls = "delta-flat";
+      if (chg !== null && Number.isFinite(chg)) {
+        const sign = chg >= 0 ? "+" : "";
+        chgTxt = `${sign}${fmtNum(chg, 1)} vs prev`;
+        chgCls = chg > 0.05 ? "delta-up" : chg < -0.05 ? "delta-down" : "delta-flat";
+      }
+      if (rng) {
+        rng.textContent = chgTxt;
+        rng.className = `spark-range ${chgCls}`;
+      }
+
+      const tip = wrap.querySelector(".spark-tooltip");
+      if (tip) {
+        const leftPct = Math.min(86, Math.max(14, (pt._x / 240) * 100));
+        tip.style.left = `${leftPct.toFixed(1)}%`;
+        const chgPill =
+          chg !== null && Number.isFinite(chg)
+            ? ` · <span class="${chgCls}">${chg >= 0 ? "+" : ""}${fmtNum(chg, 1)} bps</span>`
+            : "";
+        tip.innerHTML = `<strong>${escapeHtml(dStr)}</strong>: ${fmtNum(pt.value, 1)} bps (${printStr})${chgPill}`;
+      }
+    }
+
+    cardsGridEl.addEventListener("pointermove", (ev) => {
+      const wrap = ev.target.closest(".sparkline-wrap[data-spark-idx]");
+      if (activeSparkWrap && activeSparkWrap !== wrap) {
+        resetSparkWrap(activeSparkWrap);
+      }
+      activeSparkWrap = wrap;
+      if (wrap) updateSparkHover(wrap, ev.clientX);
+    });
+
+    cardsGridEl.addEventListener("pointerdown", (ev) => {
+      const wrap = ev.target.closest(".sparkline-wrap[data-spark-idx]");
+      if (wrap) {
+        activeSparkWrap = wrap;
+        updateSparkHover(wrap, ev.clientX);
+      }
+    });
+
+    cardsGridEl.addEventListener("pointerleave", () => {
+      resetSparkWrap(activeSparkWrap);
+      activeSparkWrap = null;
+    });
 
     el("summaryTableHead").addEventListener("click", (ev) => {
       const th = ev.target.closest("th[data-sort]");

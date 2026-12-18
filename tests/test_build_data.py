@@ -989,3 +989,373 @@ def test_slice_pruning_when_cumulative_exists(tmp_path: Path):
     assert d18.exists()
     assert len(csvs) == 1
     assert meta == {"slice_date": "2026-12-18", "slice_count": 1}
+
+
+def test_spread_notation_3_100x_understatement_and_ig_preservation(tmp_path: Path):
+    """Understated 100x Spread notation=3 prints are rescaled while tight IG prints stay intact."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_17.csv"
+    rows = [
+        # CoreWeave 5Y 0.000375 with cpn=500 and no UFRO -> 375.0 bps
+        {
+            "Underlying Asset Name": "COREWEAVE;INC.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "U1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T14:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "0.000375",
+            "Spread notation-Leg 1": "3",
+        },
+        # CoreWeave 5Y 0.000530 with cpn=500 and no UFRO -> 530.0 bps
+        {
+            "Underlying Asset Name": "CoreWeave;Inc.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "U2",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T15:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "0.000530",
+            "Spread notation-Leg 1": "3",
+        },
+        # Genuine tight 1Y IG print: 0.0006 with cpn=100 -> stays 6.0 bps
+        {
+            "Underlying Asset Name": "Tight IG Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "IG1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T16:00:00Z",
+            "Expiration Date": "2027-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "100",
+            "Spread-Leg 1": "0.0006",
+            "Spread notation-Leg 1": "3",
+        },
+        # Genuine tight 3Y IG print: 0.00098 with cpn=100 -> stays 9.8 bps
+        {
+            "Underlying Asset Name": "Tight IG Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "IG3",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T17:00:00Z",
+            "Expiration Date": "2029-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "100",
+            "Spread-Leg 1": "0.00098",
+            "Spread notation-Leg 1": "3",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+
+    by_id = df.set_index("dissem_id")["par_spread_bps"].to_dict()
+    assert np.isclose(by_id["U1"], 375.0)
+    assert np.isclose(by_id["U2"], 530.0)
+    assert np.isclose(by_id["IG1"], 6.0)
+    assert np.isclose(by_id["IG3"], 9.8)
+
+
+def test_exact_isda_pts_upfront_guard(tmp_path: Path):
+    """Exact ISDA accrued matching rejects points-upfront/100 while preserving real tight 1Y IG prints."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_17.csv"
+    rows = [
+        # CoreWeave Apr 14 2026: 1.25 pts upfront misreported as 0.000125 with $17,778 UFRO on $2M (0.8889%)
+        # Act/360 accrued from Mar 20 to Apr 15 = 26 days -> 500bps * 26/360 = 0.3611%; 1.25% - 0.3611% = 0.8889%
+        {
+            "Underlying Asset Name": "CoreWeave Inc",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "PTS1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-04-14T13:05:04Z",
+            "Expiration Date": "2031-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "",
+            "Spread-Leg 1": "0.000125",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "17778.0",
+            "Other payment type": "UFRO",
+        },
+        # Real tight 1Y IG print (May 26 2026): 0.0005 (5.0 bps), no coupon, $12,713.70 on $5M (0.254%) -> preserved
+        {
+            "Underlying Asset Name": "Northrop Grumman Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "REAL1Y",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-05-26T18:01:27Z",
+            "Expiration Date": "2027-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "",
+            "Spread-Leg 1": "0.0005",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "12713.70",
+            "Other payment type": "UFRO",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+
+    pts_row = df[df["dissem_id"] == "PTS1"]
+    assert pts_row.empty or np.isnan(pts_row.iloc[0]["par_spread_bps"])
+
+    real_row = df.loc[df["dissem_id"] == "REAL1Y"].iloc[0]
+    assert real_row["pricing_source"] == "direct_spread"
+    assert np.isclose(real_row["par_spread_bps"], 5.0)
+
+
+def test_tier1_anchor_staleness_cutoff_coreweave(tmp_path: Path):
+    """Tier 1 prints older than 90 days must not override CoreWeave's wide_default prior."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_17.csv"
+    rows = [
+        # Old direct_spread prints (> 12 months before Dec 2026), well outside +-90d window
+        {
+            "Underlying Asset Name": "CoreWeave;Inc.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "OLD1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2025-10-24T18:53:28Z",
+            "Expiration Date": "2030-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "0.000450",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        {
+            "Underlying Asset Name": "CoreWeave;Inc.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "OLD2",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2025-11-10T18:35:51Z",
+            "Expiration Date": "2030-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "0.000530",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        # Dec 17 2026 5Y print: $751,111.11 UFRO on $4M (~18.78%), 500bp coupon -> ~1,187 bps wide
+        {
+            "Underlying Asset Name": "CoreWeave Inc",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "DEC5Y",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-17T20:38:08Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "4,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "",
+            "Spread notation-Leg 1": "",
+            "Other payment amount": "751111.11",
+            "Other payment type": "UFRO",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+
+    dec = df.loc[df["dissem_id"] == "DEC5Y"].iloc[0]
+    assert dec["pricing_source"] == "ufro_prior"
+    assert dec["par_spread_bps"] > 1100.0
+
+
+def test_tenor_aware_curve_scaling_1y_and_same_tenor(tmp_path: Path):
+    """5Y Tier 1 anchors scale down for 1Y IG curves, while same-tenor 1Y anchors take priority."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_17.csv"
+    rows = [
+        # Alphabet: 5Y direct_spread = 90 bps + 1Y (0.56Y) UFRO 0.586765% -> should solve to ~28 bps (not ~240 bps)
+        {
+            "Underlying Asset Name": "ALPHABET INC.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "GOOG5",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-04T18:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "100",
+            "Spread-Leg 1": "0.0090",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        {
+            "Underlying Asset Name": "ALPHABET INC.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "GOOG1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-11-25T16:54:25Z",
+            "Expiration Date": "2027-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "100",
+            "Spread-Leg 1": "",
+            "Spread notation-Leg 1": "",
+            "Other payment amount": "29338.24",
+            "Other payment type": "UFRO",
+        },
+        # Oracle: 5Y direct_spread = 340 bps AND same-tenor 1Y direct_spread = 170 bps -> 1Y UFRO stays wide (~186 bps)
+        {
+            "Underlying Asset Name": "ORACLE CORPORATION",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ORCL5",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-15T14:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "100",
+            "Spread-Leg 1": "0.0340",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        {
+            "Underlying Asset Name": "ORACLE CORPORATION",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ORCL1_DIR",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-15T14:10:00Z",
+            "Expiration Date": "2027-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "100",
+            "Spread-Leg 1": "0.0170",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        {
+            "Underlying Asset Name": "ORACLE CORPORATION",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ORCL1_UFRO",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-15T15:00:00Z",
+            "Expiration Date": "2027-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Fixed rate-Leg 1": "100",
+            "Spread-Leg 1": "",
+            "Spread notation-Leg 1": "",
+            "Other payment amount": "53000.0",
+            "Other payment type": "UFRO",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+
+    goog1 = df.loc[df["dissem_id"] == "GOOG1"].iloc[0]
+    assert goog1["par_spread_bps"] < 45.0
+
+    orcl1 = df.loc[df["dissem_id"] == "ORCL1_UFRO"].iloc[0]
+    assert orcl1["par_spread_bps"] > 150.0
+
+
+def test_tier2_cross_coupon_dedup_and_close_pair_constellation(tmp_path: Path):
+    """Tier 2 daily deduplication and close-in-time cross-coupon pairing prevent duplicate bursts from flipping IG prints."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_17.csv"
+    rows = []
+    # 6 intraday duplicate 500bp prints on 2026-03-11 at ~306-327 bps (noise burst)
+    for k in range(6):
+        rows.append(
+            {
+                "Underlying Asset Name": "Constellation Energy Generation;LLC",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": f"BURST_{k}",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Execution Timestamp": f"2026-03-11T04:1{k}:00Z",
+                "Expiration Date": "2030-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "500,000",
+                "Fixed rate-Leg 1": "500",
+                "Spread-Leg 1": "",
+                "Other payment amount": "43094.5",
+                "Other payment type": "UFRO",
+            }
+        )
+    # Apr 8 2026 1Y (1.7Y) 500bp print: s_minus ~ 7.6 bps, s_plus ~ 1,112 bps -> must stay < 25 bps
+    rows.append(
+        {
+            "Underlying Asset Name": "Constellation Energy Generation;LLC",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CON_1Y",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-04-08T17:33:16Z",
+            "Expiration Date": "2027-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "",
+            "Other payment amount": "166735.58",
+            "Other payment type": "UFRO",
+        }
+    )
+    # Aug 10 2026 5Y 100bp print: s_minus ~ 59.6 bps, s_plus ~ 149.3 bps -> must resolve to ~60 bps
+    rows.append(
+        {
+            "Underlying Asset Name": "Constellation Energy Generation;LLC",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CON_5Y",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-08-10T20:30:35Z",
+            "Expiration Date": "2030-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "1,000,000",
+            "Fixed rate-Leg 1": "100",
+            "Spread-Leg 1": "",
+            "Other payment amount": "17205.58",
+            "Other payment type": "UFRO",
+        }
+    )
+    # Same-day Nov 2 2026 cross-coupon pair (500bp at 52.6 bps & 100bp at 58.8 bps)
+    rows.extend(
+        [
+            {
+                "Underlying Asset Name": "Constellation Energy Generation;LLC",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "CON_NOV_500",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Execution Timestamp": "2026-11-02T18:40:01Z",
+                "Expiration Date": "2030-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "1,000,000",
+                "Fixed rate-Leg 1": "500",
+                "Spread-Leg 1": "",
+                "Other payment amount": "172755.0",
+                "Other payment type": "UFRO",
+            },
+            {
+                "Underlying Asset Name": "Constellation Energy Generation;LLC",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "CON_NOV_100",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Execution Timestamp": "2026-11-02T18:41:25Z",
+                "Expiration Date": "2030-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "1,000,000",
+                "Fixed rate-Leg 1": "100",
+                "Spread-Leg 1": "",
+                "Other payment amount": "16521.0",
+                "Other payment type": "UFRO",
+            },
+        ]
+    )
+
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+    by_id = df.set_index("dissem_id")["par_spread_bps"].to_dict()
+
+    assert by_id["CON_1Y"] < 25.0
+    assert 45.0 <= by_id["CON_5Y"] <= 75.0

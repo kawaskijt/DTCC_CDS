@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DTCC AI Buildout &amp; Distressed CDS Tracker</title>
+  <title>DTCC CDS Terminal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv1" />
+  <link rel="stylesheet" href="styles.css?v=tv2" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv1" defer></script>
+  <script src="app.js?v=tv2" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -17,7 +17,7 @@
       <div class="brand">
         <span class="brand-dot" aria-hidden="true"></span>
         <div class="brand-text">
-          <h1>AI Buildout &amp; Distressed CDS Tracker</h1>
+          <h1>DTCC CDS Terminal</h1>
           <div id="freshnessBadge" class="freshness-badge">Loading DTCC dataset…</div>
         </div>
       </div>
@@ -58,19 +58,6 @@
         <div class="field">
           <label for="outlierCap">Outlier cap (bps)</label>
           <input id="outlierCap" type="number" min="200" max="25000" step="250" value="5000" />
-        </div>
-
-        <div class="field">
-          <label for="lookbackSelect">Lookback window</label>
-          <select id="lookbackSelect">
-            <option value="14">Last 14 days</option>
-            <option value="30">Last 30 days</option>
-            <option value="45" selected>Last 45 days</option>
-            <option value="90">Last 90 days</option>
-            <option value="180">Last 180 days (6M)</option>
-            <option value="365">Last 365 days (1Y)</option>
-            <option value="0">All dates</option>
-          </select>
         </div>
 
         <label class="checkbox-row" title="Hides unsigned upfront (UFRO) prints where no direct spread, cross-coupon match, mathematical bound, or watchlist prior could prove whether the trade was wide or tight of the coupon.">
@@ -159,29 +146,6 @@
 
       <!-- Page 1: Spread Trends (TradingView Terminal) -->
       <section id="viewTrends" class="tab-view active">
-        <div class="view-header">
-          <h2 id="trendsViewTitle">AI Buildout &amp; Distressed — 5Y CDS Terminal</h2>
-        </div>
-
-        <div class="kpi-strip" id="kpiStrip">
-          <div class="kpi-card">
-            <span class="kpi-label">Selected Issuers</span>
-            <span class="kpi-value" id="kpiIssuers">—</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label" id="kpiPrintsLabel">Matching 5Y Prints</span>
-            <span class="kpi-value" id="kpiPrints">—</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label" id="kpiWidestLabel">Widest Selected 5Y</span>
-            <span class="kpi-value" id="kpiWidest">—</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label" id="kpiCoreMedianLabel">Core AI 5Y Median</span>
-            <span class="kpi-value" id="kpiCoreMedian">—</span>
-          </div>
-        </div>
-
         <div class="tv-card">
           <div class="tv-toolbar" role="toolbar" aria-label="Chart Controls">
             <div class="tv-seg" id="tvModeGroup" role="group" aria-label="Chart Mode">
@@ -196,12 +160,24 @@
 
             <span class="tv-divider" aria-hidden="true"></span>
 
-            <div class="tv-seg" id="tvTenorGroup" role="group" aria-label="Tenor">
-              <button type="button" class="tv-btn" data-tv-tenor="1Y">1Y</button>
-              <button type="button" class="tv-btn" data-tv-tenor="3Y">3Y</button>
-              <button type="button" class="tv-btn active" data-tv-tenor="5Y">5Y</button>
-              <button type="button" class="tv-btn" data-tv-tenor="7Y">7Y</button>
-              <button type="button" class="tv-btn" data-tv-tenor="10Y">10Y</button>
+            <div class="tv-seg tv-tenor-seg" id="tvTenorGroup" role="group" aria-label="Tenors">
+              <button type="button" class="tv-btn" data-tv-tenor="1Y" title="Toggle 1Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#38bdf8"></span>1Y</button>
+              <button type="button" class="tv-btn" data-tv-tenor="3Y" title="Toggle 3Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#a78bfa"></span>3Y</button>
+              <button type="button" class="tv-btn active" data-tv-tenor="5Y" title="Toggle 5Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#3b82f6"></span>5Y</button>
+              <button type="button" class="tv-btn" data-tv-tenor="7Y" title="Toggle 7Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#fbbf24"></span>7Y</button>
+              <button type="button" class="tv-btn" data-tv-tenor="10Y" title="Toggle 10Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#f472b6"></span>10Y</button>
+              <button type="button" class="tv-btn" id="tvTenorAllBtn" title="Plot all available tenors for this issuer">All</button>
+            </div>
+
+            <div class="tv-seg tv-range-seg" id="tvRangeGroup" role="group" aria-label="Timeframe Scope">
+              <button type="button" class="tv-btn" data-tv-range="1D" title="Latest trading day (intraday prints)">1D</button>
+              <button type="button" class="tv-btn" data-tv-range="1W" title="Last 1 week">1W</button>
+              <button type="button" class="tv-btn" data-tv-range="1M" title="Last 1 month">1M</button>
+              <button type="button" class="tv-btn" data-tv-range="3M" title="Last 3 months">3M</button>
+              <button type="button" class="tv-btn" data-tv-range="6M" title="Last 6 months">6M</button>
+              <button type="button" class="tv-btn" data-tv-range="1Y" title="Last 1 year">1Y</button>
+              <button type="button" class="tv-btn" data-tv-range="3Y" title="Last 3 years">3Y</button>
+              <button type="button" class="tv-btn active" data-tv-range="ALL" title="All available history">ALL</button>
             </div>
 
             <div class="tv-seg" id="tvStyleGroup" role="group" aria-label="Chart Type">
@@ -226,7 +202,6 @@
               <button type="button" class="tv-btn active" id="tvToggleMa5" title="5-Trading-Day Moving Average">MA 5</button>
               <button type="button" class="tv-btn" id="tvToggleMa20" title="20-Trading-Day Moving Average">MA 20</button>
               <button type="button" class="tv-btn active" id="tvToggleVol" title="Daily Reported Notional Volume ($M)">Vol</button>
-              <button type="button" class="tv-btn" id="tvToggleCurve" title="Overlay all available tenors (1Y–10Y) for this issuer">+ Curve</button>
             </div>
 
             <div class="tv-seg tv-tools">
@@ -242,15 +217,6 @@
           </div>
 
           <div class="tv-footer">
-            <div class="tv-seg tv-range-seg" id="tvRangeGroup" role="group" aria-label="Lookback Range">
-              <button type="button" class="tv-btn" data-tv-range="14">14D</button>
-              <button type="button" class="tv-btn" data-tv-range="30">1M</button>
-              <button type="button" class="tv-btn active" data-tv-range="45">45D</button>
-              <button type="button" class="tv-btn" data-tv-range="90">3M</button>
-              <button type="button" class="tv-btn" data-tv-range="180">6M</button>
-              <button type="button" class="tv-btn" data-tv-range="365">1Y</button>
-              <button type="button" class="tv-btn" data-tv-range="0">ALL</button>
-            </div>
             <span class="tv-hint">Scroll/pinch to zoom · Drag axis to scale · Double-click axis to reset · <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts</a></span>
           </div>
         </div>

@@ -130,7 +130,7 @@
       <div id="errorBanner" class="error-banner hidden"></div>
 
       <details class="guide-banner">
-        <summary>📘 New to CDS Spreads? Click for a quick guide to reading bps &amp; DTCC pricing badges</summary>
+        <summary>📘 New to CDS Spreads &amp; Default Probabilities? Click for a quick guide to bps, sector recoveries &amp; DTCC badges</summary>
         <div class="guide-grid">
           <div class="guide-col">
             <h3>How to Read CDS Spreads</h3>
@@ -140,6 +140,7 @@
               <li><strong>100–350 bps:</strong> Crossover / BB credit (elevated leverage or capex risk).</li>
               <li><strong>350–800 bps:</strong> High Yield (meaningful credit risk, e.g. Oracle ~380 bps).</li>
               <li><strong>&gt; 1,000 bps:</strong> Distressed (high implied multi-year default probability).</li>
+              <li><strong>Inferred Default %:</strong> Estimated via <code>PD(T) = 1 − exp(−(Spread × T) / (1 − R))</code> using empirical senior unsecured sector recoveries (<code>55%</code> Power/Utilities, <code>48%</code> Data Center, <code>45%</code> Real Estate, <code>42%</code> Energy, <code>40%</code> Hyperscaler/Corp, <code>38%</code> Tech/Telecom/Materials/Industrials, <code>36%</code> Auto, <code>35%</code> Financials/Healthcare, <code>30%</code> Neocloud/Retail, <code>28%</code> Airlines/Travel, <code>25%</code> Sovereign, and <code>20%</code> Subordinated <code>(Sub)</code>).</li>
             </ul>
           </div>
           <div class="guide-col">
@@ -239,8 +240,15 @@
 
         <div class="table-section">
           <div class="table-header">
-            <h3>All Watchlist Issuers × Tenors (Most Recent Spread in bps)</h3>
-            <button id="exportCsvBtn" class="btn-secondary" type="button">Download CSV</button>
+            <h3>All Watchlist Issuers × Tenors (Spreads &amp; Inferred Default %)</h3>
+            <div class="db-table-actions summary-table-actions">
+              <select id="gridMetricMode" class="compact-select" aria-label="Summary table columns">
+                <option value="both" selected>Spreads + Default %</option>
+                <option value="pd">Inferred Default % Only</option>
+                <option value="spread">Spreads (bps) Only</option>
+              </select>
+              <button id="exportCsvBtn" class="btn-secondary" type="button">Download CSV</button>
+            </div>
           </div>
           <div class="table-scroll-hint mobile-only">← Swipe horizontally for full tenor curve &amp; trade metrics →</div>
           <div class="table-wrap">
@@ -284,16 +292,34 @@
             <input id="dbSearch" type="search" placeholder="Filter by issuer name…" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="dbGroupFilter">Group / Credit Tier</label>
+            <label for="dbThemeFilter">Theme</label>
+            <select id="dbThemeFilter">
+              <option value="all" selected>All Themes</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="dbGroupFilter">Quality / Watchlist</label>
             <select id="dbGroupFilter">
-              <option value="all" selected>All Issuers</option>
-              <option value="watched">Watchlist Selected Only</option>
-              <option value="core">Core AI</option>
-              <option value="top10">Top 10 Worst</option>
-              <option value="ig">Investment Grade (&lt; 100 bps)</option>
-              <option value="xo">Crossover / BB (100–350 bps)</option>
-              <option value="hy">High Yield (350–1,000 bps)</option>
-              <option value="dist">Distressed (&gt; 1,000 bps)</option>
+              <option value="all" selected>All Qualities</option>
+              <optgroup label="Credit Quality">
+                <option value="ig">IG (&lt; 100 bps)</option>
+                <option value="xo">Crossover (100–350 bps)</option>
+                <option value="hy">High Yield (350–1,000 bps)</option>
+                <option value="dist">Distressed (&gt; 1,000 bps)</option>
+              </optgroup>
+              <optgroup label="Watchlist Groups">
+                <option value="watched">Watchlist Selected Only</option>
+                <option value="core">Core AI</option>
+                <option value="top10">Top 10 Worst</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="field">
+            <label for="dbMetricMode">Duration Columns</label>
+            <select id="dbMetricMode">
+              <option value="both" selected>Spreads + Default %</option>
+              <option value="pd">Inferred Default % Only</option>
+              <option value="spread">Spreads (bps) Only</option>
             </select>
           </div>
           <div class="field">

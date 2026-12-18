@@ -7,6 +7,82 @@
   const GH_TOKEN_KEY = "dtcc_gh_pat";
 
   const TENOR_ORDER = ["1Y", "3Y", "5Y", "7Y", "10Y"];
+  const TENOR_YEARS = { "1Y": 1, "3Y": 3, "5Y": 5, "7Y": 7, "10Y": 10 };
+  const SUBORDINATED_RECOVERY = 0.20;
+  const THEME_DEFAULT = { key: "corporate_other", label: "Corporate (Other)", recovery: 0.40, cls: "theme-corp" };
+  const THEME_DEFS = [
+    { key: "hyperscaler", label: "Hyperscaler", recovery: 0.40, cls: "theme-ai", pattern: /(?:^META$|\b(?:MICROSOFT|ALPHABET|GOOGLE|AMAZON|META PLATFORMS|ORACLE|APPLE INC|ALIBABA|BAIDU|TENCENT)\b)/i },
+    { key: "neocloud", label: "Neocloud", recovery: 0.30, cls: "theme-neo", pattern: /\b(?:COREWEAVE|NEBIUS|CRUSOE|LAMBDA LABS|APPLIED DIGITAL|IREN|CORE SCIENTIFIC|TERAWULF|CIPHER MINING)\b/i },
+    { key: "datacenter", label: "Data Center", recovery: 0.48, cls: "theme-dc", pattern: /\b(?:EQUINIX|DIGITAL REALTY|IRON MOUNTAIN|CYRUSONE|VANTAGE DATA|SWITCH INC|QTS REALTY|GDS HOLDINGS)/i },
+    { key: "sovereign", label: "Sovereign", recovery: 0.25, cls: "theme-sov", pattern: /(?:\b(?:REPUBLIC(?!\s+SERVICES)|REPUBLIQUE|REPUBBLICA|REPUBLICA|REPÚBLICA|KINGDOM|SULTANATE|EMIRATE|FEDERATIVE|COMMONWEALTH OF|STATE OF (?:QATAR|ISRAEL|KUWAIT|BAHRAIN)|GOVERNMENT OF|MINISTRY OF (?:FINANCE|ECONOMY)|NATIONAL TREASURY|UNITED MEXICAN STATES|HELLENIC|PRESIDENCE)\b|^(?:JAPAN|MALAYSIA|ABU DHABI|INDONESIA|CHILE|PERU|PANAMA|MEXICO|BRAZIL|COLOMBIA|ARGENTINA|ARGENTINE|TURKEY|TÜRKIYE|SOUTH AFRICA|CHINA|ITALY|SPAIN|FRANCE|GERMANY|IRELAND|PORTUGAL|BELGIUM|AUSTRIA|FINLAND|POLAND|HUNGARY|ROMANIA|CROATIA|SERBIA|BULGARIA|QATAR|ISRAEL|MOROCCO|EGYPT|NIGERIA|KENYA|URUGUAY|ECUADOR|PHILIPPINES|VIETNAM|THAILAND|BAHRAIN|OMAN|SAUDI ARABIA)$)/i },
+    { key: "power", label: "Power & Utilities", recovery: 0.55, cls: "theme-pwr", pattern: /\b(?:VISTRA|CONSTELLATION(?!\s+BRANDS)|CALPINE|NEXTERA|NRG ENERGY|ELECTRICITE DE FRANCE|EDF\b|ENEL|IBERDROLA|NATIONAL GRID|E\.ON|RWE\b|FORTUM|VEOLIA|ENGIE|NATURGY|SOUTHERN CO|DOMINION ENERGY|EXELON|AMERICAN ELECTRIC POWER|AEP\b|PG&E|PACIFIC GAS|EDISON INT|SOUTHERN CALIFORNIA EDISON|DUKE ENERGY|SEMPRA|CONSOLIDATED EDISON|FIRSTENERGY|ENTERGY|PPL CORP|XCEL ENERGY|PUBLIC SERVICE ENTERPRISE|AES CORP|THE AES\b|TALEN ENERGY|TRANSALTA|BROOKFIELD RENEWABLE|ORSTED|SSE PLC|CENTRICA|ENDESA|TERNA|RED ELECTRICA|ALGONQUIN|NISOURCE|CENTERPOINT|AMEREN|EVERGY|DTE ENERGY|CMS ENERGY|PINNACLE WEST|ALLIANT ENERGY|ATMOS ENERGY|WEC ENERGY|ELECTRIC|POWER|UTILITIES)/i },
+    { key: "automotive", label: "Automotive", recovery: 0.36, cls: "theme-auto", pattern: /\b(?:FORD MOTOR|GENERAL MOTORS|STELLANTIS|VOLKSWAGEN|TESLA\b|BAYERISCHE MOTOREN|BMW\b|MERCEDES-BENZ|DAIMLER|NISSAN MOTOR|TOYOTA|HONDA MOTOR|HYUNDAI MOTOR|KIA CORP|RENAULT|VOLVO|JAGUAR LAND ROVER|PORSCHE|FERRARI|ASTON MARTIN|GOODYEAR|BRIDGESTONE|MICHELIN|CONTINENTAL\s+(?:AKTIEN|AG|RUBBER)|BORGWARNER|VALEO|SCHAEFFLER|ZF EUROPE|ZF FRIEDRICHSHAFEN|AMERICAN AXLE|MAGNA INT|APTIV|LEAR CORP|ADIENT|DANA INC|AUTOLIV|FORVIA|FAURECIA|AVIS BUDGET|HERTZ|ENTERPRISE HOLDINGS|CARVANA|AUTONATION|PENSKE AUTO|LITHIA MOTORS|CARMAX|ALLISON TRANSMISSION|AUTOMOTIVE|MOTOR\s+CO)/i },
+    { key: "airlines_travel", label: "Airlines & Travel", recovery: 0.28, cls: "theme-air", pattern: /\b(?:AMERICAN AIRLINES|UNITED AIRLINES|DELTA AIR LINES|SOUTHWEST AIRLINES|JETBLUE|ALASKA AIR|SPIRIT AIRLINES|FRONTIER GROUP|LUFTHANSA|AIR FRANCE|AF KLM|AIR\s*FR\.|INTERNATIONAL CONSOLIDATED AIRLINES|BRITISH AIRWAYS|RYANAIR|EASYJET|QANTAS|AIR CANADA|SINGAPORE AIRLINES|CATHAY PACIFIC|ANA HOLDINGS|JAPAN AIRLINES|AIRLINES|AIRWAYS|ROYAL CARIBBEAN|CARNIVAL|NCL CORP|NORWEGIAN CRUISE|VIKING CRUISES|CRUISE|TUI AG|TUI CRUISES|EXPEDIA|BOOKING|AIRBNB|SABRE|HILTON|MARRIOTT|HYATT|ACCOR|INTERCONTINENTAL HOTELS|WYNDHAM|CHOICE HOTELS|MGM RESORTS|CAESARS|WYNN RESORTS|LAS VEGAS SANDS|BOYD GAMING|PENN ENTERTAINMENT|GENTING|FLUTTER|DRAFTKINGS|ENTAIN|DARDEN RESTAURANTS|YUM! BRANDS|MCDONALD|STARBUCKS|CHIPOTLE|RESTAURANT BRANDS|WENDY|DOMINO.S|MOTION FINCO|MOTION BONDCO|MERLIN ENTERTAINMENTS|SIX FLAGS|CEDAR FAIR|LIVE NATION)/i },
+    { key: "real_estate", label: "Real Estate", recovery: 0.45, cls: "theme-re", pattern: /\b(?:MPT OPERATING|MEDICAL PROPERTIES|SIMON PROPERTY|HOST HOTELS|UNIBAIL-RODAMCO|SERVICE PROPERTIES|PROLOGIS|PUBLIC STORAGE|WELLTOWER|VENTAS|REALTY INCOME|AVALONBAY|EQUITY RESIDENTIAL|BOSTON PROPERTIES|BXP\b|VORNADO|SL GREEN|KIMCO|FEDERAL REALTY|REGENCY CENTERS|OMEGA HEALTHCARE|SABRA HEALTH|PARK HOTELS|INVITATION HOMES|AMERICAN HOMES 4 RENT|CROWN CASTLE|AMERICAN TOWER|SBA COMMUNICATIONS|WEYERHAEUSER|RAYONIER|POTLATCH|CBRE|JONES LANG|ANYWHERE REAL ESTATE|CUSHMAN|BROOKFIELD PROPERTY|AROUNDTOWN|VONOVIA|LEG IMMOBILIEN|CASTELLUM|FASTIGHETS|HEIMSTADEN|CPI PROPERTY|LENNAR|D\.R\. HORTON|TOLL BROTHERS|PULTEGROUP|KB HOME|BEAZER HOMES|HOVNANIAN|MERITAGE HOMES|TAYLOR MORRISON|NVR INC|TRI POINTE|ADLER REAL ESTATE|REAL ESTATE|REALTY|REIT|PROPERTIES TRUST|PROPERTY GROUP)/i },
+    { key: "energy", label: "Energy & Oil/Gas", recovery: 0.42, cls: "theme-eng", pattern: /(?:VENTURE_GLOBAL|\b(?:PETROLEOS MEXICANOS|PEMEX|PETROBRAS|PETROLEO BRASILEIRO|EXXON|CHEVRON|CONOCOPHILLIPS|OCCIDENTAL PETROLEUM|DEVON ENERGY|EOG RESOURCES|PIONEER NATURAL|DIAMONDBACK|HESS CORP|APA CORP|APACHE|OVINTIV|MURPHY OIL|SM ENERGY|MARATHON OIL|MARATHON PETROLEUM|VALERO|PHILLIPS 66|HF SINCLAIR|PBF ENERGY|CHESAPEAKE|EXPAND ENERGY|EQT CORP|ANTERO|RANGE RESOURCES|SOUTHWESTERN ENERGY|COTERRA|PERMIAN RESOURCES|CHORD ENERGY|CIVITAS|MATADOR|HILCORP|VENTURE GLOBAL|CHENIERE|ENBRIDGE|KINDER MORGAN|WILLIAMS COMPANIES|TRANSCANADA|TC ENERGY|ONEOK|ENERGY TRANSFER|ENTERPRISE PRODUCTS|TARGA RESOURCES|PLAINS ALL AMERICAN|WESTERN MIDSTREAM|PEMBINA|HALLIBURTON|SCHLUMBERGER|SLB\b|BAKER HUGHES|TRANSOCEAN|VALARIS|NOBLE CORP|NABORS|WEATHERFORD|TECHNIPFMC|SAIPEM|SUBSEA 7|BP P\.L\.C|BP CAPITAL|SHELL PLC|ROYAL DUTCH SHELL|TOTALENERGIES|TOTAL SA|REPSOL|ENI S\.P\.A|EQUINOR|GALP|OMV AG|SUNCOR|CANADIAN NATURAL RESOURCES|CENOVUS|IMPERIAL OIL|SANTOS|WOODSIDE|INPEX|ARAMCO|QATARENERGY|ECOPETROL|YPF|PETROLEUM|OIL\s+&\s+GAS|PIPELINES|DRILLING|OFFSHORE))/i },
+    { key: "healthcare", label: "Healthcare & Pharma", recovery: 0.35, cls: "theme-hc", pattern: /\b(?:HCA\b|TENET HEALTHCARE|COMMUNITY HEALTH SYSTEMS|UNIVERSAL HEALTH|LIFEPOINT|CHS\/COMMUNITY|SELECT MEDICAL|ACADIA HEALTHCARE|DAVITA|FRESENIUS|MEDLINE|BAXTER|BECTON DICKINSON|BOSTON SCIENTIFIC|MEDTRONIC|STRYKER|ABBOTT|ZIMMER BIOMET|EDWARDS LIFESCIENCES|ALCON|THERMO FISHER|DANAHER|AGILENT|ILLUMINA|IQVIA|QUEST DIAGNOSTICS|LABCORP|LABORATORY CORP|CVS HEALTH|UNITEDHEALTH|CIGNA|ELEVANCE|ANTHEM|HUMANA|CENTENE|MOLINA HEALTHCARE|MCKESSON|CARDINAL HEALTH|AMERISOURCEBERGEN|CENCORA|WALGREENS|PFIZER|AMGEN|ABBVIE|JOHNSON & JOHNSON|MERCK|ELI LILLY|BRISTOL-MYERS|GILEAD|BIOGEN|REGENERON|MODERNA|VERTEX|VIATRIS|ORGANON|ZOETIS|BAUSCH HEALTH|VALEANT|TEVA PHARMA|JAZZ PHARMA|PERRIGO|CATALENT|ASTRAZENECA|GLAXOSMITHKLINE|GSK\b|SANOFI|NOVARTIS|ROCHE\b|BAYER\b|NOVO NORDISK|TAKEDA|ASTELLAS|DAIICHI SANKYO|EISAI|GRIFOLS|NIDDA HEALTHCARE|STADA|LONZA|PHARMA|PHARMACEUTICAL|PHARMACEUTICALS|HEALTHCARE|BIOTECH|THERAPEUTICS|BIOSCIENCES|HOSPITALS?)/i },
+    { key: "telecom_media", label: "Telecom & Media", recovery: 0.38, cls: "theme-tmt", pattern: /(?:IHEART|\b(?:AT&T|VERIZON|T-MOBILE|SPRINT|COMCAST|CHARTER COMM|CCO HOLDINGS|ALTICE|CSC HOLDINGS|CABLEVISION|DISH NETWORK|ECHOSTAR|DIRECTV|FRONTIER COMM|LUMEN TECH|CENTURYLINK|WINDSTREAM|CONSOLIDATED COMM|UNITI GROUP|COGENT|VIRGIN MEDIA|ZIGGO|LIBERTY GLOBAL|LIBERTY LATIN|VODAFONE|BRITISH TELECOM|BT GROUP|DEUTSCHE TELEKOM|ORANGE SA|TELEFONICA|TELECOM ITALIA|FIBERCOP|KONINKLIJKE KPN|KPN\b|SWISSCOM|TELIA|TELENOR|ELISA OYJ|CELLNEX|INWIT|ILIAD|SUNRISE HOLDCO|PROXIMUS|SFR\b|ROGERS COMM|BCE INC|BELL CANADA|TELUS|QUEBECOR|SOFTBANK|NTT|KDDI|RAKUTEN|SINGTEL|AMERICA MOVIL|MILLICOM|SES\b|EUTELSAT|INTELSAT|VIASAT|NETFLIX|WALT DISNEY|PARAMOUNT|VIACOM|WARNERMEDIA|WARNER BROS|DISCOVERY|FOX CORP|NBCUNIVERSAL|SONY|UNIVERSAL MUSIC|SPOTIFY|SIRIUS XM|CUMULUS|TEGNA|NEXSTAR|SINCLAIR BROADCAST|GRAY TELEVISION|UNIVISION|AMC NETWORKS|AMC ENTERTAINMENT|CINEMARK|WPP\b|OMNICOM|PUBLICIS|INTERPUBLIC|HAVAS|PEARSON|RELX|WOLTERS KLUWER|THOMSON REUTERS|NEWS CORP|NEW YORK TIMES|BERTELSMANN|VIVENDI|ITV PLC|PROSIEBENSAT|COX COMM|TELECOM|TELECOMMUNICATIONS|TELEKOM|BROADCASTING|MEDIA))/i },
+    { key: "semis_tech", label: "Tech & Semis", recovery: 0.38, cls: "theme-tech", pattern: /\b(?:NVIDIA|BROADCOM|ADVANCED MICRO DEVICES|AMD\b|INTEL\b|QUALCOMM|TEXAS INSTRUMENTS|MICRON TECH|ANALOG DEVICES|NXP SEMI|MARVELL TECH|ON SEMI|MICROCHIP|SKYWORKS|QORVO|WESTERN DIGITAL|SEAGATE|SANMINA|JABIL|FLEX LTD|ARROW ELECTRONICS|AVNET|AMKOR|TAIWAN SEMICONDUCTOR|TSMC\b|ASML|INFINEON|STMICRO|RENESAS|SK HYNIX|SAMSUNG|TOKYO ELECTRON|APPLIED MATERIALS|LAM RESEARCH|KLA CORP|DELL\b|HP INC|HEWLETT PACKARD|HPE\b|INTERNATIONAL BUSINESS MACHINES|IBM\b|CISCO|JUNIPER NETWORKS|ARISTA|MOTOROLA|NOKIA|ERICSSON|NEC CORP|FUJITSU|PANASONIC|HITACHI|TOSHIBA|CANON|RICOH|XEROX|PITNEY BOWES|UNISYS|DXC TECH|LEIDOS|SAIC|BOOZ ALLEN|ACCENTURE|CAPGEMINI|ATOS|WORLDLINE|NEXI|FISERV|FIDELITY NATIONAL INFO|GLOBAL PAYMENTS|PAYPAL|SALESFORCE|ADOBE|INTUIT|SERVICENOW|WORKDAY|AUTODESK|SYNOPSYS|CADENCE|CROWDSTRIKE|PALO ALTO NETWORKS|FORTINET|GEN DIGITAL|NORTONLIFELOCK|SYMANTEC|CLOUD SOFTWARE|CITRIX|TIBCO|VMWARE|OPEN TEXT|ION PLATFORM|AMADEUS|UBER TECH|LYFT|DOORDASH|SNAP INC|PINTEREST|EBAY|SEMICONDUCTOR|MICROELECTRONICS|SOFTWARE|TECHNOLOGIES)/i },
+    { key: "retail_consumer", label: "Retail & Consumer", recovery: 0.30, cls: "theme-ret", pattern: /\b(?:WALMART|TARGET CORP|COSTCO|KROGER|ALBERTSONS|AHOLD DELHAIZE|CARREFOUR|CARRE\.|CARRF\b|CASINO GUICHARD|TESCO|SAINSBURY|BELLIS ACQUISITION|ASDA|MARKS AND SPENCER|MARKS & SPENCER|METRO AG|SEVEN & I|AEON CO|HOME DEPOT|LOWE.S|BEST BUY|AUTOZONE|O.REILLY AUTO|ADVANCE AUTO|TRACTOR SUPPLY|STAPLES|OFFICE DEPOT|KOHL.S|MACY.S|NORDSTROM|DILLARD.S|GAP INC|THE GAP|VICTORIA.S SECRET|BATH & BODY WORKS|L BRANDS|TJX|ROSS STORES|BURLINGTON|DOLLAR GENERAL|DOLLAR TREE|FIVE BELOW|FOOT LOCKER|DICK.S SPORTING|WAYFAIR|CHEWY|QVC|QRATE|NEXT PLC|KINGFISHER|INDITEX|FAST RETAILING|ADIDAS|PUMA|NIKE|VF CORP|PVH CORP|RALPH LAUREN|TAPESTRY|CAPRI HOLDINGS|LEVI STRAUSS|UNDER ARMOUR|HANESBRANDS|LVMH|KERING|HERMES|RICHEMONT|BURBERRY|ESSILORLUXOTTICA|WHIRLPOOL|ELECTROLUX|NEWELL BRANDS|MATTEL|HASBRO|LEGGETT & PLATT|TEMPUR SEALY|MOHAWK|PROCTER & GAMBLE|UNILEVER|HENKEL|COLGATE|KIMBERLY-CLARK|CLOROX|CHURCH & DWIGHT|RECKITT|ESTEE LAUDER|COTY|L.OREAL|BEIERSDORF|NESTLE|PEPSICO|COCA-COLA|MONDELEZ|KRAFT HEINZ|GENERAL MILLS|KELLOGG|KELLANOVA|CONAGRA|CAMPBELL|HERSHEY|MARS INC|SMUCKER|MCCORMICK|POST HOLDINGS|TYSON FOODS|PILGRIM.S PRIDE|HORMEL|LAMB WESTON|BUNGE|ARCHER-DANIELS|LOUIS DREYFUS|CARGILL|SUEDZUCKER|BARRY CALLEBAUT|DANONE|ASSOCIATED BRITISH FOODS|ANHEUSER-BUSCH|AB INBEV|MOLSON COORS|HEINEKEN|CARLSBERG|CONSTELLATION BRANDS|DIAGEO|PERNOD|BROWN-FORMAN|BACARDI|ALTRIA|PHILIP MORRIS|BRITISH AMERICAN TOBACCO|IMPERIAL BRANDS|JAPAN TOBACCO|SYSCO|US FOODS|PERFORMANCE FOOD|SUPERMARKETS?|RETAIL|FOODS|BEVERAGES?|BREWING|TOBACCO)/i },
+    { key: "materials_mining", label: "Materials & Packaging", recovery: 0.38, cls: "theme-mat", pattern: /\b(?:DOMTAR|INTERNATIONAL PAPER|WESTROCK|SMURFIT|STORA ENSO|UPM-KYMMENE|NIPPON PAPER|OJI HOLDINGS|MONDI|PACKAGING CORP|GRAPHIC PACKAGING|ARDAGH|OI EUROPEAN|OWENS-ILLINOIS|O-I GLASS|BALL CORP|CROWN HOLDINGS|BERRY GLOBAL|SEALED AIR|AMCOR|APTARGROUP|SILGAN|SONOCO|PACTIV|NOVELIS|ALCOA|KAISER ALUMINUM|CENTURY ALUMINUM|ARCELORMITTAL|UNITED STATES STEEL|U\.S\. STEEL|NUCOR|STEEL DYNAMICS|CLEVELAND-CLIFFS|NIPPON STEEL|JFE HOLDINGS|POSCO|THYSSENKRUPP|SSAB|VOESTALPINE|FREEPORT-MCMORAN|NEWMONT|BARRICK|AGNICO EAGLE|KINROSS|ANGLOGOLD|GOLD FIELDS|SOUTHERN COPPER|ANTOFAGASTA|TECK RESOURCES|FIRST QUANTUM|LUNDIN MINING|RIO TINTO|BHP\b|VALE SA|VALE OVERSEAS|ANGLO AMERICAN|GLENCORE|SOUTH32|FORTESCUE|MOSAIC|NUTRIEN|CF INDUSTRIES|YARA|INEOS|DOW CHEMICAL|THE DOW\b|DUPONT|LYONDELLBASELL|WESTLAKE|OLIN CORP|CELANESE|EASTMAN CHEM|HUNTSMAN|ASHLAND|AVIENT|CHEMOURS|TRONOX|CABOT CORP|RPM INT|SHERWIN-WILLIAMS|PPG IND|AXALTA|AKZO NOBEL|BASF|COVESTRO|LANXESS|EVONIK|SOLVAY|SYENSQO|ARKEMA|CLARIANT|AIR LIQUIDE|LINDE|AIR PRODUCTS|ECOLAB|INTL FLAVORS|GIVAUDAN|DSM-FIRMENICH|SHIN-ETSU|MITSUBISHI CHEM|SUMITOMO CHEM|ASAHI KASEI|TORAY|HEIDELBERG MATERIALS|HEIDELBERGCEMENT|HOLCIM|LAFARGE|CEMEX|CRH PLC|SAINT-GOBAIN|VULCAN MATERIALS|MARTIN MARIETTA|EAGLE MATERIALS|OWENS CORNING|BUILDERS FIRSTSOURCE|STANDARD BUILDING|JAMES HARDIE|MASCO|FORTUNE BRANDS|LOUISIANA-PACIFIC|BOISE CASCADE|PACKAGING|CHEMICALS?|MINING|STEEL|ALUMINUM|CEMENT|PAPER)/i },
+    { key: "industrials", label: "Industrials & Aerospace", recovery: 0.38, cls: "theme-ind", pattern: /\b(?:SPACE EXPLORATION|SPACEX|BOEING|AIRBUS|LOCKHEED MARTIN|NORTHROP GRUMMAN|RAYTHEON|RTX\b|GENERAL DYNAMICS|L3HARRIS|HUNTINGTON INGALLS|TEXTRON|TRANSDIGM|SPIRIT AEROSYSTEMS|HOWMET|HEICO|BOMBARDIER|EMBRAER|ROLLS-ROYCE|BAE SYSTEMS|THALES|LEONARDO|SAFRAN|MTU AERO|RHEINMETALL|CATERPILLAR|DEERE|CNH INDUSTRIAL|AGCO|CUMMINS|PACCAR|TRATON|DAIMLER TRUCK|KOMATSU|KUBOTA|SANDVIK|ATLAS COPCO|EPIROC|HONEYWELL|GENERAL ELECTRIC|GE VERNOVA|SIEMENS|SCHNEIDER ELECTRIC|ABB LTD|EATON|EMERSON|ROCKWELL|PARKER-HANNIFIN|ILLINOIS TOOL|DOVER CORP|FORTIVE|INGERSOLL RAND|XYLEM|CARRIER GLOBAL|OTIS WORLDWIDE|TRANE TECH|JOHNSON CONTROLS|LENNOX|VERTIV|REXEL|WESCO|GRAINGER|FASTENAL|UNITED RENTALS|ASHTEAD|HERC HOLDINGS|ALSTOM|WABTEC|KNORR-BREMSE|UNION PACIFIC|CSX CORP|NORFOLK SOUTHERN|BURLINGTON NORTHERN|BNSF|CANADIAN NATIONAL|CANADIAN PACIFIC|FEDEX|UNITED PARCEL SERVICE|UPS\b|DEUTSCHE POST|DHL\b|POSTNL|ROYAL MAIL|INTERNATIONAL DISTRIBUTIONS|DSV\b|KUEHNE|ROBINSON|XPO INC|GXO LOGISTICS|RYDER SYSTEM|MAERSK|CMA CGM|HAPAG-LLOYD|ZIM INTEGRATED|STENA|DONNELLEY|ADECCO|MANPOWER|RANDSTAD|SECURITAS|BRINK.S|WASTE MANAGEMENT|REPUBLIC SERVICES|WASTE CONNECTIONS|CLEAN HARBORS|STERICYCLE|GFL ENVIRONMENTAL|CINTAS|ARAMARK|COMPASS GROUP|SODEXO|ISS A\/S|RENTOKIL|VERISK|EQUIFAX|EXPERIAN|TRANSUNION|AEROSPACE|DEFENSE|RAILWAY|LOGISTICS|SHIPPING)/i },
+    { key: "financials", label: "Financials", recovery: 0.35, cls: "theme-fin", pattern: /\b(?:JPMORGAN|GOLDMAN SACHS|MORGAN STANLEY|BANK OF AMERICA|MERRILL LYNCH|CITIGROUP|CITIBANK|WELLS FARGO|U\.S\. BANCORP|PNC FINANCIAL|TRUIST|CAPITAL ONE|AMERICAN EXPRESS|DISCOVER FINANCIAL|SYNCHRONY|ALLY FINANCIAL|SLM CORP|NAVIENT|ONEMAIN|ARES CAPITAL|BLUE OWL|OWL ROCK|GOLUB|MAIN STREET CAPITAL|FS KKR|BLACKSTONE|BLACKROCK|KKR\b|APOLLO GLOBAL|CARLYLE|ARES MANAGEMENT|BROOKFIELD CORP|SANTANDER|BBVA|BANCO|BANK|BANCORP|BANCA|SPARKASSE|CAIXABANK|BNP PARIBAS|SOCIETE GENERALE|SG 5,250PCT|CREDIT AGRICOLE|BPCE|NATIXIS|COMMERZBANK|UNICREDIT|INTESA SANPAOLO|MEDIOBANCA|MONTE DEI PASCHI|UBS GROUP|UBS\b|CREDIT SUISSE|JULIUS BAER|BARCLAYS|HSBC|LLOYDS|NATWEST|STANDARD CHARTERED|NATIONWIDE BUILDING|ING GROEP|RABOBANK|ABN AMRO|KBC GROUP|DANSKE|NORDEA|SWEDBANK|HANDELSBANKEN|MACQUARIE|MITSUBISHI UFJ|SUMITOMO MITSUI|MIZUHO|NOMURA|DAIWA SECURITIES|BERKSHIRE HATHAWAY|CHARLES SCHWAB|FIDELITY|ROBINHOOD|CME GROUP|INTERCONTINENTAL EXCHANGE|NASDAQ|LONDON STOCK EXCHANGE|DEUTSCHE BOERSE|S&P GLOBAL|MOODY.S|MSCI|BLOCK FINANCIAL|BLOCK INC|ROCKET COMPANIES|PENNYMAC|UNITED WHOLESALE|MGIC|RADIAN GROUP|ESSENT|GENWORTH|ENACT HOLDINGS|METLIFE|PRUDENTIAL|AMERICAN INTERNATIONAL GROUP|AIG\b|CHUBB|TRAVELERS|ALLSTATE|PROGRESSIVE|HARTFORD|LINCOLN NATIONAL|PRINCIPAL FINANCIAL|VOYA|AFLAC|MANULIFE|SUN LIFE|GREAT-WEST|FAIRFAX|ALLIANZ|AXA\b|ASSICURAZIONI GENERALI|GENERALI|ZURICH INSURANCE|SWISS RE|MUENCHENER RUECK|MUNICH RE|HANNOVER RUECK|SCOR SE|AVIVA|LEGAL & GENERAL|PHOENIX GROUP|AEGON|NN GROUP|ASR NEDERLAND|CNP ASSURANCES|TOKIO MARINE|SOMPO|MS&AD|DAI-ICHI LIFE|PING AN|AIA GROUP|HUB INTERNATIONAL|MARSH & MCLENNAN|AON PLC|GALLAGHER|WILLIS TOWERS|ALLIANT HOLDINGS|BROWN & BROWN|INSURANCE|REINSURANCE|ASSURANCES|FINANCIAL SERVICES|BANCORPORATION)/i },
+  ];
+  const themeCache = new Map();
+
+  function classifyIssuerTheme(issuer) {
+    const key = String(issuer || "");
+    if (themeCache.has(key)) return themeCache.get(key);
+    const isSub = /\(Sub\)\s*$/i.test(key);
+    const base = isSub ? key.replace(/\s*\(Sub\)\s*$/i, "").trim() : key;
+    let matched = THEME_DEFAULT;
+    for (const def of THEME_DEFS) {
+      if (def.pattern.test(base)) {
+        matched = def;
+        break;
+      }
+    }
+    const recovery = isSub ? SUBORDINATED_RECOVERY : matched.recovery;
+    const info = {
+      themeKey: matched.key,
+      theme: matched.label,
+      themeCls: matched.cls,
+      recovery,
+      recoveryPct: Math.round(recovery * 100),
+      isSub,
+    };
+    themeCache.set(key, info);
+    return info;
+  }
+
+  function computeImpliedDefaultPct(spreadBps, tenorKey, recovery) {
+    const yrs = TENOR_YEARS[tenorKey];
+    if (!yrs || spreadBps === null || spreadBps === undefined || !Number.isFinite(spreadBps) || spreadBps <= 0) {
+      return null;
+    }
+    const lgd = Math.max(0.05, 1 - recovery);
+    const pd = (1 - Math.exp(-((spreadBps / 10000) * yrs) / lgd)) * 100;
+    return Number(pd.toFixed(2));
+  }
+
+  function fmtPdCell(val) {
+    if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+    const txt = val > 0 && val < 0.05 ? "<0.1%" : `${fmtNum(val, 1)}%`;
+    const cls = val >= 40 ? "pd-high" : val >= 15 ? "pd-elev" : "pd-low";
+    return `<span class="${cls}">${txt}</span>`;
+  }
+
+  function populateThemeFilter() {
+    const sel = el("dbThemeFilter");
+    if (!sel) return;
+    const opts = [`<option value="all" selected>All Themes</option>`];
+    for (const def of [...THEME_DEFS, THEME_DEFAULT]) {
+      opts.push(
+        `<option value="${escapeHtml(def.key)}">${escapeHtml(def.label)} (${Math.round(def.recovery * 100)}% rec)</option>`
+      );
+    }
+    sel.innerHTML = opts.join("");
+  }
   const SOURCE_COLORS = {
     direct_bps: "#3b82f6",
     direct_spread: "#10b981",
@@ -622,11 +698,12 @@
       const prev = tm.get(r.tenor);
       if (!prev || r.ts >= prev.ts) tm.set(r.tenor, r);
 
-      const m = issuerMeta.get(r.issuer) || { lastTs: -Infinity, count: 0, coupon: null };
+      const m = issuerMeta.get(r.issuer) || { lastTs: -Infinity, count: 0, coupon: null, lastSpread: null };
       m.count += 1;
       if (r.ts >= m.lastTs) {
         m.lastTs = r.ts;
         m.coupon = r.coupon;
+        m.lastSpread = r.spread;
       }
       issuerMeta.set(r.issuer, m);
     }
@@ -668,11 +745,22 @@
         });
 
         const tm = latestByIssuerTenor.get(issuer) || new Map();
+        const themeInfo = classifyIssuerTheme(issuer);
         const stripParts = [];
+        const pdStripParts = [];
         for (const t of availTenors) {
           const entry = tm.get(t);
-          if (entry) stripParts.push(`${t}: ${fmtNum(entry.spread, 0)}`);
+          if (entry) {
+            stripParts.push(`${t}: ${fmtNum(entry.spread, 0)}`);
+            const pd = computeImpliedDefaultPct(entry.spread, t, themeInfo.recovery);
+            if (pd !== null) {
+              const pdTxt = pd > 0 && pd < 0.05 ? "<0.1%" : `${fmtNum(pd, 1)}%`;
+              pdStripParts.push(`${t}: ${pdTxt}`);
+            }
+          }
         }
+        const refEntry = tm.get("5Y") || lastRow;
+        const qualityInfo = classifyTier(refEntry ? refEntry.spread : NaN);
 
         cards.push({
           issuer,
@@ -685,6 +773,9 @@
           tenor: lastRow.tenor,
           trades: grp.length,
           strip: stripParts.join(" · "),
+          pdStrip: pdStripParts.join(" · "),
+          themeInfo,
+          qualityInfo,
         });
       }
 
@@ -704,10 +795,16 @@
             deltaHtml = `<span class="card-delta ${cls}">${sign}${fmtNum(item.delta, 1)} bps</span>`;
           }
           const cpnTxt = item.coupon !== null ? `${item.coupon.toFixed(0)}bp cpn` : "n/a cpn";
+          const cardBadges = [
+            `<span class="badge theme-badge ${item.themeInfo.themeCls}" title="Assumed Recovery: ${item.themeInfo.recoveryPct}%${item.themeInfo.isSub ? " (Subordinated)" : ""}">${escapeHtml(item.themeInfo.theme)}</span>`,
+            `<span class="badge ${item.qualityInfo.tierCls}">${escapeHtml(item.qualityInfo.tier)}</span>`,
+          ];
+          if (state.coreSet.has(item.issuer)) cardBadges.push(`<span class="badge badge-core">Core AI</span>`);
+          if (state.top10Worst.has(item.issuer)) cardBadges.push(`<span class="badge badge-worst">Top 10 Worst</span>`);
           return `<article class="spread-card">
             <div class="card-top">
               <div class="card-title">${escapeHtml(item.issuer)} (${escapeHtml(item.tenor)})</div>
-              <div class="badge-group">${badgeHtml(item.issuer)}</div>
+              <div class="badge-group">${cardBadges.join("")}</div>
             </div>
             <div class="card-metric-row">
               <span class="card-spread">${fmtNum(item.headline, 1)} bps</span>
@@ -716,6 +813,7 @@
             ${renderSparkline(item.sparkPoints, idx)}
             <div class="card-meta">Last: ${fmtUtc(item.lastTs)} · ${cpnTxt} · ${item.trades} prints <span class="nowrap">(${escapeHtml(sourceLabel(item.source))})</span></div>
             ${item.strip ? `<div class="card-strip">Curve (bps): ${escapeHtml(item.strip)}</div>` : ""}
+            ${item.pdStrip ? `<div class="card-strip card-strip-pd">Default % (${item.themeInfo.recoveryPct}% rec): ${escapeHtml(item.pdStrip)}</div>` : ""}
           </article>`;
         })
         .join("");
@@ -725,9 +823,11 @@
     const tableRows = [];
     for (const [issuer, meta] of issuerMeta.entries()) {
       const tm = latestByIssuerTenor.get(issuer) || new Map();
+      const themeInfo = classifyIssuerTheme(issuer);
       const row = {
         issuer,
         group: badgeText(issuer),
+        ...themeInfo,
         coupon_bps: meta.coupon !== null ? Number(meta.coupon.toFixed(1)) : null,
         total_prints: meta.count,
         last_trade_ts: meta.lastTs,
@@ -736,7 +836,10 @@
       for (const t of availTenors) {
         const entry = tm.get(t);
         row[t] = entry ? Number(entry.spread.toFixed(1)) : null;
+        row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery);
       }
+      const refSpread = row["5Y"] !== undefined && row["5Y"] !== null ? row["5Y"] : meta.lastSpread;
+      Object.assign(row, classifyTier(refSpread));
       tableRows.push(row);
     }
 
@@ -750,10 +853,20 @@
 
   function renderSummaryTable() {
     const { tableRows, tableTenors, tableSort } = state;
+    const metricMode = el("gridMetricMode")?.value || "both";
     const cols = [
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
-      { key: "group", label: "Group", num: false },
-      ...tableTenors.map((t) => ({ key: t, label: t, num: true })),
+      { key: "theme", label: "Theme", num: false },
+      { key: "tierRank", label: "Quality", num: false },
+      ...(metricMode !== "pd"
+        ? tableTenors.map((t) => ({ key: t, label: metricMode === "both" ? `${t} bps` : t, num: true, kind: "spread" }))
+        : []),
+      ...(metricMode !== "spread"
+        ? [
+            { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
+            ...tableTenors.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, cls: "pd-col", kind: "pd" })),
+          ]
+        : []),
       { key: "coupon_bps", label: "Coupon (bps)", num: true },
       { key: "total_prints", label: "Prints", num: true },
       { key: "last_trade_ts", label: "Last Trade", num: false },
@@ -762,11 +875,15 @@
     const sorted = [...tableRows].sort((a, b) => {
       const va = a[tableSort.col];
       const vb = b[tableSort.col];
-      if (va === null || va === undefined) return 1;
-      if (vb === null || vb === undefined) return -1;
+      const aNull = va === null || va === undefined || (typeof va === "number" && !Number.isFinite(va));
+      const bNull = vb === null || vb === undefined || (typeof vb === "number" && !Number.isFinite(vb));
+      if (aNull && bNull) return a.issuer.localeCompare(b.issuer);
+      if (aNull) return 1;
+      if (bNull) return -1;
       if (typeof va === "string" && typeof vb === "string") {
         return tableSort.asc ? va.localeCompare(vb) : vb.localeCompare(va);
       }
+      if (va === vb) return a.issuer.localeCompare(b.issuer);
       return tableSort.asc ? va - vb : vb - va;
     });
 
@@ -782,6 +899,18 @@
       .map((r) => {
         const cells = cols.map((c) => {
           if (c.key === "issuer") return `<td class="issuer-col">${escapeHtml(r.issuer)}</td>`;
+          if (c.key === "theme") {
+            return `<td><span class="badge theme-badge ${r.themeCls}" title="Assumed Recovery: ${r.recoveryPct}%${r.isSub ? " (Subordinated)" : ""} · LGD ${100 - r.recoveryPct}%">${escapeHtml(r.theme)}</span></td>`;
+          }
+          if (c.key === "tierRank") {
+            return `<td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>`;
+          }
+          if (c.kind === "rec") {
+            return `<td class="num rec-col">${r.recoveryPct}%</td>`;
+          }
+          if (c.kind === "pd") {
+            return `<td class="num pd-col">${fmtPdCell(r[c.key])}</td>`;
+          }
           if (c.key === "last_trade_ts") return `<td>${escapeHtml(r.last_trade)}</td>`;
           if (c.num) {
             const val = r[c.key];
@@ -797,13 +926,28 @@
 
   function exportSummaryCsv() {
     if (!state.tableRows.length) return;
-    const headers = ["Issuer", "Group", ...state.tableTenors, "Coupon (bps)", "Prints", "Last Trade"];
+    const headers = [
+      "Issuer",
+      "Theme",
+      "Quality",
+      "Watchlist Group",
+      "Assumed Recovery (%)",
+      ...state.tableTenors.map((t) => `${t} Spread (bps)`),
+      ...state.tableTenors.map((t) => `${t} Inferred Default (%)`),
+      "Coupon (bps)",
+      "Prints",
+      "Last Trade",
+    ];
     const lines = [headers.join(",")];
     for (const r of state.tableRows) {
       const vals = [
         `"${String(r.issuer).replace(/"/g, '""')}"`,
+        `"${String(r.theme).replace(/"/g, '""')}"`,
+        `"${String(r.tier).replace(/"/g, '""')}"`,
         `"${String(r.group).replace(/"/g, '""')}"`,
+        r.recoveryPct,
         ...state.tableTenors.map((t) => (r[t] !== null && r[t] !== undefined ? r[t] : "")),
+        ...state.tableTenors.map((t) => (r[`pd_${t}`] !== null && r[`pd_${t}`] !== undefined ? r[`pd_${t}`] : "")),
         r.coupon_bps !== null && r.coupon_bps !== undefined ? r.coupon_bps : "",
         r.total_prints,
         `"${r.last_trade}"`,
@@ -869,9 +1013,11 @@
     const rows = [];
 
     for (const [issuer, acc] of byIssuer.entries()) {
+      const themeInfo = classifyIssuerTheme(issuer);
       const row = {
         issuer,
         group: badgeText(issuer),
+        ...themeInfo,
         chg5y: null,
         volumeM: Number(acc.volumeM.toFixed(2)),
         hasCapped: acc.hasCapped,
@@ -895,12 +1041,14 @@
         const dm = acc.byTenorDate.get(t);
         if (!dm || dm.size === 0) {
           row[t] = null;
+          row[`pd_${t}`] = null;
           continue;
         }
         const sortedDays = [...dm.keys()].sort();
         const dailyMedians = sortedDays.map((d) => median(dm.get(d)));
         const latestMed = dailyMedians[dailyMedians.length - 1];
         row[t] = Number.isFinite(latestMed) ? Number(latestMed.toFixed(1)) : null;
+        row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery);
         if (t === "5Y" && dailyMedians.length >= 2) {
           const prevMed = dailyMedians[dailyMedians.length - 2];
           if (Number.isFinite(latestMed) && Number.isFinite(prevMed)) {
@@ -926,11 +1074,13 @@
     buildDatabaseRows(cleanRows);
 
     const searchQ = (el("dbSearch")?.value || "").trim().toLowerCase();
+    const themeFilter = el("dbThemeFilter")?.value || "all";
     const groupFilter = el("dbGroupFilter")?.value || "all";
     const minPrints = Math.max(1, Number(el("dbMinPrints")?.value) || 1);
 
     const filtered = state.dbAllRows.filter((r) => {
       if (searchQ && !r.issuer.toLowerCase().includes(searchQ)) return false;
+      if (themeFilter !== "all" && r.themeKey !== themeFilter) return false;
       if (r.total_prints < minPrints) return false;
       if (groupFilter === "watched" && !state.selectedIssuers.has(r.issuer)) return false;
       if (groupFilter === "core" && !state.coreSet.has(r.issuer)) return false;
@@ -955,11 +1105,21 @@
 
   function renderDatabaseTable() {
     const { dbFilteredRows, dbTenors, dbSort } = state;
+    const metricMode = el("dbMetricMode")?.value || "both";
     const cols = [
       { key: "watched", label: "Watchlist", num: false, cls: "watch-col" },
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
-      { key: "tierRank", label: "Group / Tier", num: false },
-      ...dbTenors.map((t) => ({ key: t, label: t, num: true })),
+      { key: "theme", label: "Theme", num: false },
+      { key: "tierRank", label: "Quality", num: false },
+      ...(metricMode !== "pd"
+        ? dbTenors.map((t) => ({ key: t, label: metricMode === "both" ? `${t} bps` : t, num: true, kind: "spread" }))
+        : []),
+      ...(metricMode !== "spread"
+        ? [
+            { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
+            ...dbTenors.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, cls: "pd-col", kind: "pd" })),
+          ]
+        : []),
       { key: "chg5y", label: "5Y 1D Chg", num: true },
       { key: "volumeM", label: "Volume ($M)", num: true },
       { key: "total_prints", label: "Prints", num: true },
@@ -1029,10 +1189,6 @@
     tbody.innerHTML = pageRows
       .map((r) => {
         const isWatched = state.selectedIssuers.has(r.issuer);
-        const groupBadges = [];
-        if (state.coreSet.has(r.issuer)) groupBadges.push(`<span class="badge badge-core">Core AI</span>`);
-        if (state.top10Worst.has(r.issuer)) groupBadges.push(`<span class="badge badge-worst">Top 10 Worst</span>`);
-        groupBadges.push(`<span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span>`);
 
         let chgCell = `<td class="num">—</td>`;
         if (r.chg5y !== null && Number.isFinite(r.chg5y)) {
@@ -1043,17 +1199,29 @@
 
         const volTxt = r.volumeM > 0 ? `$${fmtNum(r.volumeM, 1)}M${r.hasCapped ? "+" : ""}` : "—";
 
-        const tenorCells = dbTenors
-          .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
-          .join("");
+        const spreadCells =
+          metricMode !== "pd"
+            ? dbTenors
+                .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
+                .join("")
+            : "";
 
-        const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)} bps` : "5Y: —";
+        const pdCells =
+          metricMode !== "spread"
+            ? `<td class="num rec-col">${r.recoveryPct}%</td>` +
+              dbTenors.map((t) => `<td class="num pd-col">${fmtPdCell(r[`pd_${t}`])}</td>`).join("")
+            : "";
+
+        const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)}bp` : "5Y: —";
+        const pdVal = r["pd_5Y"] !== null && r["pd_5Y"] !== undefined ? ` · Def: ${fmtNum(r["pd_5Y"], 1)}%` : "";
 
         return `<tr class="${isWatched ? "is-watched" : ""}">
           <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
-          <td class="issuer-col"><div class="issuer-name">${escapeHtml(r.issuer)}</div><div class="mobile-issuer-sub">${escapeHtml(refVal)} · <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span></div></td>
-          <td><div class="badge-group" style="justify-content:flex-start">${groupBadges.join("")}</div></td>
-          ${tenorCells}
+          <td class="issuer-col"><div class="issuer-name">${escapeHtml(r.issuer)}</div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>
+          <td><span class="badge theme-badge ${r.themeCls}" title="Assumed Recovery: ${r.recoveryPct}%${r.isSub ? " (Subordinated)" : ""} · LGD ${100 - r.recoveryPct}%">${escapeHtml(r.theme)}</span></td>
+          <td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>
+          ${spreadCells}
+          ${pdCells}
           ${chgCell}
           <td class="num">${escapeHtml(volTxt)}</td>
           <td class="num">${r.total_prints.toLocaleString()}</td>
@@ -1069,9 +1237,12 @@
     const headers = [
       "Watchlist",
       "Issuer",
-      "Group",
-      "Credit Tier",
-      ...state.dbTenors,
+      "Theme",
+      "Quality",
+      "Watchlist Group",
+      "Assumed Recovery (%)",
+      ...state.dbTenors.map((t) => `${t} Spread (bps)`),
+      ...state.dbTenors.map((t) => `${t} Inferred Default (%)`),
       "5Y 1D Chg",
       "Volume ($M)",
       "Prints",
@@ -1083,9 +1254,12 @@
       const vals = [
         state.selectedIssuers.has(r.issuer) ? "Yes" : "No",
         `"${String(r.issuer).replace(/"/g, '""')}"`,
-        `"${String(r.group).replace(/"/g, '""')}"`,
+        `"${String(r.theme).replace(/"/g, '""')}"`,
         `"${String(r.tier).replace(/"/g, '""')}"`,
+        `"${String(r.group).replace(/"/g, '""')}"`,
+        r.recoveryPct,
         ...state.dbTenors.map((t) => (r[t] !== null && r[t] !== undefined ? r[t] : "")),
+        ...state.dbTenors.map((t) => (r[`pd_${t}`] !== null && r[`pd_${t}`] !== undefined ? r[`pd_${t}`] : "")),
         r.chg5y !== null && r.chg5y !== undefined ? r.chg5y : "",
         r.volumeM > 0 ? r.volumeM : "",
         r.total_prints,
@@ -1381,18 +1555,20 @@
     });
 
     el("exportCsvBtn").addEventListener("click", exportSummaryCsv);
+    el("gridMetricMode").addEventListener("change", renderSummaryTable);
 
     // Database page controls
     el("dbSearch").addEventListener("input", () => {
       state.dbPage = 1;
       renderDatabaseView();
     });
-    for (const id of ["dbGroupFilter", "dbMinPrints", "dbPageSize"]) {
+    for (const id of ["dbThemeFilter", "dbGroupFilter", "dbMinPrints", "dbPageSize"]) {
       el(id).addEventListener("change", () => {
         state.dbPage = 1;
         renderDatabaseView();
       });
     }
+    el("dbMetricMode").addEventListener("change", renderDatabaseTable);
     el("dbPrevPage").addEventListener("click", () => {
       if (state.dbPage > 1) {
         state.dbPage -= 1;
@@ -1626,6 +1802,7 @@
   }
 
   async function init() {
+    populateThemeFilter();
     applyTheme(state.theme);
     bindEvents();
 

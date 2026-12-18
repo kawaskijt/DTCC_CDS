@@ -961,6 +961,95 @@ tbody tr.is-watched:hover {
   border: 1px solid var(--border);
 }
 
+.db-controls {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.compact-select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.36rem 0.6rem;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.compact-select:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.card-strip-pd {
+  border-top-style: dashed;
+  font-size: 0.72rem;
+}
+
+th.rec-col,
+td.rec-col {
+  border-left: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+th.pd-col,
+td.pd-col {
+  font-family: var(--font-mono);
+}
+
+.pd-low {
+  color: var(--text);
+}
+
+.pd-elev {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.pd-high {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.theme-badge {
+  border: 1px solid transparent;
+}
+
+.theme-ai { background: rgba(16, 185, 129, 0.14); color: #34d399; border-color: rgba(16, 185, 129, 0.28); }
+.theme-neo { background: rgba(244, 63, 94, 0.14); color: #fb7185; border-color: rgba(244, 63, 94, 0.28); }
+.theme-dc { background: rgba(6, 182, 212, 0.14); color: #22d3ee; border-color: rgba(6, 182, 212, 0.28); }
+.theme-pwr { background: rgba(245, 158, 11, 0.14); color: #fbbf24; border-color: rgba(245, 158, 11, 0.28); }
+.theme-tech { background: rgba(59, 130, 246, 0.14); color: #60a5fa; border-color: rgba(59, 130, 246, 0.28); }
+.theme-tmt { background: rgba(139, 92, 246, 0.14); color: #a78bfa; border-color: rgba(139, 92, 246, 0.28); }
+.theme-auto { background: rgba(249, 115, 22, 0.14); color: #fb923c; border-color: rgba(249, 115, 22, 0.28); }
+.theme-re { background: rgba(20, 184, 166, 0.14); color: #2dd4bf; border-color: rgba(20, 184, 166, 0.28); }
+.theme-eng { background: rgba(234, 179, 8, 0.14); color: #facc15; border-color: rgba(234, 179, 8, 0.28); }
+.theme-hc { background: rgba(236, 72, 153, 0.14); color: #f472b6; border-color: rgba(236, 72, 153, 0.28); }
+.theme-ret { background: rgba(168, 85, 247, 0.14); color: #c084fc; border-color: rgba(168, 85, 247, 0.28); }
+.theme-air { background: rgba(14, 165, 233, 0.14); color: #38bdf8; border-color: rgba(14, 165, 233, 0.28); }
+.theme-mat { background: rgba(132, 204, 22, 0.14); color: #a3e635; border-color: rgba(132, 204, 22, 0.28); }
+.theme-ind { background: rgba(99, 102, 241, 0.14); color: #818cf8; border-color: rgba(99, 102, 241, 0.28); }
+.theme-fin { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.28); }
+.theme-sov { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.3); }
+.theme-corp { background: var(--bg); color: var(--text-muted); border-color: var(--border); }
+
+[data-theme="light"] .theme-ai { color: #047857; }
+[data-theme="light"] .theme-neo { color: #be123c; }
+[data-theme="light"] .theme-dc { color: #0e7490; }
+[data-theme="light"] .theme-pwr { color: #b45309; }
+[data-theme="light"] .theme-tech { color: #1d4ed8; }
+[data-theme="light"] .theme-tmt { color: #6d28d9; }
+[data-theme="light"] .theme-auto { color: #c2410c; }
+[data-theme="light"] .theme-re { color: #0f766e; }
+[data-theme="light"] .theme-eng { color: #a16207; }
+[data-theme="light"] .theme-hc { color: #be185d; }
+[data-theme="light"] .theme-ret { color: #7e22ce; }
+[data-theme="light"] .theme-air { color: #0369a1; }
+[data-theme="light"] .theme-mat { color: #4d7c0f; }
+[data-theme="light"] .theme-ind { color: #4338ca; }
+[data-theme="light"] .theme-fin { color: #0369a1; }
+[data-theme="light"] .theme-sov { color: #334155; }
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1156,7 +1245,8 @@ tbody tr.is-watched:hover {
   }
 
   .kpi-strip,
-  .grid-controls {
+  .grid-controls,
+  .grid-controls.db-controls {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1274,8 +1364,20 @@ tbody tr.is-watched:hover {
   }
 
   .db-controls .field:nth-child(1),
-  .db-controls .field:nth-child(2) {
+  .db-controls .field:nth-child(4) {
     grid-column: 1 / -1;
+  }
+
+  .summary-table-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .summary-table-actions .compact-select {
+    flex: 1 1 auto;
+    font-size: 16px;
+    min-height: 36px;
   }
 
   .spread-card {
@@ -1302,7 +1404,7 @@ tbody tr.is-watched:hover {
     gap: 0.55rem;
   }
 
-  .db-table-actions {
+  .db-table-actions:not(.summary-table-actions) {
     display: grid;
     grid-template-columns: auto 1fr auto auto;
     align-items: center;

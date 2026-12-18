@@ -290,34 +290,50 @@
     dropdown.classList.remove("hidden");
   }
 
-  function plotlyLayoutBase() {
+  function isMobileViewport() {
+    return window.matchMedia("(max-width: 640px)").matches;
+  }
+
+  function plotlyLayoutBase(mobile = false) {
     const isDark = state.theme === "dark";
     return {
       paper_bgcolor: "rgba(0,0,0,0)",
       plot_bgcolor: "rgba(0,0,0,0)",
+      dragmode: mobile ? false : "zoom",
       font: {
         family: "Inter, -apple-system, BlinkMacSystemFont, sans-serif",
         color: isDark ? "#e6edf5" : "#111827",
-        size: 12,
+        size: mobile ? 10 : 12,
       },
       xaxis: {
         gridcolor: isDark ? "#222e3f" : "#e5eaf1",
         linecolor: isDark ? "#2d3b50" : "#cbd5e1",
         zeroline: false,
+        tickfont: { size: mobile ? 10 : 11 },
       },
       yaxis: {
         gridcolor: isDark ? "#222e3f" : "#e5eaf1",
         linecolor: isDark ? "#2d3b50" : "#cbd5e1",
         zeroline: false,
+        tickfont: { size: mobile ? 10 : 11 },
       },
-      legend: {
-        orientation: "h",
-        yanchor: "bottom",
-        y: 1.02,
-        xanchor: "left",
-        x: 0,
-      },
-      margin: { l: 58, r: 20, t: 36, b: 48 },
+      legend: mobile
+        ? {
+            orientation: "h",
+            yanchor: "top",
+            y: -0.22,
+            xanchor: "left",
+            x: 0,
+            font: { size: 10 },
+          }
+        : {
+            orientation: "h",
+            yanchor: "bottom",
+            y: 1.02,
+            xanchor: "left",
+            x: 0,
+          },
+      margin: mobile ? { l: 44, r: 10, t: 14, b: 56 } : { l: 58, r: 20, t: 36, b: 48 },
     };
   }
 
@@ -400,17 +416,18 @@
       });
     }
 
-    const base = plotlyLayoutBase();
+    const mobile = isMobileViewport();
+    const base = plotlyLayoutBase(mobile);
     Plotly.react(
       lineBox,
       lineTraces,
       {
         ...base,
-        hovermode: "x unified",
-        xaxis: { ...base.xaxis, title: "Trade Date" },
-        yaxis: { ...base.yaxis, title: "5Y Par Spread (bps)" },
+        hovermode: mobile ? "closest" : "x unified",
+        xaxis: mobile ? base.xaxis : { ...base.xaxis, title: "Trade Date" },
+        yaxis: mobile ? base.yaxis : { ...base.yaxis, title: "5Y Par Spread (bps)" },
       },
-      { responsive: true, displaylogo: false }
+      { responsive: true, displaylogo: false, displayModeBar: !mobile }
     );
 
     const scatterRows = df5y.filter((r) => r.notionalM && r.notionalM > 0);
@@ -466,10 +483,10 @@
       {
         ...base,
         hovermode: "closest",
-        xaxis: { ...base.xaxis, title: "Execution Time (UTC)" },
-        yaxis: { ...base.yaxis, title: "Par Spread (bps)" },
+        xaxis: mobile ? base.xaxis : { ...base.xaxis, title: "Execution Time (UTC)" },
+        yaxis: mobile ? base.yaxis : { ...base.yaxis, title: "Par Spread (bps)" },
       },
-      { responsive: true, displaylogo: false }
+      { responsive: true, displaylogo: false, displayModeBar: !mobile }
     );
   }
 
@@ -697,7 +714,7 @@
               ${deltaHtml}
             </div>
             ${renderSparkline(item.sparkPoints, idx)}
-            <div class="card-meta">Last: ${fmtUtc(item.lastTs)} · ${cpnTxt} · ${item.trades} prints (${escapeHtml(sourceLabel(item.source))})</div>
+            <div class="card-meta">Last: ${fmtUtc(item.lastTs)} · ${cpnTxt} · ${item.trades} prints <span class="nowrap">(${escapeHtml(sourceLabel(item.source))})</span></div>
             ${item.strip ? `<div class="card-strip">Curve (bps): ${escapeHtml(item.strip)}</div>` : ""}
           </article>`;
         })
@@ -734,7 +751,7 @@
   function renderSummaryTable() {
     const { tableRows, tableTenors, tableSort } = state;
     const cols = [
-      { key: "issuer", label: "Issuer", num: false },
+      { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
       { key: "group", label: "Group", num: false },
       ...tableTenors.map((t) => ({ key: t, label: t, num: true })),
       { key: "coupon_bps", label: "Coupon (bps)", num: true },
@@ -756,13 +773,15 @@
     el("summaryTableHead").innerHTML = `<tr>${cols
       .map((c) => {
         const arrow = tableSort.col === c.key ? (tableSort.asc ? " ▲" : " ▼") : "";
-        return `<th class="${c.num ? "num" : ""}" data-sort="${escapeHtml(c.key)}">${escapeHtml(c.label)}${arrow}</th>`;
+        const thCls = [c.num ? "num" : "", c.cls || ""].filter(Boolean).join(" ");
+        return `<th class="${thCls}" data-sort="${escapeHtml(c.key)}">${escapeHtml(c.label)}${arrow}</th>`;
       })
       .join("")}</tr>`;
 
     el("summaryTableBody").innerHTML = sorted
       .map((r) => {
         const cells = cols.map((c) => {
+          if (c.key === "issuer") return `<td class="issuer-col">${escapeHtml(r.issuer)}</td>`;
           if (c.key === "last_trade_ts") return `<td>${escapeHtml(r.last_trade)}</td>`;
           if (c.num) {
             const val = r[c.key];
@@ -938,7 +957,7 @@
     const { dbFilteredRows, dbTenors, dbSort } = state;
     const cols = [
       { key: "watched", label: "Watchlist", num: false, cls: "watch-col" },
-      { key: "issuer", label: "Issuer", num: false },
+      { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
       { key: "tierRank", label: "Group / Tier", num: false },
       ...dbTenors.map((t) => ({ key: t, label: t, num: true })),
       { key: "chg5y", label: "5Y 1D Chg", num: true },
@@ -999,7 +1018,11 @@
       .map((c) => {
         const arrow = dbSort.col === c.key ? (dbSort.asc ? " ▲" : " ▼") : "";
         const thCls = [c.num ? "num" : "", c.cls || ""].filter(Boolean).join(" ");
-        return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}">${escapeHtml(c.label)}${arrow}</th>`;
+        const lblHtml =
+          c.key === "watched"
+            ? `<span class="desktop-inline">Watchlist</span><span class="mobile-inline" title="Watchlist">✓</span>${arrow}`
+            : `${escapeHtml(c.label)}${arrow}`;
+        return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}">${lblHtml}</th>`;
       })
       .join("")}</tr>`;
 
@@ -1024,9 +1047,11 @@
           .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
           .join("");
 
+        const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)} bps` : "5Y: —";
+
         return `<tr class="${isWatched ? "is-watched" : ""}">
           <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
-          <td>${escapeHtml(r.issuer)}</td>
+          <td class="issuer-col"><div class="issuer-name">${escapeHtml(r.issuer)}</div><div class="mobile-issuer-sub">${escapeHtml(refVal)} · <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span></div></td>
           <td><div class="badge-group" style="justify-content:flex-start">${groupBadges.join("")}</div></td>
           ${tenorCells}
           ${chgCell}
@@ -1127,13 +1152,36 @@
     const closeSidebar = () => {
       el("sidebar").classList.remove("open");
       el("sidebarBackdrop").classList.add("hidden");
+      document.body.classList.remove("drawer-open");
     };
     el("sidebarToggle").addEventListener("click", () => {
       el("sidebar").classList.add("open");
       el("sidebarBackdrop").classList.remove("hidden");
+      document.body.classList.add("drawer-open");
     });
     el("sidebarClose").addEventListener("click", closeSidebar);
     el("sidebarBackdrop").addEventListener("click", closeSidebar);
+
+    let lastMobile = isMobileViewport();
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        const nowMobile = isMobileViewport();
+        if (nowMobile !== lastMobile) {
+          lastMobile = nowMobile;
+          if (!nowMobile) closeSidebar();
+          if (state.raw && state.activeTab === "trends") {
+            renderActiveView();
+            return;
+          }
+        }
+        if (window.Plotly && state.activeTab === "trends") {
+          if (!el("chartLine").classList.contains("hidden")) Plotly.Plots.resize(el("chartLine"));
+          if (!el("chartScatter").classList.contains("hidden")) Plotly.Plots.resize(el("chartScatter"));
+        }
+      }, 150);
+    });
 
     // Filter controls
     for (const id of ["outlierCap", "lookbackSelect", "hideAmbiguous", "hideCappedUfro", "minPrintsTop10"]) {
@@ -1272,13 +1320,17 @@
 
       const tip = wrap.querySelector(".spark-tooltip");
       if (tip) {
-        const leftPct = Math.min(86, Math.max(14, (pt._x / 240) * 100));
-        tip.style.left = `${leftPct.toFixed(1)}%`;
         const chgPill =
           chg !== null && Number.isFinite(chg)
             ? ` · <span class="${chgCls}">${chg >= 0 ? "+" : ""}${fmtNum(chg, 1)} bps</span>`
             : "";
         tip.innerHTML = `<strong>${escapeHtml(dStr)}</strong>: ${fmtNum(pt.value, 1)} bps (${printStr})${chgPill}`;
+        const canvasW = svg.clientWidth || rect.width;
+        const tipW = tip.offsetWidth || 160;
+        const rawPx = (pt._x / 240) * canvasW;
+        const half = tipW / 2 + 4;
+        const clampedPx = canvasW > tipW + 8 ? Math.min(canvasW - half, Math.max(half, rawPx)) : canvasW / 2;
+        tip.style.left = `${clampedPx.toFixed(1)}px`;
       }
     }
 
@@ -1302,6 +1354,18 @@
     cardsGridEl.addEventListener("pointerleave", () => {
       resetSparkWrap(activeSparkWrap);
       activeSparkWrap = null;
+    });
+
+    cardsGridEl.addEventListener("pointercancel", () => {
+      resetSparkWrap(activeSparkWrap);
+      activeSparkWrap = null;
+    });
+
+    document.addEventListener("pointerdown", (ev) => {
+      if (activeSparkWrap && !ev.target.closest(".sparkline-wrap[data-spark-idx]")) {
+        resetSparkWrap(activeSparkWrap);
+        activeSparkWrap = null;
+      }
     });
 
     el("summaryTableHead").addEventListener("click", (ev) => {
@@ -1375,8 +1439,11 @@
       if (ev.target === el("refreshModal")) closeRefreshModal();
     });
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && !el("refreshModal").classList.contains("hidden")) {
+      if (ev.key !== "Escape") return;
+      if (!el("refreshModal").classList.contains("hidden")) {
         closeRefreshModal();
+      } else if (el("sidebar").classList.contains("open")) {
+        closeSidebar();
       }
     });
     el("saveTokenRefreshBtn").addEventListener("click", () => {

@@ -13,28 +13,35 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-left">
-      <button id="sidebarToggle" class="icon-btn mobile-only" aria-label="Toggle filters" title="Toggle filters">☰</button>
+    <div class="topbar-brand-row">
       <div class="brand">
         <span class="brand-dot" aria-hidden="true"></span>
-        <div>
+        <div class="brand-text">
           <h1>AI Buildout &amp; Distressed CDS Tracker</h1>
           <div id="freshnessBadge" class="freshness-badge">Loading DTCC dataset…</div>
         </div>
       </div>
     </div>
 
-    <div class="topbar-right">
+    <div class="topbar-controls">
       <nav class="tab-nav" aria-label="Dashboard Views">
-        <button class="tab-btn active" data-tab="trends" id="tabBtnTrends">Spread Trends</button>
-        <button class="tab-btn" data-tab="grid" id="tabBtnGrid">Latest Grid</button>
-        <button class="tab-btn" data-tab="database" id="tabBtnDatabase">Database</button>
+        <button class="tab-btn active" type="button" data-tab="trends" id="tabBtnTrends">Spread Trends</button>
+        <button class="tab-btn" type="button" data-tab="grid" id="tabBtnGrid">Latest Grid</button>
+        <button class="tab-btn" type="button" data-tab="database" id="tabBtnDatabase">Database</button>
       </nav>
-      <div class="refresh-group">
-        <button id="refreshBtn" class="btn-refresh" type="button" title="Pull latest DTCC intraday Slice Reports via GitHub Actions">↻ Refresh Live</button>
-        <button id="refreshSettingsBtn" class="icon-btn" type="button" title="Configure GitHub token or manual refresh" aria-label="Refresh settings">⚙</button>
+      <div class="topbar-utility-row">
+        <button id="sidebarToggle" class="icon-btn filter-toggle-btn mobile-only" type="button" aria-label="Toggle filters and watchlist" title="Filters &amp; Watchlist">
+          <span aria-hidden="true">☰</span>
+          <span>Filters</span>
+        </button>
+        <div class="topbar-actions">
+          <div class="refresh-group">
+            <button id="refreshBtn" class="btn-refresh" type="button" title="Pull latest DTCC intraday Slice Reports via GitHub Actions">↻ Refresh Live</button>
+            <button id="refreshSettingsBtn" class="icon-btn" type="button" title="Configure GitHub token or manual refresh" aria-label="Refresh settings">⚙</button>
+          </div>
+          <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle color theme" title="Toggle Dark/Light theme">☀️</button>
+        </div>
       </div>
-      <button id="themeToggle" class="icon-btn" aria-label="Toggle color theme" title="Toggle Dark/Light theme">☀️</button>
     </div>
   </header>
 
@@ -221,7 +228,7 @@
               <option value="recent">Most Recent</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field cards-per-row-field">
             <label for="cardsPerRow">Cards / Row: <span id="cardsPerRowVal">3</span></label>
             <input id="cardsPerRow" type="range" min="2" max="5" step="1" value="3" />
           </div>
@@ -235,6 +242,7 @@
             <h3>All Watchlist Issuers × Tenors (Most Recent Spread in bps)</h3>
             <button id="exportCsvBtn" class="btn-secondary" type="button">Download CSV</button>
           </div>
+          <div class="table-scroll-hint mobile-only">← Swipe horizontally for full tenor curve &amp; trade metrics →</div>
           <div class="table-wrap">
             <table id="summaryTable">
               <thead id="summaryTableHead"></thead>
@@ -313,6 +321,7 @@
               <button id="exportDbCsvBtn" class="btn-secondary" type="button">Download CSV</button>
             </div>
           </div>
+          <div class="table-scroll-hint mobile-only">← Swipe horizontally for full tenor curve &amp; trade metrics →</div>
           <div class="table-wrap">
             <table id="dbTable">
               <thead id="dbTableHead"></thead>

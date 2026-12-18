@@ -9,8 +9,17 @@ on:
     - cron: "0 13,23 * * 1-5"
   workflow_dispatch:
     inputs:
+      mode:
+        description: "Refresh mode: auto (default), slices (fast intraday live refresh), full (cumulative backfill)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - slices
+          - full
       days_back:
-        description: "Calendar days to fetch (leave blank for auto: 366d initial backfill, 14d daily incremental)"
+        description: "Calendar days of cumulative reports to fetch (optional; leave blank for auto)"
         required: false
         default: ""
 
@@ -41,12 +50,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Restore cached DTCC ZIP archive
+      - name: Restore cached DTCC ZIP and intraday slice archives
         uses: actions/cache@v4
         with:
-          path: cache/zips
-          key: dtcc-zips-${{ github.run_id }}
+          path: |
+            cache/zips
+            cache/slices
+          key: dtcc-cache-${{ github.run_id }}
           restore-keys: |
+            dtcc-cache-
             dtcc-zips-
 
       - name: Download rolling Parquet archive from GitHub Releases
@@ -58,29 +70,44 @@ jobs:
             --pattern "dtcc_cds_archive.parquet" \
             --dir cache/archive || echo "No existing data-archive release found; will run full 366d backfill."
 
-      - name: Fetch DTCC SEC cumulative reports and build dashboard JSON
+      - name: Fetch DTCC SEC reports and build dashboard JSON
         env:
+          INPUT_MODE: ${{ inputs.mode }}
           INPUT_DAYS_BACK: ${{ inputs.days_back }}
         run: |
-          if [ -n "${INPUT_DAYS_BACK}" ]; then
-            DAYS_BACK="${INPUT_DAYS_BACK}"
-          elif [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
-            DAYS_BACK="14"
+          if [ "${INPUT_MODE}" = "slices" ] && [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
+            echo "Running fast intraday slice refresh..."
+            python scripts/build_data.py \
+              --slices-only \
+              --include-slices \
+              --cache-dir cache \
+              --archive-parquet cache/archive/dtcc_cds_archive.parquet \
+              --out-json site/data/cds_data.json
+            echo "SHOULD_UPLOAD_ARCHIVE=false" >> "$GITHUB_ENV"
           else
-            DAYS_BACK="366"
+            if [ -n "${INPUT_DAYS_BACK}" ]; then
+              DAYS_BACK="${INPUT_DAYS_BACK}"
+            elif [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
+              DAYS_BACK="14"
+            else
+              DAYS_BACK="366"
+            fi
+            echo "Running cumulative + live slice build with --days-back ${DAYS_BACK}"
+            python scripts/build_data.py \
+              --days-back "${DAYS_BACK}" \
+              --include-slices \
+              --cache-dir cache \
+              --archive-parquet cache/archive/dtcc_cds_archive.parquet \
+              --out-json site/data/cds_data.json
+            echo "SHOULD_UPLOAD_ARCHIVE=true" >> "$GITHUB_ENV"
           fi
-          echo "Running build_data.py with --days-back ${DAYS_BACK}"
-          python scripts/build_data.py \
-            --days-back "${DAYS_BACK}" \
-            --cache-dir cache \
-            --archive-parquet cache/archive/dtcc_cds_archive.parquet \
-            --out-json site/data/cds_data.json
 
       - name: Verify generated dashboard dataset
         run: |
-          python -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'])"
+          python -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'], 'slices:', d['meta'].get('slice_count', 0))"
 
       - name: Publish updated rolling archive to GitHub Release data-archive
+        if: env.SHOULD_UPLOAD_ARCHIVE == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

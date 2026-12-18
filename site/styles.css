@@ -159,6 +159,59 @@ html, body {
   background: var(--bg-hover);
 }
 
+.refresh-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.btn-refresh {
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  background: var(--success-soft);
+  color: var(--success);
+  border-radius: 8px;
+  padding: 0.42rem 0.8rem;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+}
+
+.btn-refresh:hover:not(:disabled) {
+  background: var(--success);
+  color: #fff;
+  border-color: var(--success);
+}
+
+.btn-refresh:disabled,
+.btn-refresh.loading {
+  opacity: 0.78;
+  cursor: wait;
+}
+
+.btn-refresh.loading {
+  animation: pulse-refresh 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse-refresh {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.55; }
+}
+
+.live-slice-tag {
+  display: inline-block;
+  background: var(--success-soft);
+  color: var(--success);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  border-radius: 999px;
+  padding: 0.03rem 0.45rem;
+  font-size: 0.71rem;
+  font-weight: 700;
+  margin-right: 0.4rem;
+}
+
 .layout {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
@@ -766,6 +819,113 @@ tbody tr.is-watched:hover {
   background: var(--bg);
   color: var(--text-muted);
   border: 1px solid var(--border);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  z-index: 90;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 520px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.15rem 1.25rem;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.modal-header h3 {
+  margin: 0;
+  font-size: 1.02rem;
+}
+
+.modal-section {
+  border-top: 1px solid var(--border);
+  padding-top: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.modal-section h4 {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--accent);
+}
+
+.modal-desc {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.modal-desc a {
+  color: var(--accent);
+}
+
+.modal-desc code {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  background: var(--bg);
+  padding: 0.08rem 0.3rem;
+  border-radius: 4px;
+  color: var(--text);
+}
+
+.modal-card input[type="password"] {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.48rem 0.65rem;
+  font-family: var(--font-mono);
+  font-size: 0.83rem;
+}
+
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.modal-link-btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.modal-msg {
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  color: var(--text);
+}
+
+.modal-msg.info {
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .empty-state {

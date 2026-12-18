@@ -12,7 +12,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+# pyrefly: ignore[missing-import]
 from build_data import (
+    _collect_cached_slices,
     clean_issuer_name,
     export_dashboard_json,
     main,
@@ -891,3 +893,99 @@ def test_archive_fallback_when_no_new_csvs(tmp_path: Path):
     loaded = json.loads(out_json.read_text(encoding="utf-8"))
     assert loaded["meta"]["total_prints"] == 1
     assert loaded["issuers"] == ["Seed Corp"]
+
+
+def test_slices_only_overlays_live_data_without_mutating_eod_archive(tmp_path: Path):
+    """--slices-only overlays cached slices onto EOD archive without rewriting the EOD Parquet."""
+    cache_dir = tmp_path / "cache"
+    (cache_dir / "csvs").mkdir(parents=True)
+    slice_day_dir = cache_dir / "slices" / "2026_12_18"
+    slice_day_dir.mkdir(parents=True)
+
+    seed_csv = tmp_path / "eod.csv"
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "EOD Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "EOD1",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Execution Timestamp": "2026-12-17T15:00:00Z",
+                "Expiration Date": "2031-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.0095",
+                "Spread notation-Leg 1": "3",
+            }
+        ]
+    ).to_csv(seed_csv, index=False)
+
+    archive_path = tmp_path / "eod_archive.parquet"
+    parse_all_cds_csvs([seed_csv]).to_parquet(archive_path, index=False)
+
+    slice_csv = slice_day_dir / "SEC_SLICE_CREDITS_2026_12_18_1.csv"
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "Live Slice Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "SL1",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Execution Timestamp": "2026-12-18T14:30:00Z",
+                "Expiration Date": "2031-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "3,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.0145",
+                "Spread notation-Leg 1": "3",
+            }
+        ]
+    ).to_csv(slice_csv, index=False)
+
+    out_json = tmp_path / "out.json"
+    rc = main(
+        [
+            "--slices-only",
+            "--include-slices",
+            "--skip-download",
+            "--cache-dir",
+            str(cache_dir),
+            "--archive-parquet",
+            str(archive_path),
+            "--out-json",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    loaded = json.loads(out_json.read_text(encoding="utf-8"))
+    assert loaded["meta"]["total_prints"] == 2
+    assert loaded["meta"]["slice_count"] == 1
+    assert loaded["meta"]["slice_date"] == "2026-12-18"
+    assert set(loaded["issuers"]) == {"EOD Corp", "Live Slice Corp"}
+
+    # EOD Parquet archive must remain pure EOD (SL1 not persisted into archive)
+    arch_after = pd.read_parquet(archive_path)
+    assert set(arch_after["dissem_id"]) == {"EOD1"}
+
+
+def test_slice_pruning_when_cumulative_exists(tmp_path: Path):
+    """Slice dir for a date is automatically pruned once the cumulative ZIP arrives."""
+    cache_dir = tmp_path / "cache"
+    zip_dir = cache_dir / "zips"
+    zip_dir.mkdir(parents=True)
+    d17 = cache_dir / "slices" / "2026_12_17"
+    d18 = cache_dir / "slices" / "2026_12_18"
+    d17.mkdir(parents=True)
+    d18.mkdir(parents=True)
+    (d17 / "SEC_SLICE_CREDITS_2026_12_17_1.csv").write_text("a\n", encoding="utf-8")
+    (d18 / "SEC_SLICE_CREDITS_2026_12_18_1.csv").write_text("a\n", encoding="utf-8")
+
+    # Cumulative ZIP exists for 2026_12_17, not for 2026_12_18
+    (zip_dir / "SEC_CUMULATIVE_CREDITS_2026_12_17.zip").write_bytes(b"PK")
+
+    csvs, meta = _collect_cached_slices(cache_dir)
+    assert not d17.exists()
+    assert d18.exists()
+    assert len(csvs) == 1
+    assert meta == {"slice_date": "2026-12-18", "slice_count": 1}

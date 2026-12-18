@@ -30,6 +30,10 @@
         <button class="tab-btn" data-tab="grid" id="tabBtnGrid">Latest Grid</button>
         <button class="tab-btn" data-tab="database" id="tabBtnDatabase">Database</button>
       </nav>
+      <div class="refresh-group">
+        <button id="refreshBtn" class="btn-refresh" type="button" title="Pull latest DTCC intraday Slice Reports via GitHub Actions">↻ Refresh Live</button>
+        <button id="refreshSettingsBtn" class="icon-btn" type="button" title="Configure GitHub token or manual refresh" aria-label="Refresh settings">⚙</button>
+      </div>
       <button id="themeToggle" class="icon-btn" aria-label="Toggle color theme" title="Toggle Dark/Light theme">☀️</button>
     </div>
   </header>
@@ -319,6 +323,44 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <div id="refreshModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="refreshModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="refreshModalTitle">Refresh Live DTCC Slice Reports</h3>
+        <button id="refreshModalClose" class="icon-btn" type="button" aria-label="Close modal">✕</button>
+      </div>
+      <div id="refreshModalMsg" class="modal-msg hidden"></div>
+
+      <div class="modal-section">
+        <h4>Option 1: One-Click Live Refresh (GitHub Token)</h4>
+        <p class="modal-desc">
+          DTCC intraday slice files require GitHub Actions to fetch and merge into the cache. Create a
+          <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">fine-grained GitHub PAT</a>
+          scoped only to <code>kawaskijt/DTCC_CDS</code> with <strong>Actions: Read and write</strong>. Saved only in your browser's <code>localStorage</code>.
+        </p>
+        <div class="field">
+          <label for="ghTokenInput">GitHub Personal Access Token</label>
+          <input id="ghTokenInput" type="password" placeholder="github_pat_…" autocomplete="off" />
+        </div>
+        <div class="modal-actions">
+          <button id="saveTokenRefreshBtn" class="btn-refresh" type="button">Save &amp; Refresh Now</button>
+          <button id="clearTokenBtn" class="btn-secondary" type="button">Clear Saved Token</button>
+        </div>
+      </div>
+
+      <div class="modal-section">
+        <h4>Option 2: Quick Actions (No Token Required)</h4>
+        <p class="modal-desc">
+          Trigger a <code>slices</code> workflow run manually on GitHub, or reload if a scheduled run just finished.
+        </p>
+        <div class="modal-actions">
+          <a class="btn-secondary modal-link-btn" href="https://github.com/kawaskijt/DTCC_CDS/actions/workflows/deploy.yml" target="_blank" rel="noopener noreferrer">Open GitHub Actions ↗</a>
+          <button id="reloadDataNowBtn" class="btn-secondary" type="button">Reload Latest Data Now</button>
+        </div>
+      </div>
+    </div>
   </div>
 </body>
 </html>

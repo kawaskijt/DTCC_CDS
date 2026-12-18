@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import threading
 import time
 import zipfile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -23,6 +26,10 @@ from urllib3.util.retry import Retry
 API_FMT = (
     "https://pddata.dtcc.com/ppd/api/report/cumulative/sec/"
     "SEC_CUMULATIVE_CREDITS_{y:04d}_{m:02d}_{d:02d}.zip"
+)
+SLICE_API_FMT = (
+    "https://pddata.dtcc.com/ppd/api/report/intraday/sec/"
+    "SEC_SLICE_CREDITS_{y:04d}_{m:02d}_{d:02d}_{seq}.zip"
 )
 DATE_RE = re.compile(r"(\d{4})[_-](\d{2})[_-](\d{2})")
 
@@ -257,6 +264,158 @@ def download_dtcc_reports(cache_dir: Path, days_back: int = 90) -> list[Path]:
         f"skipped={failed}"
     )
     return csv_files
+
+
+def _prune_slice_dirs(cache_dir: Path, max_age_days: int | None = None, today_et: date | None = None) -> None:
+    """Remove slice folders superseded by an EOD cumulative ZIP or older than max_age_days."""
+    slices_root = cache_dir / "slices"
+    zip_dir = cache_dir / "zips"
+    if not slices_root.exists():
+        return
+    cutoff = (today_et - timedelta(days=max_age_days)) if (max_age_days is not None and today_et is not None) else None
+    for sub in list(slices_root.iterdir()):
+        if not sub.is_dir():
+            continue
+        m = DATE_RE.search(sub.name)
+        if not m:
+            continue
+        folder_dt = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        cum_zip = zip_dir / f"SEC_CUMULATIVE_CREDITS_{folder_dt:%Y_%m_%d}.zip"
+        if cum_zip.exists() or (cutoff is not None and folder_dt < cutoff):
+            shutil.rmtree(sub, ignore_errors=True)
+
+
+def _collect_cached_slices(cache_dir: Path) -> tuple[list[Path], dict]:
+    """Prune superseded slice dirs and return cached slice CSV paths + metadata."""
+    _prune_slice_dirs(cache_dir)
+    slices_root = cache_dir / "slices"
+    if not slices_root.exists():
+        return [], {"slice_date": None, "slice_count": 0}
+    csvs = sorted(slices_root.glob("*/*.csv"))
+    latest_date: str | None = None
+    for p in csvs:
+        m = DATE_RE.search(p.parent.name) or DATE_RE.search(p.name)
+        if m:
+            iso = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+            if latest_date is None or iso > latest_date:
+                latest_date = iso
+    return csvs, {"slice_date": latest_date, "slice_count": len(csvs)}
+
+
+def download_dtcc_slices(
+    cache_dir: Path,
+    today_et: date | None = None,
+    max_workers: int = 8,
+) -> tuple[list[Path], dict]:
+    """Download DTCC SEC intraday slice ZIPs for recent trading days missing cumulative EOD files."""
+    today_et = today_et or get_eastern_today()
+    _prune_slice_dirs(cache_dir, max_age_days=3, today_et=today_et)
+
+    slices_root = cache_dir / "slices"
+    zip_dir = cache_dir / "zips"
+    slices_root.mkdir(parents=True, exist_ok=True)
+    zip_dir.mkdir(parents=True, exist_ok=True)
+
+    tls = threading.local()
+
+    def _get_session() -> requests.Session:
+        sess = getattr(tls, "session", None)
+        if sess is None:
+            sess = build_http_session()
+            tls.session = sess
+        return sess
+
+    downloaded = 0
+    for offset in (0, 1):
+        dt = today_et - timedelta(days=offset)
+        if dt.weekday() >= 5:
+            continue
+        if (zip_dir / f"SEC_CUMULATIVE_CREDITS_{dt:%Y_%m_%d}.zip").exists():
+            continue
+
+        slice_day_dir = slices_root / f"{dt:%Y_%m_%d}"
+        slice_day_dir.mkdir(parents=True, exist_ok=True)
+
+        cached_seqs: set[int] = set()
+        for zp in slice_day_dir.glob(f"SEC_SLICE_CREDITS_{dt:%Y_%m_%d}_*.zip"):
+            m = re.search(r"_(\d+)\.zip$", zp.name, re.I)
+            if not m:
+                continue
+            try:
+                _extract_valid_zip(zp, slice_day_dir)
+                cached_seqs.add(int(m.group(1)))
+            except zipfile.BadZipFile:
+                zp.unlink(missing_ok=True)
+
+        cached_max = max(cached_seqs, default=0)
+
+        def _fetch_slice(seq: int, day_dir: Path = slice_day_dir, target_dt: date = dt) -> bool:
+            zip_path = day_dir / f"SEC_SLICE_CREDITS_{target_dt:%Y_%m_%d}_{seq}.zip"
+            if zip_path.exists():
+                try:
+                    _extract_valid_zip(zip_path, day_dir)
+                    return True
+                except zipfile.BadZipFile:
+                    zip_path.unlink(missing_ok=True)
+            url = SLICE_API_FMT.format(y=target_dt.year, m=target_dt.month, d=target_dt.day, seq=seq)
+            ok, _status = _download_single_zip(_get_session(), url, zip_path)
+            if not ok:
+                return False
+            try:
+                _extract_valid_zip(zip_path, day_dir)
+                return True
+            except zipfile.BadZipFile:
+                zip_path.unlink(missing_ok=True)
+                return False
+
+        def _probe_exists(seq: int) -> bool:
+            return _fetch_slice(seq) or _fetch_slice(seq + 1)
+
+        probe_start = max(1, cached_max + 1)
+        if not _probe_exists(probe_start):
+            max_seq = cached_max
+        else:
+            lo = probe_start
+            hi = 4096
+            step = 16
+            while lo + step <= 4096:
+                cand = lo + step
+                if _probe_exists(cand):
+                    lo = cand
+                    step *= 2
+                else:
+                    hi = cand - 1
+                    break
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if _probe_exists(mid):
+                    lo = mid
+                else:
+                    hi = mid - 1
+            max_seq = lo
+
+        missing = [
+            seq
+            for seq in range(1, max_seq + 1)
+            if not (slice_day_dir / f"SEC_SLICE_CREDITS_{dt:%Y_%m_%d}_{seq}.zip").exists()
+            or not (slice_day_dir / f"SEC_SLICE_CREDITS_{dt:%Y_%m_%d}_{seq}.csv").exists()
+        ]
+        if missing:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [pool.submit(_fetch_slice, s) for s in missing]
+                for fut in as_completed(futures):
+                    if fut.result():
+                        downloaded += 1
+
+        if not any(slice_day_dir.glob("*.csv")):
+            shutil.rmtree(slice_day_dir, ignore_errors=True)
+
+    csvs, slice_meta = _collect_cached_slices(cache_dir)
+    print(
+        f"DTCC slices complete: new={downloaded}, total_slice_csvs={slice_meta['slice_count']}, "
+        f"latest_slice_date={slice_meta['slice_date']}"
+    )
+    return csvs, slice_meta
 
 
 def solve_par_spread_vec(
@@ -1171,6 +1330,7 @@ def export_dashboard_json(
     out_json: Path,
     days_back: int,
     files_processed: int,
+    slice_meta: dict | None = None,
 ) -> dict:
     """Export parsed CDS prints as compact columnar JSON for the static web dashboard."""
     valid = df.dropna(subset=["issuer", "trade_date", "exec_ts", "par_spread_bps"]).copy()
@@ -1207,6 +1367,7 @@ def export_dashboard_json(
     ]
 
     src_counts = {s: int((valid["pricing_source"] == s).sum()) for s in SOURCE_ORDER}
+    s_meta = slice_meta or {}
 
     payload = {
         "meta": {
@@ -1217,6 +1378,8 @@ def export_dashboard_json(
             "total_prints": int(len(valid)),
             "total_issuers": int(len(issuers)),
             "files_processed": int(files_processed),
+            "slice_date": s_meta.get("slice_date"),
+            "slice_count": int(s_meta.get("slice_count") or 0),
             "core_issuers": sorted(AI_WATCHLIST.keys()),
             "tenors": TENOR_ORDER,
             "sources": SOURCE_ORDER,
@@ -1261,6 +1424,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional persistent rolling Parquet archive to load, merge, and update atomically",
     )
     parser.add_argument("--out-parquet", type=Path, default=None, help="Optional Parquet output path")
+    parser.add_argument("--include-slices", action="store_true", help="Overlay intraday DTCC slice reports on top of cumulative data")
+    parser.add_argument(
+        "--slices-only",
+        action="store_true",
+        help="Fast intraday refresh: reuse existing --archive-parquet without downloading new cumulative reports or mutating the archive",
+    )
     parser.add_argument("--skip-download", action="store_true", help="Only parse already-cached CSV files")
     parser.add_argument("--risk-free-rate", type=float, default=0.042, help="Flat risk-free rate (default: 0.042)")
     parser.add_argument("--recovery", type=float, default=0.40, help="Assumed recovery rate (default: 0.40)")
@@ -1285,56 +1454,83 @@ def main(argv: list[str] | None = None) -> int:
         existing_archive = pd.read_parquet(args.archive_parquet)
         print(f"Loaded rolling archive: {len(existing_archive):,} rows from {args.archive_parquet}")
 
-    if args.skip_download:
-        csv_dir = args.cache_dir / "csvs"
-        csv_files = _filter_csvs_by_window(list(csv_dir.glob("*.csv")), args.days_back, get_eastern_today())
+    use_slices = args.include_slices or args.slices_only
+    run_slices_only = args.slices_only and (existing_archive is not None and not existing_archive.empty)
+
+    if run_slices_only:
+        csv_files: list[Path] = []
+        base_df = existing_archive
     else:
-        csv_files = download_dtcc_reports(args.cache_dir, days_back=args.days_back)
+        if args.skip_download:
+            csv_dir = args.cache_dir / "csvs"
+            csv_files = _filter_csvs_by_window(list(csv_dir.glob("*.csv")), args.days_back, get_eastern_today())
+        else:
+            csv_files = download_dtcc_reports(args.cache_dir, days_back=args.days_back)
 
-    if not csv_files and (existing_archive is None or existing_archive.empty):
-        print("Error: no CSV files available to parse and no existing archive.", file=sys.stderr)
-        return 1
-    if not csv_files:
-        print("Notice: no new CSV files in window; rebuilding dashboard from existing rolling archive.")
+        if not csv_files and (existing_archive is None or existing_archive.empty) and not use_slices:
+            print("Error: no CSV files available to parse and no existing archive.", file=sys.stderr)
+            return 1
+        if not csv_files and existing_archive is not None and not existing_archive.empty:
+            print("Notice: no new cumulative CSVs in window; rebuilding from existing rolling archive.")
 
-    df = parse_all_cds_csvs(
-        csv_files,
-        risk_free_rate=args.risk_free_rate,
-        recovery=args.recovery,
-        existing_archive=existing_archive,
-    )
-    if df.empty:
+        base_df = parse_all_cds_csvs(
+            csv_files,
+            risk_free_rate=args.risk_free_rate,
+            recovery=args.recovery,
+            existing_archive=existing_archive,
+        )
+
+        if args.archive_parquet is not None and not base_df.empty:
+            arch_valid = base_df.dropna(subset=["issuer", "trade_date", "exec_ts", "par_spread_bps"]).copy()
+            arch_valid = arch_valid[
+                np.isfinite(arch_valid["par_spread_bps"])
+                & (arch_valid["par_spread_bps"] > 0)
+                & arch_valid["pricing_source"].isin(SOURCE_ORDER)
+            ]
+            if arch_valid.empty:
+                print("Error: 0 valid prints after merge; refusing to overwrite rolling archive.", file=sys.stderr)
+                return 1
+            _write_parquet_atomic(arch_valid, args.archive_parquet)
+            arch_mb = args.archive_parquet.stat().st_size / (1024.0 * 1024.0)
+            print(f"Updated rolling archive: {len(arch_valid):,} rows -> {args.archive_parquet} ({arch_mb:.2f} MB)")
+
+    slice_meta = {"slice_date": None, "slice_count": 0}
+    if use_slices:
+        if args.skip_download:
+            slice_csvs, slice_meta = _collect_cached_slices(args.cache_dir)
+        else:
+            slice_csvs, slice_meta = download_dtcc_slices(args.cache_dir)
+        if slice_csvs:
+            final_df = parse_all_cds_csvs(
+                slice_csvs,
+                risk_free_rate=args.risk_free_rate,
+                recovery=args.recovery,
+                existing_archive=base_df,
+            )
+        else:
+            final_df = base_df
+    else:
+        final_df = base_df
+
+    if final_df.empty:
         print("Error: parsed DataFrame is empty.", file=sys.stderr)
         return 1
 
-    if args.archive_parquet is not None:
-        arch_valid = df.dropna(subset=["issuer", "trade_date", "exec_ts", "par_spread_bps"]).copy()
-        arch_valid = arch_valid[
-            np.isfinite(arch_valid["par_spread_bps"])
-            & (arch_valid["par_spread_bps"] > 0)
-            & arch_valid["pricing_source"].isin(SOURCE_ORDER)
-        ]
-        if arch_valid.empty:
-            print("Error: 0 valid prints after merge; refusing to overwrite rolling archive.", file=sys.stderr)
-            return 1
-        _write_parquet_atomic(arch_valid, args.archive_parquet)
-        arch_mb = args.archive_parquet.stat().st_size / (1024.0 * 1024.0)
-        print(f"Updated rolling archive: {len(arch_valid):,} rows -> {args.archive_parquet} ({arch_mb:.2f} MB)")
-
     if args.out_parquet is not None:
-        _write_parquet_atomic(df, args.out_parquet)
+        _write_parquet_atomic(final_df, args.out_parquet)
 
     payload = export_dashboard_json(
-        df,
+        final_df,
         out_json=args.out_json,
         days_back=args.days_back,
         files_processed=len(csv_files),
+        slice_meta=slice_meta,
     )
     meta = payload["meta"]
     size_kb = args.out_json.stat().st_size / 1024.0
     print(
         f"Exported {meta['total_prints']:,} prints across {meta['total_issuers']:,} issuers "
-        f"({meta['min_date']}..{meta['max_date']}) -> {args.out_json} ({size_kb:,.1f} KB)"
+        f"({meta['min_date']}..{meta['max_date']}, slices={meta['slice_count']}) -> {args.out_json} ({size_kb:,.1f} KB)"
     )
     return 0
 

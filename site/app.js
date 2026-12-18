@@ -1,6 +1,11 @@
 (() => {
   "use strict";
 
+  const GH_OWNER = "kawaskijt";
+  const GH_REPO = "DTCC_CDS";
+  const GH_WORKFLOW = "deploy.yml";
+  const GH_TOKEN_KEY = "dtcc_gh_pat";
+
   const TENOR_ORDER = ["1Y", "3Y", "5Y", "7Y", "10Y"];
   const SOURCE_COLORS = {
     direct_bps: "#3b82f6",
@@ -143,8 +148,12 @@
     state.coreSet = new Set(meta.core_issuers || []);
 
     const gen = meta.generated_at ? meta.generated_at.replace("T", " ").replace("Z", " UTC") : "";
-    el("freshnessBadge").textContent =
-      `Updated ${gen} · ${meta.total_prints.toLocaleString()} prints · ${meta.total_issuers.toLocaleString()} issuers · ${meta.min_date} to ${meta.max_date}`;
+    const baseTxt = `Updated ${gen} · ${meta.total_prints.toLocaleString()} prints · ${meta.total_issuers.toLocaleString()} issuers · ${meta.min_date} to ${meta.max_date}`;
+    if (meta.slice_count > 0 && meta.slice_date) {
+      el("freshnessBadge").innerHTML = `<span class="live-slice-tag">LIVE ${escapeHtml(meta.slice_date)} (${meta.slice_count.toLocaleString()} slices)</span>${escapeHtml(baseTxt)}`;
+    } else {
+      el("freshnessBadge").textContent = baseTxt;
+    }
   }
 
   function computeFilteredData() {
@@ -1190,6 +1199,195 @@
       }
     });
     el("exportDbCsvBtn").addEventListener("click", exportDatabaseCsv);
+
+    el("refreshBtn").addEventListener("click", triggerLiveSliceRefresh);
+    el("refreshSettingsBtn").addEventListener("click", () => openRefreshModal(""));
+    el("refreshModalClose").addEventListener("click", closeRefreshModal);
+    el("refreshModal").addEventListener("click", (ev) => {
+      if (ev.target === el("refreshModal")) closeRefreshModal();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !el("refreshModal").classList.contains("hidden")) {
+        closeRefreshModal();
+      }
+    });
+    el("saveTokenRefreshBtn").addEventListener("click", () => {
+      const tok = el("ghTokenInput").value.trim();
+      if (!tok) {
+        showRefreshModalMsg("Please paste a GitHub token with Actions: Read and write permission.", false);
+        return;
+      }
+      localStorage.setItem(GH_TOKEN_KEY, tok);
+      closeRefreshModal();
+      triggerLiveSliceRefresh();
+    });
+    el("clearTokenBtn").addEventListener("click", () => {
+      localStorage.removeItem(GH_TOKEN_KEY);
+      el("ghTokenInput").value = "";
+      showRefreshModalMsg("Saved token cleared from browser storage.", true);
+    });
+    el("reloadDataNowBtn").addEventListener("click", async () => {
+      closeRefreshModal();
+      try {
+        await reloadDatasetFromServer();
+      } catch (err) {
+        const banner = el("errorBanner");
+        banner.textContent = `Reload failed: ${err.message}`;
+        banner.classList.remove("hidden");
+      }
+    });
+  }
+
+  let refreshInFlight = false;
+
+  function showRefreshModalMsg(msg, isInfo = false) {
+    const box = el("refreshModalMsg");
+    if (!msg) {
+      box.classList.add("hidden");
+      box.textContent = "";
+      return;
+    }
+    box.textContent = msg;
+    box.classList.toggle("info", isInfo);
+    box.classList.remove("hidden");
+  }
+
+  function openRefreshModal(msg = "") {
+    const saved = localStorage.getItem(GH_TOKEN_KEY) || "";
+    el("ghTokenInput").value = saved;
+    showRefreshModalMsg(msg, false);
+    el("refreshModal").classList.remove("hidden");
+    if (!saved) el("ghTokenInput").focus();
+  }
+
+  function closeRefreshModal() {
+    el("refreshModal").classList.add("hidden");
+  }
+
+  function setRefreshBtnState(text, loading) {
+    const btn = el("refreshBtn");
+    btn.textContent = text;
+    btn.disabled = loading;
+    btn.classList.toggle("loading", loading);
+  }
+
+  async function reloadDatasetFromServer() {
+    const resp = await fetch(`data/cds_data.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const json = await resp.json();
+    unpackDataset(json);
+    renderActiveView();
+    return json;
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function triggerLiveSliceRefresh() {
+    if (refreshInFlight) return;
+    const token = localStorage.getItem(GH_TOKEN_KEY);
+    if (!token) {
+      openRefreshModal("");
+      return;
+    }
+
+    refreshInFlight = true;
+    el("errorBanner").classList.add("hidden");
+    const prevGen = state.raw?.meta?.generated_at || "";
+    const dispatchTime = Date.now();
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+
+    try {
+      setRefreshBtnState("⏳ Triggering…", true);
+      const dispResp = await fetch(
+        `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/dispatches`,
+        {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ ref: "main", inputs: { mode: "slices" } }),
+        }
+      );
+
+      if (dispResp.status === 401 || dispResp.status === 403) {
+        setRefreshBtnState("↻ Refresh Live", false);
+        openRefreshModal("GitHub rejected the token (401/403). Ensure it has 'Actions: Read and write' on kawaskijt/DTCC_CDS.");
+        return;
+      }
+      if (!dispResp.ok) {
+        throw new Error(`Dispatch failed with HTTP ${dispResp.status}`);
+      }
+
+      let matchedRun = null;
+      const deadline = dispatchTime + 240_000;
+      while (Date.now() < deadline) {
+        await sleep(5000);
+        const elapsed = Math.round((Date.now() - dispatchTime) / 1000);
+        const runsResp = await fetch(
+          `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/runs?event=workflow_dispatch&per_page=5`,
+          { headers, cache: "no-store" }
+        );
+        if (runsResp.ok) {
+          const runsJson = await runsResp.json();
+          const runs = runsJson.workflow_runs || [];
+          matchedRun =
+            runs.find((r) => Date.parse(r.created_at) >= dispatchTime - 15_000) ||
+            matchedRun;
+        }
+
+        if (!matchedRun || matchedRun.status === "queued" || matchedRun.status === "waiting") {
+          setRefreshBtnState(`⚙️ Queued (${elapsed}s)…`, true);
+          continue;
+        }
+        if (matchedRun.status === "in_progress") {
+          setRefreshBtnState(`⚙️ Pulling Slices (${elapsed}s)…`, true);
+          continue;
+        }
+        if (matchedRun.status === "completed") {
+          if (matchedRun.conclusion !== "success") {
+            const banner = el("errorBanner");
+            banner.innerHTML = `Live slice workflow finished with status "${escapeHtml(matchedRun.conclusion || "failed")}". <a href="${escapeHtml(matchedRun.html_url)}" target="_blank" rel="noopener noreferrer">View run logs ↗</a>`;
+            banner.classList.remove("hidden");
+            setRefreshBtnState("↻ Refresh Live", false);
+            return;
+          }
+          break;
+        }
+      }
+
+      if (!matchedRun || matchedRun.status !== "completed") {
+        throw new Error("Timed out waiting for GitHub Actions workflow to finish.");
+      }
+
+      setRefreshBtnState("🚀 Updating UI…", true);
+      let updated = false;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          const fresh = await reloadDatasetFromServer();
+          if (fresh?.meta?.generated_at && fresh.meta.generated_at !== prevGen) {
+            updated = true;
+            break;
+          }
+        } catch (_) {
+          // Retry briefly while Pages CDN propagates
+        }
+        await sleep(4000);
+      }
+
+      setRefreshBtnState(updated ? "✅ Live Updated!" : "✅ Deployed (Reloading)", false);
+      setTimeout(() => setRefreshBtnState("↻ Refresh Live", false), 4000);
+    } catch (err) {
+      const banner = el("errorBanner");
+      banner.textContent = `Live refresh error: ${err.message}`;
+      banner.classList.remove("hidden");
+      setRefreshBtnState("↻ Refresh Live", false);
+    } finally {
+      refreshInFlight = false;
+    }
   }
 
   async function init() {

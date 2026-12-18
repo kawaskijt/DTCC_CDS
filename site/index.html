@@ -28,6 +28,7 @@
       <nav class="tab-nav" aria-label="Dashboard Views">
         <button class="tab-btn active" data-tab="trends" id="tabBtnTrends">Spread Trends</button>
         <button class="tab-btn" data-tab="grid" id="tabBtnGrid">Latest Grid</button>
+        <button class="tab-btn" data-tab="database" id="tabBtnDatabase">Database</button>
       </nav>
       <button id="themeToggle" class="icon-btn" aria-label="Toggle color theme" title="Toggle Dark/Light theme">☀️</button>
     </div>
@@ -234,6 +235,85 @@
               <tbody id="summaryTableBody"></tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <!-- Page 3: Database -->
+      <section id="viewDatabase" class="tab-view hidden">
+        <div class="view-header">
+          <h2>All-Issuers CDS Database</h2>
+          <p class="view-subtitle">Check the Watchlist box on any row to include that issuer in Spread Trends and Latest Grid.</p>
+        </div>
+
+        <div class="kpi-strip" id="dbKpiStrip">
+          <div class="kpi-card">
+            <span class="kpi-label">Issuers in View</span>
+            <span class="kpi-value" id="dbKpiIssuers">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Filtered Prints</span>
+            <span class="kpi-value" id="dbKpiPrints">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Market 5Y Median</span>
+            <span class="kpi-value" id="dbKpiMedian5y">—</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">On Watchlist</span>
+            <span class="kpi-value" id="dbKpiWatched">—</span>
+          </div>
+        </div>
+
+        <div class="grid-controls db-controls">
+          <div class="field">
+            <label for="dbSearch">Search All Issuers</label>
+            <input id="dbSearch" type="search" placeholder="Filter by issuer name…" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="dbGroupFilter">Group / Credit Tier</label>
+            <select id="dbGroupFilter">
+              <option value="all" selected>All Issuers</option>
+              <option value="watched">Watchlist Selected Only</option>
+              <option value="core">Core AI</option>
+              <option value="top10">Top 10 Worst</option>
+              <option value="ig">Investment Grade (&lt; 100 bps)</option>
+              <option value="xo">Crossover / BB (100–350 bps)</option>
+              <option value="hy">High Yield (350–1,000 bps)</option>
+              <option value="dist">Distressed (&gt; 1,000 bps)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="dbMinPrints">Min Prints</label>
+            <input id="dbMinPrints" type="number" min="1" max="500" step="1" value="1" />
+          </div>
+          <div class="field">
+            <label for="dbPageSize">Rows / Page</label>
+            <select id="dbPageSize">
+              <option value="100" selected>100</option>
+              <option value="250">250</option>
+              <option value="500">500</option>
+              <option value="0">All</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-section">
+          <div class="table-header">
+            <h3 id="dbResultMeta">All Issuers</h3>
+            <div class="db-table-actions">
+              <button id="dbPrevPage" class="btn-secondary" type="button">← Prev</button>
+              <span id="dbPageInfo" class="page-info">Page 1 of 1</span>
+              <button id="dbNextPage" class="btn-secondary" type="button">Next →</button>
+              <button id="exportDbCsvBtn" class="btn-secondary" type="button">Download CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table id="dbTable">
+              <thead id="dbTableHead"></thead>
+              <tbody id="dbTableBody"></tbody>
+            </table>
+          </div>
+          <div id="dbEmpty" class="empty-state hidden"></div>
         </div>
       </section>
     </main>

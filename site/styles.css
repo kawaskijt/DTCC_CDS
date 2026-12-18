@@ -208,6 +208,7 @@ html, body {
 }
 
 .field input[type="number"],
+.field input[type="search"],
 .field select,
 .search-wrap input {
   width: 100%;
@@ -694,6 +695,77 @@ td.num, th.num {
 
 tbody tr:hover {
   background: var(--bg-hover);
+}
+
+.view-subtitle {
+  margin: -0.6rem 0 1rem;
+  font-size: 0.83rem;
+  color: var(--text-muted);
+}
+
+.db-table-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.page-info {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.watch-col {
+  width: 84px;
+  text-align: center !important;
+}
+
+.db-watch-cb {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+
+tbody tr.is-watched {
+  background: var(--accent-soft);
+}
+
+tbody tr.is-watched:hover {
+  background: var(--bg-hover);
+}
+
+.tier-ig {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.tier-xo {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tier-hy {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.tier-dist {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.tier-na {
+  background: var(--bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
 }
 
 .empty-state {

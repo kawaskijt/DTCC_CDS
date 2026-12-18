@@ -30,16 +30,23 @@
   const state = {
     raw: null,
     rows: [],
+    cleanRows: [],
     coreSet: new Set(),
     allAvailable: [],
     top10Worst: new Set(),
     selectedIssuers: new Set(),
     manualOverride: false,
+    lastPreset: "both",
     activeTab: "trends",
     theme: localStorage.getItem("dtcc_theme") || "dark",
     tableSort: { col: "5Y", asc: false },
     tableRows: [],
     tableTenors: [],
+    dbAllRows: [],
+    dbFilteredRows: [],
+    dbTenors: [],
+    dbSort: { col: "5Y", asc: false },
+    dbPage: 1,
   };
 
   const el = (id) => document.getElementById(id);
@@ -91,14 +98,22 @@
   }
 
   function getFilters() {
+    const checkedPreset = document.querySelector('input[name="preset"]:checked')?.value;
+    if (checkedPreset) state.lastPreset = checkedPreset;
     return {
       outlierCap: Math.max(200, Number(el("outlierCap").value) || 5000),
       lookbackDays: Number(el("lookbackSelect").value) || 0,
       hideAmbiguous: el("hideAmbiguous").checked,
       hideCappedUfro: el("hideCappedUfro").checked,
       minPrintsTop10: Math.max(1, Number(el("minPrintsTop10").value) || 2),
-      preset: document.querySelector('input[name="preset"]:checked')?.value || "both",
+      preset: state.lastPreset,
     };
+  }
+
+  function syncPresetRadios() {
+    document.querySelectorAll('input[name="preset"]').forEach((radio) => {
+      radio.checked = !state.manualOverride && radio.value === state.lastPreset;
+    });
   }
 
   function unpackDataset(raw) {
@@ -186,15 +201,12 @@
     state.top10Worst = new Set(latestScores.slice(0, 10).map((x) => x.issuer));
 
     const availSet = new Set(cleanRows.map((r) => r.issuer));
+    state.cleanRows = cleanRows;
     state.allAvailable = [...availSet].sort((a, b) => a.localeCompare(b));
 
     const presetDefaults = getPresetIssuers(f.preset, availSet);
     if (!state.manualOverride) {
       state.selectedIssuers = new Set(presetDefaults);
-    } else {
-      for (const iss of [...state.selectedIssuers]) {
-        if (!availSet.has(iss)) state.selectedIssuers.delete(iss);
-      }
     }
 
     renderWatchlistControls();
@@ -215,6 +227,7 @@
   }
 
   function renderWatchlistControls() {
+    syncPresetRadios();
     el("watchlistCountLabel").textContent = `Issuer Watchlist (${state.allAvailable.length.toLocaleString()} in DB)`;
     const container = el("selectedPills");
     const sortedSel = [...state.selectedIssuers].sort((a, b) => a.localeCompare(b));
@@ -224,17 +237,22 @@
         return `<span class="${cls}">${escapeHtml(iss)}<button type="button" data-remove="${escapeHtml(iss)}" aria-label="Remove ${escapeHtml(iss)}">×</button></span>`;
       })
       .join("");
+    const watchedKpi = el("dbKpiWatched");
+    if (watchedKpi) watchedKpi.textContent = `${state.selectedIssuers.size.toLocaleString()} selected`;
   }
 
-  function renderIssuerDropdown(query) {
+  function renderIssuerDropdown(query, showOnEmpty = false) {
     const dropdown = el("issuerDropdown");
     const q = query.trim().toLowerCase();
-    if (!q) {
+    if (!q && !showOnEmpty) {
       dropdown.classList.add("hidden");
       dropdown.innerHTML = "";
       return;
     }
-    const matches = state.allAvailable.filter((iss) => iss.toLowerCase().includes(q)).slice(0, 60);
+    const matches = (q
+      ? state.allAvailable.filter((iss) => iss.toLowerCase().includes(q))
+      : state.allAvailable
+    ).slice(0, 60);
     if (!matches.length) {
       dropdown.innerHTML = `<div class="dropdown-item">No matching issuers</div>`;
       dropdown.classList.remove("hidden");
@@ -700,6 +718,284 @@
     URL.revokeObjectURL(url);
   }
 
+  function classifyTier(spread) {
+    if (spread === null || spread === undefined || !Number.isFinite(spread)) {
+      return { tier: "N/A", tierCls: "tier-na", tierKey: "na", tierRank: 0 };
+    }
+    if (spread < 100) return { tier: "IG", tierCls: "tier-ig", tierKey: "ig", tierRank: 1 };
+    if (spread < 350) return { tier: "Crossover", tierCls: "tier-xo", tierKey: "xo", tierRank: 2 };
+    if (spread < 1000) return { tier: "High Yield", tierCls: "tier-hy", tierKey: "hy", tierRank: 3 };
+    return { tier: "Distressed", tierCls: "tier-dist", tierKey: "dist", tierRank: 4 };
+  }
+
+  function buildDatabaseRows(cleanRows) {
+    const byIssuer = new Map();
+    const availTenorSet = new Set();
+
+    for (const r of cleanRows) {
+      if (TENOR_ORDER.includes(r.tenor)) availTenorSet.add(r.tenor);
+      let acc = byIssuer.get(r.issuer);
+      if (!acc) {
+        acc = {
+          byTenorDate: new Map(),
+          lastTs: -Infinity,
+          lastSpread: null,
+          count: 0,
+          volumeM: 0,
+          hasCapped: false,
+          srcCounts: new Map(),
+        };
+        byIssuer.set(r.issuer, acc);
+      }
+      acc.count += 1;
+      if (r.notionalM && r.notionalM > 0) acc.volumeM += r.notionalM;
+      if (r.isCapped) acc.hasCapped = true;
+      acc.srcCounts.set(r.source, (acc.srcCounts.get(r.source) || 0) + 1);
+      if (r.ts >= acc.lastTs) {
+        acc.lastTs = r.ts;
+        acc.lastSpread = r.spread;
+      }
+
+      if (TENOR_ORDER.includes(r.tenor)) {
+        if (!acc.byTenorDate.has(r.tenor)) acc.byTenorDate.set(r.tenor, new Map());
+        const dm = acc.byTenorDate.get(r.tenor);
+        if (!dm.has(r.date)) dm.set(r.date, []);
+        dm.get(r.date).push(r.spread);
+      }
+    }
+
+    const availTenors = TENOR_ORDER.filter((t) => availTenorSet.has(t));
+    const rows = [];
+
+    for (const [issuer, acc] of byIssuer.entries()) {
+      const row = {
+        issuer,
+        group: badgeText(issuer),
+        chg5y: null,
+        volumeM: Number(acc.volumeM.toFixed(2)),
+        hasCapped: acc.hasCapped,
+        total_prints: acc.count,
+        primary_source: "",
+        last_trade_ts: acc.lastTs,
+        last_trade: fmtUtc(acc.lastTs, true),
+      };
+
+      let bestSrc = "";
+      let bestSrcCnt = -1;
+      for (const [sName, cnt] of acc.srcCounts.entries()) {
+        if (cnt > bestSrcCnt) {
+          bestSrcCnt = cnt;
+          bestSrc = sName;
+        }
+      }
+      row.primary_source = sourceLabel(bestSrc);
+
+      for (const t of availTenors) {
+        const dm = acc.byTenorDate.get(t);
+        if (!dm || dm.size === 0) {
+          row[t] = null;
+          continue;
+        }
+        const sortedDays = [...dm.keys()].sort();
+        const dailyMedians = sortedDays.map((d) => median(dm.get(d)));
+        const latestMed = dailyMedians[dailyMedians.length - 1];
+        row[t] = Number.isFinite(latestMed) ? Number(latestMed.toFixed(1)) : null;
+        if (t === "5Y" && dailyMedians.length >= 2) {
+          const prevMed = dailyMedians[dailyMedians.length - 2];
+          if (Number.isFinite(latestMed) && Number.isFinite(prevMed)) {
+            row.chg5y = Number((latestMed - prevMed).toFixed(1));
+          }
+        }
+      }
+
+      const refSpread = row["5Y"] !== undefined && row["5Y"] !== null ? row["5Y"] : acc.lastSpread;
+      Object.assign(row, classifyTier(refSpread));
+      rows.push(row);
+    }
+
+    state.dbAllRows = rows;
+    state.dbTenors = availTenors;
+    if (state.dbSort.col === "5Y" && !availTenors.includes("5Y") && availTenors.length) {
+      state.dbSort.col = availTenors[0];
+    }
+  }
+
+  function renderDatabaseView() {
+    const cleanRows = state.cleanRows || [];
+    buildDatabaseRows(cleanRows);
+
+    const searchQ = (el("dbSearch")?.value || "").trim().toLowerCase();
+    const groupFilter = el("dbGroupFilter")?.value || "all";
+    const minPrints = Math.max(1, Number(el("dbMinPrints")?.value) || 1);
+
+    const filtered = state.dbAllRows.filter((r) => {
+      if (searchQ && !r.issuer.toLowerCase().includes(searchQ)) return false;
+      if (r.total_prints < minPrints) return false;
+      if (groupFilter === "watched" && !state.selectedIssuers.has(r.issuer)) return false;
+      if (groupFilter === "core" && !state.coreSet.has(r.issuer)) return false;
+      if (groupFilter === "top10" && !state.top10Worst.has(r.issuer)) return false;
+      if ((groupFilter === "ig" || groupFilter === "xo" || groupFilter === "hy" || groupFilter === "dist") && r.tierKey !== groupFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    state.dbFilteredRows = filtered;
+
+    el("dbKpiIssuers").textContent = filtered.length.toLocaleString();
+    const filteredPrints = filtered.reduce((acc, r) => acc + r.total_prints, 0);
+    el("dbKpiPrints").textContent = filteredPrints.toLocaleString();
+    const spreads5y = filtered.map((r) => r["5Y"]).filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+    el("dbKpiMedian5y").textContent = spreads5y.length ? `${fmtNum(median(spreads5y), 1)} bps` : "—";
+    el("dbKpiWatched").textContent = `${state.selectedIssuers.size.toLocaleString()} selected`;
+
+    renderDatabaseTable();
+  }
+
+  function renderDatabaseTable() {
+    const { dbFilteredRows, dbTenors, dbSort } = state;
+    const cols = [
+      { key: "watched", label: "Watchlist", num: false, cls: "watch-col" },
+      { key: "issuer", label: "Issuer", num: false },
+      { key: "tierRank", label: "Group / Tier", num: false },
+      ...dbTenors.map((t) => ({ key: t, label: t, num: true })),
+      { key: "chg5y", label: "5Y 1D Chg", num: true },
+      { key: "volumeM", label: "Volume ($M)", num: true },
+      { key: "total_prints", label: "Prints", num: true },
+      { key: "primary_source", label: "Primary Source", num: false },
+      { key: "last_trade_ts", label: "Last Trade", num: false },
+    ];
+
+    const sorted = [...dbFilteredRows].sort((a, b) => {
+      let va = dbSort.col === "watched" ? (state.selectedIssuers.has(a.issuer) ? 1 : 0) : a[dbSort.col];
+      let vb = dbSort.col === "watched" ? (state.selectedIssuers.has(b.issuer) ? 1 : 0) : b[dbSort.col];
+      const aNull = va === null || va === undefined || (typeof va === "number" && !Number.isFinite(va));
+      const bNull = vb === null || vb === undefined || (typeof vb === "number" && !Number.isFinite(vb));
+      if (aNull && bNull) return a.issuer.localeCompare(b.issuer);
+      if (aNull) return 1;
+      if (bNull) return -1;
+      if (typeof va === "string" && typeof vb === "string") {
+        return dbSort.asc ? va.localeCompare(vb) : vb.localeCompare(va);
+      }
+      if (va === vb) return a.issuer.localeCompare(b.issuer);
+      return dbSort.asc ? va - vb : vb - va;
+    });
+
+    state.dbFilteredRows = sorted;
+
+    const pageSize = Number(el("dbPageSize")?.value) || 0;
+    const totalRows = sorted.length;
+    const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(totalRows / pageSize)) : 1;
+    state.dbPage = Math.min(Math.max(1, state.dbPage), totalPages);
+
+    const startIdx = pageSize > 0 ? (state.dbPage - 1) * pageSize : 0;
+    const endIdx = pageSize > 0 ? Math.min(totalRows, startIdx + pageSize) : totalRows;
+    const pageRows = sorted.slice(startIdx, endIdx);
+
+    el("dbResultMeta").textContent =
+      totalRows === 0
+        ? "All Issuers (0 matching)"
+        : `Showing ${startIdx + 1}–${endIdx} of ${totalRows.toLocaleString()} Issuers`;
+    el("dbPageInfo").textContent = `Page ${state.dbPage} of ${totalPages}`;
+    el("dbPrevPage").disabled = state.dbPage <= 1;
+    el("dbNextPage").disabled = state.dbPage >= totalPages;
+
+    const thead = el("dbTableHead");
+    const tbody = el("dbTableBody");
+    const emptyEl = el("dbEmpty");
+
+    if (totalRows === 0) {
+      thead.innerHTML = "";
+      tbody.innerHTML = "";
+      emptyEl.textContent = "No issuers match the current Database and sidebar filters.";
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    thead.innerHTML = `<tr>${cols
+      .map((c) => {
+        const arrow = dbSort.col === c.key ? (dbSort.asc ? " ▲" : " ▼") : "";
+        const thCls = [c.num ? "num" : "", c.cls || ""].filter(Boolean).join(" ");
+        return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}">${escapeHtml(c.label)}${arrow}</th>`;
+      })
+      .join("")}</tr>`;
+
+    tbody.innerHTML = pageRows
+      .map((r) => {
+        const isWatched = state.selectedIssuers.has(r.issuer);
+        const groupBadges = [];
+        if (state.coreSet.has(r.issuer)) groupBadges.push(`<span class="badge badge-core">Core AI</span>`);
+        if (state.top10Worst.has(r.issuer)) groupBadges.push(`<span class="badge badge-worst">Top 10 Worst</span>`);
+        groupBadges.push(`<span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span>`);
+
+        let chgCell = `<td class="num">—</td>`;
+        if (r.chg5y !== null && Number.isFinite(r.chg5y)) {
+          const chgCls = r.chg5y > 0.05 ? "delta-up" : r.chg5y < -0.05 ? "delta-down" : "delta-flat";
+          const sign = r.chg5y >= 0 ? "+" : "";
+          chgCell = `<td class="num"><span class="card-delta ${chgCls}">${sign}${fmtNum(r.chg5y, 1)}</span></td>`;
+        }
+
+        const volTxt = r.volumeM > 0 ? `$${fmtNum(r.volumeM, 1)}M${r.hasCapped ? "+" : ""}` : "—";
+
+        const tenorCells = dbTenors
+          .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
+          .join("");
+
+        return `<tr class="${isWatched ? "is-watched" : ""}">
+          <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
+          <td>${escapeHtml(r.issuer)}</td>
+          <td><div class="badge-group" style="justify-content:flex-start">${groupBadges.join("")}</div></td>
+          ${tenorCells}
+          ${chgCell}
+          <td class="num">${escapeHtml(volTxt)}</td>
+          <td class="num">${r.total_prints.toLocaleString()}</td>
+          <td>${escapeHtml(r.primary_source)}</td>
+          <td>${escapeHtml(r.last_trade)}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  function exportDatabaseCsv() {
+    if (!state.dbFilteredRows.length) return;
+    const headers = [
+      "Watchlist",
+      "Issuer",
+      "Group",
+      "Credit Tier",
+      ...state.dbTenors,
+      "5Y 1D Chg",
+      "Volume ($M)",
+      "Prints",
+      "Primary Source",
+      "Last Trade",
+    ];
+    const lines = [headers.join(",")];
+    for (const r of state.dbFilteredRows) {
+      const vals = [
+        state.selectedIssuers.has(r.issuer) ? "Yes" : "No",
+        `"${String(r.issuer).replace(/"/g, '""')}"`,
+        `"${String(r.group).replace(/"/g, '""')}"`,
+        `"${String(r.tier).replace(/"/g, '""')}"`,
+        ...state.dbTenors.map((t) => (r[t] !== null && r[t] !== undefined ? r[t] : "")),
+        r.chg5y !== null && r.chg5y !== undefined ? r.chg5y : "",
+        r.volumeM > 0 ? r.volumeM : "",
+        r.total_prints,
+        `"${String(r.primary_source).replace(/"/g, '""')}"`,
+        `"${r.last_trade}"`,
+      ];
+      lines.push(vals.join(","));
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `dtcc_cds_database_${state.raw?.meta?.max_date || "latest"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   function renderActiveView() {
     if (!state.raw) return;
     const filtered = computeFilteredData();
@@ -711,17 +1007,21 @@
           if (!el("chartScatter").classList.contains("hidden")) Plotly.Plots.resize(el("chartScatter"));
         }
       });
-    } else {
+    } else if (state.activeTab === "grid") {
       renderGrid(filtered);
+    } else {
+      renderDatabaseView();
     }
   }
 
   function switchTab(tab, updateHash = true) {
-    state.activeTab = tab === "grid" ? "grid" : "trends";
+    state.activeTab = tab === "grid" ? "grid" : tab === "database" ? "database" : "trends";
     el("tabBtnTrends").classList.toggle("active", state.activeTab === "trends");
     el("tabBtnGrid").classList.toggle("active", state.activeTab === "grid");
+    el("tabBtnDatabase").classList.toggle("active", state.activeTab === "database");
     el("viewTrends").classList.toggle("hidden", state.activeTab !== "trends");
     el("viewGrid").classList.toggle("hidden", state.activeTab !== "grid");
+    el("viewDatabase").classList.toggle("hidden", state.activeTab !== "database");
     if (updateHash) {
       history.replaceState(null, "", `#${state.activeTab}`);
     }
@@ -731,9 +1031,10 @@
   function bindEvents() {
     el("tabBtnTrends").addEventListener("click", () => switchTab("trends"));
     el("tabBtnGrid").addEventListener("click", () => switchTab("grid"));
+    el("tabBtnDatabase").addEventListener("click", () => switchTab("database"));
     window.addEventListener("hashchange", () => {
       const h = location.hash.replace("#", "");
-      if (h === "grid" || h === "trends") switchTab(h, false);
+      if (h === "grid" || h === "trends" || h === "database") switchTab(h, false);
     });
 
     el("themeToggle").addEventListener("click", () => {
@@ -784,17 +1085,33 @@
     });
 
     const searchInput = el("issuerSearch");
-    searchInput.addEventListener("input", () => renderIssuerDropdown(searchInput.value));
-    searchInput.addEventListener("focus", () => renderIssuerDropdown(searchInput.value));
+    searchInput.addEventListener("input", () => renderIssuerDropdown(searchInput.value, true));
+    searchInput.addEventListener("focus", () => renderIssuerDropdown(searchInput.value, true));
+    searchInput.addEventListener("click", () => renderIssuerDropdown(searchInput.value, true));
+    searchInput.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter") return;
+      ev.preventDefault();
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) return;
+      const firstMatch = state.allAvailable.find((iss) => iss.toLowerCase().includes(q));
+      if (!firstMatch) return;
+      state.manualOverride = true;
+      if (state.selectedIssuers.has(firstMatch)) state.selectedIssuers.delete(firstMatch);
+      else state.selectedIssuers.add(firstMatch);
+      renderIssuerDropdown(searchInput.value, true);
+      renderActiveView();
+    });
 
+    el("issuerDropdown").addEventListener("mousedown", (ev) => ev.preventDefault());
     el("issuerDropdown").addEventListener("click", (ev) => {
+      ev.stopPropagation();
       const item = ev.target.closest(".dropdown-item[data-toggle]");
       if (!item) return;
       const iss = item.getAttribute("data-toggle");
       state.manualOverride = true;
       if (state.selectedIssuers.has(iss)) state.selectedIssuers.delete(iss);
       else state.selectedIssuers.add(iss);
-      renderIssuerDropdown(searchInput.value);
+      renderIssuerDropdown(searchInput.value, true);
       renderActiveView();
     });
 
@@ -822,6 +1139,56 @@
     });
 
     el("exportCsvBtn").addEventListener("click", exportSummaryCsv);
+
+    // Database page controls
+    el("dbSearch").addEventListener("input", () => {
+      state.dbPage = 1;
+      renderDatabaseView();
+    });
+    for (const id of ["dbGroupFilter", "dbMinPrints", "dbPageSize"]) {
+      el(id).addEventListener("change", () => {
+        state.dbPage = 1;
+        renderDatabaseView();
+      });
+    }
+    el("dbPrevPage").addEventListener("click", () => {
+      if (state.dbPage > 1) {
+        state.dbPage -= 1;
+        renderDatabaseTable();
+      }
+    });
+    el("dbNextPage").addEventListener("click", () => {
+      state.dbPage += 1;
+      renderDatabaseTable();
+    });
+    el("dbTableHead").addEventListener("click", (ev) => {
+      const th = ev.target.closest("th[data-dbsort]");
+      if (!th) return;
+      const key = th.getAttribute("data-dbsort");
+      if (state.dbSort.col === key) state.dbSort.asc = !state.dbSort.asc;
+      else {
+        state.dbSort.col = key;
+        state.dbSort.asc = key === "issuer" || key === "primary_source";
+      }
+      state.dbPage = 1;
+      renderDatabaseTable();
+    });
+    el("dbTableBody").addEventListener("change", (ev) => {
+      const cb = ev.target.closest(".db-watch-cb");
+      if (!cb) return;
+      const iss = cb.getAttribute("data-issuer");
+      if (!iss) return;
+      state.manualOverride = true;
+      if (cb.checked) state.selectedIssuers.add(iss);
+      else state.selectedIssuers.delete(iss);
+      renderWatchlistControls();
+      const tr = cb.closest("tr");
+      if (tr) tr.classList.toggle("is-watched", cb.checked);
+      if (el("dbGroupFilter").value === "watched" || state.dbSort.col === "watched") {
+        renderDatabaseView();
+      }
+    });
+    el("exportDbCsvBtn").addEventListener("click", exportDatabaseCsv);
   }
 
   async function init() {
@@ -829,7 +1196,7 @@
     bindEvents();
 
     const initialHash = location.hash.replace("#", "");
-    if (initialHash === "grid") switchTab("grid", false);
+    if (initialHash === "grid" || initialHash === "database") switchTab(initialHash, false);
 
     try {
       const resp = await fetch("data/cds_data.json", { cache: "no-store" });

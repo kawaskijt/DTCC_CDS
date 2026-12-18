@@ -10,12 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       days_back:
-        description: "Calendar days of DTCC cumulative reports to fetch"
+        description: "Calendar days to fetch (leave blank for auto: 366d initial backfill, 14d daily incremental)"
         required: false
-        default: "90"
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -49,16 +49,49 @@ jobs:
           restore-keys: |
             dtcc-zips-
 
-      - name: Fetch DTCC SEC cumulative reports and build dashboard JSON
+      - name: Download rolling Parquet archive from GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          mkdir -p cache/archive
+          gh release download data-archive \
+            --pattern "dtcc_cds_archive.parquet" \
+            --dir cache/archive || echo "No existing data-archive release found; will run full 366d backfill."
+
+      - name: Fetch DTCC SEC cumulative reports and build dashboard JSON
+        env:
+          INPUT_DAYS_BACK: ${{ inputs.days_back }}
+        run: |
+          if [ -n "${INPUT_DAYS_BACK}" ]; then
+            DAYS_BACK="${INPUT_DAYS_BACK}"
+          elif [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
+            DAYS_BACK="14"
+          else
+            DAYS_BACK="366"
+          fi
+          echo "Running build_data.py with --days-back ${DAYS_BACK}"
           python scripts/build_data.py \
-            --days-back "${{ inputs.days_back || '90' }}" \
+            --days-back "${DAYS_BACK}" \
             --cache-dir cache \
+            --archive-parquet cache/archive/dtcc_cds_archive.parquet \
             --out-json site/data/cds_data.json
 
       - name: Verify generated dashboard dataset
         run: |
-          python -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'])"
+          python -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'])"
+
+      - name: Publish updated rolling archive to GitHub Release data-archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view data-archive >/dev/null 2>&1; then
+            gh release upload data-archive cache/archive/dtcc_cds_archive.parquet --clobber
+          else
+            gh release create data-archive \
+              --title "DTCC CDS Rolling Archive" \
+              --notes "Automated rolling multi-year archive of cleaned DTCC SEC single-name CDS prints. Updated automatically by GitHub Actions." \
+              cache/archive/dtcc_cds_archive.parquet
+          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

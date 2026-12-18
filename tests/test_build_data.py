@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_data import (
     clean_issuer_name,
     export_dashboard_json,
+    main,
     normalize_coupon_bps,
     parse_all_cds_csvs,
     solve_par_spread_vec,
@@ -643,3 +644,250 @@ def test_portfolio_burst_notation3_bps_and_currency_mismatch(tmp_path: Path):
         assert np.isnan(by_id.loc[bid, "par_spread_bps"])
     assert np.isclose(by_id.loc["N3B", "par_spread_bps"], 60.56)
     assert np.isnan(by_id.loc["FX1", "par_spread_bps"])
+
+
+def test_incremental_archive_merge_and_cross_batch_lifecycle(tmp_path: Path):
+    """Day 2 CSV supersedes/cancels Day 1 archived trades while preserving untouched Day 1 history."""
+    cache_dir = tmp_path / "cache"
+    csv_dir = cache_dir / "csvs"
+    csv_dir.mkdir(parents=True)
+    archive_path = tmp_path / "archive.parquet"
+    out_json = tmp_path / "cds_data.json"
+
+    day1_csv = csv_dir / "SEC_CUMULATIVE_CREDITS_2025_12_20.csv"
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "Acme Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "A1",
+                "Original Dissemination Identifier": "",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Event timestamp": "2025-12-20T14:00:00Z",
+                "Execution Timestamp": "2025-12-20T14:00:00Z",
+                "Expiration Date": "2030-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.015",
+                "Spread notation-Leg 1": "3",
+            },
+            {
+                "Underlying Asset Name": "Acme Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "A2",
+                "Original Dissemination Identifier": "",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Event timestamp": "2025-12-20T15:00:00Z",
+                "Execution Timestamp": "2025-12-20T15:00:00Z",
+                "Expiration Date": "2030-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.016",
+                "Spread notation-Leg 1": "3",
+            },
+            {
+                "Underlying Asset Name": "Beta Inc",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "A3",
+                "Original Dissemination Identifier": "",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Event timestamp": "2025-12-20T16:00:00Z",
+                "Execution Timestamp": "2025-12-20T16:00:00Z",
+                "Expiration Date": "2030-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.008",
+                "Spread notation-Leg 1": "3",
+            },
+        ]
+    ).to_csv(day1_csv, index=False)
+
+    df_day1 = parse_all_cds_csvs([day1_csv])
+    df_day1.to_parquet(archive_path, index=False)
+
+    # Day 2 (nearly a year later): only Day 2 CSV is passed alongside existing archive
+    day2_csv = csv_dir / "SEC_CUMULATIVE_CREDITS_2026_12_16.csv"
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "Acme Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "A1_CANC",
+                "Original Dissemination Identifier": "A1",
+                "Action type": "CANC",
+                "Event type": "TRAD",
+                "Event timestamp": "2026-12-16T10:00:00Z",
+                "Execution Timestamp": "2025-12-20T14:00:00Z",
+                "Expiration Date": "2030-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.015",
+                "Spread notation-Leg 1": "3",
+            },
+            {
+                "Underlying Asset Name": "Acme Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "A2_MODI",
+                "Original Dissemination Identifier": "A2",
+                "Action type": "MODI",
+                "Event type": "TRAD",
+                "Event timestamp": "2026-12-16T11:00:00Z",
+                "Execution Timestamp": "2025-12-20T15:00:00Z",
+                "Expiration Date": "2030-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.0175",
+                "Spread notation-Leg 1": "3",
+            },
+            {
+                "Underlying Asset Name": "Gamma LLC",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "A4",
+                "Original Dissemination Identifier": "",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Event timestamp": "2026-12-16T12:00:00Z",
+                "Execution Timestamp": "2026-12-16T12:00:00Z",
+                "Expiration Date": "2031-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "3,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.009",
+                "Spread notation-Leg 1": "3",
+            },
+        ]
+    ).to_csv(day2_csv, index=False)
+
+    arch_df = pd.read_parquet(archive_path)
+    merged = parse_all_cds_csvs([day2_csv], existing_archive=arch_df)
+    assert set(merged["dissem_id"]) == {"A2_MODI", "A3", "A4"}
+    by_id = merged.set_index("dissem_id")
+    assert np.isclose(by_id.loc["A2_MODI", "par_spread_bps"], 175.0)
+    assert np.isclose(by_id.loc["A3", "par_spread_bps"], 80.0)
+    assert np.isclose(by_id.loc["A4", "par_spread_bps"], 90.0)
+
+    payload = export_dashboard_json(merged, out_json=out_json, days_back=14, files_processed=1)
+    assert payload["meta"]["total_prints"] == 3
+    assert payload["meta"]["min_date"] == "2025-12-20"
+    assert payload["meta"]["max_date"] == "2026-12-16"
+
+
+def test_time_localized_anchoring_across_regime_shift(tmp_path: Path):
+    """+-45d local Tier 1 anchoring resolves tight Jan regime (~55 bps) and distressed Dec regime (~1,250 bps)."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_16.csv"
+    rows = [
+        # Jan 2026: direct spread at 55 bps + 500bp unsigned UFRO (~21% upfront)
+        {
+            "Underlying Asset Name": "Regime Shift Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "R_JAN_DIR",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-01-15T15:00:00Z",
+            "Expiration Date": "2031-03-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.0055",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "Regime Shift Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "R_JAN_UFRO",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-01-20T15:00:00Z",
+            "Expiration Date": "2031-03-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "630000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Dec 2026: direct spread at 1,250 bps + 500bp unsigned UFRO (~21% upfront)
+        {
+            "Underlying Asset Name": "Regime Shift Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "R_DEC_DIR",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T15:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Spread-Leg 1": "0.125",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "Regime Shift Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "R_DEC_UFRO",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-15T15:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "630000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+    by_id = df.set_index("dissem_id")
+    assert by_id.loc["R_JAN_UFRO", "pricing_source"] == "ufro_anchored"
+    assert 30.0 <= by_id.loc["R_JAN_UFRO", "par_spread_bps"] <= 90.0
+    assert by_id.loc["R_DEC_UFRO", "pricing_source"] == "ufro_anchored"
+    assert 1100.0 <= by_id.loc["R_DEC_UFRO", "par_spread_bps"] <= 1450.0
+
+
+def test_archive_fallback_when_no_new_csvs(tmp_path: Path):
+    """CLI main() succeeds cleanly using existing rolling archive when 0 CSVs match the window."""
+    cache_dir = tmp_path / "cache"
+    (cache_dir / "csvs").mkdir(parents=True)
+    seed_csv = tmp_path / "seed.csv"
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "Seed Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "S1",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Execution Timestamp": "2026-06-15T15:00:00Z",
+                "Expiration Date": "2031-06-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.012",
+                "Spread notation-Leg 1": "3",
+            }
+        ]
+    ).to_csv(seed_csv, index=False)
+    archive_path = tmp_path / "archive.parquet"
+    parse_all_cds_csvs([seed_csv]).to_parquet(archive_path, index=False)
+
+    out_json = tmp_path / "out.json"
+    rc = main(
+        [
+            "--days-back",
+            "7",
+            "--skip-download",
+            "--cache-dir",
+            str(cache_dir),
+            "--archive-parquet",
+            str(archive_path),
+            "--out-json",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    loaded = json.loads(out_json.read_text(encoding="utf-8"))
+    assert loaded["meta"]["total_prints"] == 1
+    assert loaded["issuers"] == ["Seed Corp"]

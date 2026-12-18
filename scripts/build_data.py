@@ -61,6 +61,33 @@ BOND_GARBAGE_RE = re.compile(
 PLACEHOLDER_ID_RE = re.compile(r"^XS(?:SNR|SUB|NO)REFOBL", re.I)
 DUMMY_PACKAGE_PRICES = {"0.000005", "0.000001", "9.9999999999"}
 
+ARCHIVE_RAW_COLS = [
+    "asset_name",
+    "upi_underlier",
+    "underlier_id",
+    "ref_entity",
+    "product_name",
+    "is_sub",
+    "dissem_id",
+    "orig_id",
+    "action",
+    "event_type",
+    "event_ts",
+    "exec_ts",
+    "exp_dt",
+    "notional_raw",
+    "notional_ccy",
+    "coupon_bps",
+    "price",
+    "price_unit",
+    "spread_raw",
+    "spread_unit",
+    "other_pmt",
+    "other_pmt_type",
+    "other_pmt_ccy",
+    "upi",
+]
+
 TENOR_ORDER = ["1Y", "3Y", "5Y", "7Y", "10Y"]
 SOURCE_ORDER = [
     "direct_bps",
@@ -426,6 +453,9 @@ def _resolve_issuers_two_pass(df: pd.DataFrame) -> pd.DataFrame:
     ref_clean = [_clean_entity_string(v) for v in df["ref_entity"].tolist()]
     blob_list = blob.tolist()
 
+    has_prev = "_prev_issuer" in df.columns
+    prev_list = df["_prev_issuer"].tolist() if has_prev else [None] * n
+
     for idx in range(n):
         wl = _match_watchlist(blob_list[idx])
         if wl is not None:
@@ -435,6 +465,16 @@ def _resolve_issuers_two_pass(df: pd.DataFrame) -> pd.DataFrame:
         direct = asset_clean[idx] or upi_clean[idx] or ref_clean[idx]
         if direct is not None:
             issuers[idx] = direct
+            continue
+        prev_val = prev_list[idx]
+        if isinstance(prev_val, str) and prev_val.strip():
+            base_prev = prev_val[:-6] if prev_val.endswith(" (Sub)") else prev_val
+            wl_prev = _match_watchlist(base_prev)
+            if wl_prev is not None:
+                issuers[idx], wide_defaults[idx] = wl_prev
+                is_cores[idx] = True
+            else:
+                issuers[idx] = base_prev
 
     # Build cross-CSV majority-vote Underlier ID -> Entity Name dictionary
     votes: dict[str, Counter[str]] = defaultdict(Counter)
@@ -627,34 +667,57 @@ def _resolve_ufro_spreads(
     if not both_ok.any():
         return
 
-    # Tier 1 anchors: median of direct / signed / uncapped unambiguous prints (>= $50k notional).
-    # Prefer recent prints within 45 days of max_exec_ts; fall back to older prints only if needed.
+    # Tier 1 anchors: median of direct / signed / uncapped unambiguous prints (>= $50k notional, >= 1.5Y).
+    # Time-localized (+-45 days around each UFRO print) so multi-year credit regime shifts resolve cleanly.
     anchor_sources = {"direct_bps", "direct_spread", "clean_price", "ufro_signed"}
     is_capped = df["is_capped"].values
+    ts_sec = (
+        (df["exec_ts"] - pd.Timestamp("1970-01-01", tz="UTC"))
+        .dt.total_seconds()
+        .fillna(0.0)
+        .values
+    )
+    valid_ts = df["exec_ts"].notna().values
     tier1_base = (
         (np.isin(src, list(anchor_sources)) | ((src == "ufro_unambiguous") & (~is_capped)))
         & (notional >= 50_000.0)
+        & valid_ts
         & np.isfinite(tenor_arr)
         & (tenor_arr >= 1.5)
         & np.isfinite(par_bps)
         & (par_bps >= 0.5)
         & (par_bps <= 5_000.0)
     )
-    anchors: dict[str, float] = {}
-    if tier1_base.any():
-        max_ts = df["exec_ts"].max()
-        recent_mask = tier1_base & (df["exec_ts"] >= (max_ts - pd.Timedelta(days=45))).values
-        if recent_mask.any():
-            t1_rec = pd.DataFrame({"issuer": df["issuer"].values[recent_mask], "s": par_bps[recent_mask]})
-            anchors.update(t1_rec.groupby("issuer")["s"].median().to_dict())
-        older_mask = tier1_base & (~np.isin(df["issuer"].values, list(anchors.keys())))
-        if older_mask.any():
-            t1_old = pd.DataFrame({"issuer": df["issuer"].values[older_mask], "s": par_bps[older_mask]})
-            old_stats = t1_old.groupby("issuer")["s"].agg(["count", "median"])
-            for iss, row in old_stats[old_stats["count"] >= 2].iterrows():
-                anchors[str(iss)] = float(row["median"])
 
-    # Tier 2 cross-coupon anchors for issuers without Tier 1 anchors
+    t1_by_issuer: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    if tier1_base.any():
+        t1_df = pd.DataFrame(
+            {
+                "issuer": df["issuer"].values[tier1_base],
+                "ts": ts_sec[tier1_base],
+                "s": par_bps[tier1_base],
+            }
+        ).sort_values("ts")
+        for iss, grp in t1_df.groupby("issuer", sort=False):
+            t1_by_issuer[str(iss)] = (grp["ts"].to_numpy(dtype=float), grp["s"].to_numpy(dtype=float))
+
+    window_45d = 45.0 * 86_400.0
+
+    def _lookup_tier1_anchor(issuer: str, t_i: float) -> float | None:
+        entry = t1_by_issuer.get(issuer)
+        if entry is None:
+            return None
+        t_arr, s_arr = entry
+        lo = int(np.searchsorted(t_arr, t_i - window_45d, side="left"))
+        hi = int(np.searchsorted(t_arr, t_i + window_45d, side="right"))
+        if hi > lo:
+            return float(np.median(s_arr[lo:hi]))
+        if len(t_arr) >= 2:
+            nearest_idx = np.argsort(np.abs(t_arr - t_i))[:5]
+            return float(np.median(s_arr[nearest_idx]))
+        return None
+
+    # Tier 2 cross-coupon data per issuer (prefer +-60d local window, fallback to issuer-wide)
     dual_i = pos_i[both_ok]
     dual_plus = s_plus[both_ok]
     dual_minus = s_minus[both_ok]
@@ -662,6 +725,7 @@ def _resolve_ufro_spreads(
         {
             "idx": dual_i,
             "issuer": df["issuer"].values[dual_i],
+            "ts": ts_sec[dual_i],
             "cpn": np.round(coupon_arr[dual_i]).astype(float),
             "s_plus": dual_plus,
             "s_minus": dual_minus,
@@ -670,19 +734,32 @@ def _resolve_ufro_spreads(
     )
     t2_pool = dual_df[
         (~dual_df["capped"])
-        & (~dual_df["issuer"].isin(anchors))
         & dual_df["cpn"].notna()
         & np.isfinite(dual_df["s_minus"])
+        & np.isfinite(dual_df["s_plus"])
     ]
-    for issuer, grp in t2_pool.groupby("issuer"):
-        by_cpn = grp.groupby("cpn")[["s_minus", "s_plus"]].median()
-        if len(by_cpn) < 2:
-            continue
-        c_low, c_high = by_cpn.index.min(), by_cpn.index.max()
+    t2_by_issuer: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    for iss, grp in t2_pool.groupby("issuer", sort=False):
+        t2_by_issuer[str(iss)] = (
+            grp["ts"].to_numpy(dtype=float),
+            grp["cpn"].to_numpy(dtype=float),
+            grp["s_minus"].to_numpy(dtype=float),
+            grp["s_plus"].to_numpy(dtype=float),
+        )
+
+    window_60d = 60.0 * 86_400.0
+
+    def _solve_cross_coupon(cpn_arr: np.ndarray, sm_arr: np.ndarray, sp_arr: np.ndarray) -> float | None:
+        uniq_cpn = np.unique(cpn_arr)
+        if len(uniq_cpn) < 2:
+            return None
+        c_low, c_high = uniq_cpn[0], uniq_cpn[-1]
         if c_high - c_low < 50:
-            continue
-        m_low, p_low = float(by_cpn.loc[c_low, "s_minus"]), float(by_cpn.loc[c_low, "s_plus"])
-        m_high, p_high = float(by_cpn.loc[c_high, "s_minus"]), float(by_cpn.loc[c_high, "s_plus"])
+            return None
+        m_low = float(np.median(sm_arr[cpn_arr == c_low]))
+        p_low = float(np.median(sp_arr[cpn_arr == c_low]))
+        m_high = float(np.median(sm_arr[cpn_arr == c_high]))
+        p_high = float(np.median(sp_arr[cpn_arr == c_high]))
         best_diff = float("inf")
         best_geom = None
         for a in (m_low, p_low):
@@ -693,20 +770,36 @@ def _resolve_ufro_spreads(
                         best_diff = diff
                         best_geom = float(np.sqrt(a * b))
         if best_geom is not None and best_diff <= float(np.log(1.6)):
-            anchors[str(issuer)] = best_geom
+            return best_geom
+        return None
+
+    def _lookup_tier2_anchor(issuer: str, t_i: float) -> float | None:
+        entry = t2_by_issuer.get(issuer)
+        if entry is None:
+            return None
+        t_arr, c_arr, sm_arr, sp_arr = entry
+        local = np.abs(t_arr - t_i) <= window_60d
+        if local.any():
+            anc = _solve_cross_coupon(c_arr[local], sm_arr[local], sp_arr[local])
+            if anc is not None:
+                return anc
+        return _solve_cross_coupon(c_arr, sm_arr, sp_arr)
 
     is_core_arr = df["is_core"].values
     wide_arr = df["wide_default"].values
 
     for row_idx, sp, sm in zip(dual_i, dual_plus, dual_minus):
         issuer = str(df["issuer"].iloc[row_idx])
-        if issuer in anchors and np.isfinite(sp) and sp > 0 and np.isfinite(sm) and sm > 0:
-            anc = anchors[issuer]
+        t_i = float(ts_sec[row_idx])
+        anc = _lookup_tier1_anchor(issuer, t_i)
+        if anc is None:
+            anc = _lookup_tier2_anchor(issuer, t_i)
+
+        if anc is not None and np.isfinite(sp) and sp > 0 and np.isfinite(sm) and sm > 0:
             par_bps[row_idx] = sm if abs(np.log(sm / anc)) <= abs(np.log(sp / anc)) else sp
             src[row_idx] = "ufro_anchored"
-        elif issuer in anchors and np.isfinite(sp) and sp > 0 and not np.isfinite(sm):
-            # 500bp <= 28% upfront where tight branch hit 0 bps boundary: accept wide only if near anchor
-            if anchors[issuer] >= 300.0:
+        elif anc is not None and np.isfinite(sp) and sp > 0 and not np.isfinite(sm):
+            if anc >= 300.0:
                 par_bps[row_idx] = sp
                 src[row_idx] = "ufro_anchored"
             else:
@@ -727,12 +820,8 @@ def _resolve_ufro_spreads(
             src[row_idx] = "ufro_ambiguous"
 
 
-def parse_all_cds_csvs(
-    paths: list[Path],
-    risk_free_rate: float = 0.042,
-    recovery: float = 0.40,
-) -> pd.DataFrame:
-    """Parse DTCC SEC Cumulative CDS CSV files into a clean, deduplicated DataFrame."""
+def _load_raw_cds_frames(paths: list[Path]) -> pd.DataFrame:
+    """Read DTCC CSVs, apply Single-Name CDS instrument filtering, and return normalized raw rows."""
     frames: list[pd.DataFrame] = []
 
     for path in paths:
@@ -866,9 +955,41 @@ def parse_all_cds_csvs(
         frames.append(sub)
 
     if not frames:
+        return pd.DataFrame(columns=ARCHIVE_RAW_COLS)
+    return pd.concat(frames, ignore_index=True)
+
+
+def process_cds_dataframe(
+    df: pd.DataFrame,
+    risk_free_rate: float = 0.042,
+    recovery: float = 0.40,
+) -> pd.DataFrame:
+    """Deduplicate, resolve issuers, filter bursts, and compute par spreads on raw CDS rows."""
+    if df.empty:
         return pd.DataFrame()
 
-    df = pd.concat(frames, ignore_index=True)
+    df = df.copy()
+    for col in ARCHIVE_RAW_COLS:
+        if col not in df.columns:
+            df[col] = False if col == "is_sub" else np.nan
+
+    df["is_sub"] = df["is_sub"].fillna(False).astype(bool)
+    for str_col in (
+        "action",
+        "event_type",
+        "notional_ccy",
+        "price_unit",
+        "spread_unit",
+        "other_pmt_type",
+        "other_pmt_ccy",
+    ):
+        df[str_col] = df[str_col].fillna("").astype(str).str.strip()
+    for upper_col in ("action", "event_type", "notional_ccy", "other_pmt_type", "other_pmt_ccy"):
+        df[upper_col] = df[upper_col].str.upper()
+
+    for num_col in ("coupon_bps", "price", "spread_raw", "other_pmt"):
+        df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
+
     df["exec_ts"] = pd.to_datetime(df["exec_ts"], utc=True, errors="coerce")
     df["event_ts"] = pd.to_datetime(df["event_ts"], utc=True, errors="coerce")
     df["exp_dt"] = pd.to_datetime(df["exp_dt"], utc=True, errors="coerce")
@@ -965,7 +1086,9 @@ def parse_all_cds_csvs(
             ),
         )
         # Guard against points-upfront/100 misreported in Spread-Leg 1 when coupon is blank and UFRO > 1.5%
-        upf_ratio = df["other_pmt"].fillna(0.0).values[spr_idx] / np.maximum(df["notional"].fillna(0.0).values[spr_idx], 1.0)
+        upf_ratio = df["other_pmt"].fillna(0.0).values[spr_idx] / np.maximum(
+            df["notional"].fillna(0.0).values[spr_idx], 1.0
+        )
         looks_like_pts_upfront = (
             np.isnan(df["coupon_bps"].values[spr_idx])
             & (upf_ratio > 0.015)
@@ -1011,6 +1134,36 @@ def parse_all_cds_csvs(
     df["par_spread_bps"] = par_bps
     df["pricing_source"] = src
     return df
+
+
+def parse_all_cds_csvs(
+    paths: list[Path],
+    risk_free_rate: float = 0.042,
+    recovery: float = 0.40,
+    existing_archive: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Parse DTCC SEC Cumulative CDS CSV files, optionally merging with an existing Parquet archive."""
+    new_raw = _load_raw_cds_frames(paths) if paths else pd.DataFrame(columns=ARCHIVE_RAW_COLS)
+
+    parts: list[pd.DataFrame] = []
+    if existing_archive is not None and not existing_archive.empty:
+        arch = existing_archive.copy()
+        for col in ARCHIVE_RAW_COLS:
+            if col not in arch.columns:
+                arch[col] = False if col == "is_sub" else np.nan
+        arch_cols = list(ARCHIVE_RAW_COLS)
+        if "issuer" in arch.columns:
+            arch["_prev_issuer"] = arch["issuer"]
+            arch_cols.append("_prev_issuer")
+        parts.append(arch[arch_cols])
+    if not new_raw.empty:
+        parts.append(new_raw[ARCHIVE_RAW_COLS])
+
+    if not parts:
+        return pd.DataFrame()
+
+    combined = pd.concat(parts, ignore_index=True)
+    return process_cds_dataframe(combined, risk_free_rate=risk_free_rate, recovery=recovery)
 
 
 def export_dashboard_json(
@@ -1101,6 +1254,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=Path("site/data/cds_data.json"),
         help="Output path for static dashboard JSON",
     )
+    parser.add_argument(
+        "--archive-parquet",
+        type=Path,
+        default=None,
+        help="Optional persistent rolling Parquet archive to load, merge, and update atomically",
+    )
     parser.add_argument("--out-parquet", type=Path, default=None, help="Optional Parquet output path")
     parser.add_argument("--skip-download", action="store_true", help="Only parse already-cached CSV files")
     parser.add_argument("--risk-free-rate", type=float, default=0.042, help="Flat risk-free rate (default: 0.042)")
@@ -1108,30 +1267,62 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _write_parquet_atomic(df: pd.DataFrame, out_path: Path) -> None:
+    """Write DataFrame atomically to Parquet with zstd compression (snappy fallback)."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(".parquet.tmp")
+    try:
+        df.to_parquet(tmp_path, index=False, compression="zstd")
+    except Exception:
+        df.to_parquet(tmp_path, index=False, compression="snappy")
+    os.replace(tmp_path, out_path)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    existing_archive: pd.DataFrame | None = None
+    if args.archive_parquet is not None and args.archive_parquet.exists():
+        existing_archive = pd.read_parquet(args.archive_parquet)
+        print(f"Loaded rolling archive: {len(existing_archive):,} rows from {args.archive_parquet}")
+
     if args.skip_download:
         csv_dir = args.cache_dir / "csvs"
         csv_files = _filter_csvs_by_window(list(csv_dir.glob("*.csv")), args.days_back, get_eastern_today())
     else:
         csv_files = download_dtcc_reports(args.cache_dir, days_back=args.days_back)
 
-    if not csv_files:
-        print("Error: no CSV files available to parse.", file=sys.stderr)
+    if not csv_files and (existing_archive is None or existing_archive.empty):
+        print("Error: no CSV files available to parse and no existing archive.", file=sys.stderr)
         return 1
+    if not csv_files:
+        print("Notice: no new CSV files in window; rebuilding dashboard from existing rolling archive.")
 
     df = parse_all_cds_csvs(
         csv_files,
         risk_free_rate=args.risk_free_rate,
         recovery=args.recovery,
+        existing_archive=existing_archive,
     )
     if df.empty:
         print("Error: parsed DataFrame is empty.", file=sys.stderr)
         return 1
 
+    if args.archive_parquet is not None:
+        arch_valid = df.dropna(subset=["issuer", "trade_date", "exec_ts", "par_spread_bps"]).copy()
+        arch_valid = arch_valid[
+            np.isfinite(arch_valid["par_spread_bps"])
+            & (arch_valid["par_spread_bps"] > 0)
+            & arch_valid["pricing_source"].isin(SOURCE_ORDER)
+        ]
+        if arch_valid.empty:
+            print("Error: 0 valid prints after merge; refusing to overwrite rolling archive.", file=sys.stderr)
+            return 1
+        _write_parquet_atomic(arch_valid, args.archive_parquet)
+        arch_mb = args.archive_parquet.stat().st_size / (1024.0 * 1024.0)
+        print(f"Updated rolling archive: {len(arch_valid):,} rows -> {args.archive_parquet} ({arch_mb:.2f} MB)")
+
     if args.out_parquet is not None:
-        args.out_parquet.parent.mkdir(parents=True, exist_ok=True)
-        df.to_parquet(args.out_parquet, index=False)
+        _write_parquet_atomic(df, args.out_parquet)
 
     payload = export_dashboard_json(
         df,

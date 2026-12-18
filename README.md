@@ -9,7 +9,8 @@ Automated static dashboard tracking single-name Credit Default Swap (CDS) prints
 1. **Eliminated Cloudflare Tunnel Dropouts:** Replaced the ephemeral `streamlit` + `cloudflared` tunnel with a static HTML/CSS/JS + Plotly.js dashboard served natively from GitHub Pages and refreshed twice daily on weekdays via GitHub Actions.
 2. **Resilient DTCC Downloader (`scripts/build_data.py`):**
    - Uses US Eastern time (`America/New_York`), skips weekends, adds HTTP retry/backoff (`429`/`5xx`), `(15s, 60s)` timeouts, browser-like headers, and per-request exception handling.
-   - Validates ZIP integrity (`PK` header + CSV entry check) with atomic writes, auto-healing corrupt cached ZIPs, and defaults to a **90-day** fetch window matching the dashboard lookback options (`14`, `30`, `45`, `90`, `All`).
+   - Validates ZIP integrity (`PK` header + CSV entry check) with atomic writes and auto-heals corrupt cached ZIPs.
+   - **Permanent Rolling Archive (`--archive-parquet`):** Automatically backfills **366 calendar days** (~1 year) on the first GitHub Actions run, stores a compressed rolling Parquet archive on the `data-archive` GitHub Release (never expires, zero git history bloat), and incrementally merges & deduplicates **14 days** of new DTCC reports on every weekday run without ever dropping older history. Dashboard lookback supports `14`, `30`, `45`, `90`, `180 (6M)`, `365 (1Y)`, and `All`.
 3. **Accurate Underlier Resolution & Lifecycle Filtering:**
    - Coalesces non-empty underlier fields row-by-row and checks all underlier columns (so `Underlier ID-Leg 1` such as Oracle RED6 `6EC42L` is never skipped when `Underlying Asset Name` exists).
    - Evaluates index exclusions (`CDX`, `iTraxx`, etc.) before watchlist matching and merges case-only issuer duplicates.
@@ -38,8 +39,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 # Run unit tests
 .venv\Scripts\pytest.exe -v
 
-# Fetch DTCC cumulative reports and build site/data/cds_data.json
-.venv\Scripts\python.exe scripts/build_data.py --days-back 45 --cache-dir cache --out-json site/data/cds_data.json
+# Fetch DTCC cumulative reports, merge with a rolling Parquet archive, and build site/data/cds_data.json
+.venv\Scripts\python.exe scripts/build_data.py --days-back 45 --cache-dir cache --archive-parquet cache/archive/dtcc_cds_archive.parquet --out-json site/data/cds_data.json
 
 # Preview locally
 python -m http.server 8000 --directory site

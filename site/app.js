@@ -410,10 +410,11 @@
       bySource.get(r.source).push(r);
     }
 
+    const scatterType = scatterRows.length > 4000 ? "scattergl" : "scatter";
     const scatTraces = [];
     for (const [srcName, list] of bySource.entries()) {
       scatTraces.push({
-        type: "scatter",
+        type: scatterType,
         mode: "markers",
         name: sourceLabel(srcName),
         x: list.map((r) => new Date(r.ts * 1000).toISOString()),

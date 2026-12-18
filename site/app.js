@@ -108,6 +108,21 @@
     return SOURCE_LABELS[srcName] || srcName;
   }
 
+  const SMART_GROUPING_DEFS = [
+    { key: "smart:core_ai", label: "Core AI", desc: "Hyperscalers, Neoclouds, Data Centers & Core AI power names" },
+    { key: "smart:bottom_barrel", label: "Bottom Barrel", desc: "Worst 25 issuers by widest latest CDS spread (any duration)" },
+    { key: "smart:top_dawgs", label: "Top Dawgs", desc: "Top 25 issuers with tightest/best latest CDS spread" },
+    { key: "smart:most_active", label: "Most Active", desc: "Top 25 issuers with most prints over past 30 days" },
+    { key: "smart:new_30d", label: "New (30d)", desc: "Any new issuers appearing for the first time in past 30 days" },
+  ];
+  const QUALITY_GROUPING_DEFS = [
+    { key: "quality:ig", tierKey: "ig", label: "IG (< 100 bps)", desc: "Investment Grade issuers" },
+    { key: "quality:xo", tierKey: "xo", label: "Crossover (100–350 bps)", desc: "Crossover / BB issuers" },
+    { key: "quality:hy", tierKey: "hy", label: "High Yield (350–1,000 bps)", desc: "High Yield issuers" },
+    { key: "quality:dist", tierKey: "dist", label: "Distressed (> 1,000 bps)", desc: "Distressed issuers" },
+  ];
+  const DEFAULT_GROUPINGS = ["smart:core_ai"];
+
   const state = {
     raw: null,
     rows: [],
@@ -115,9 +130,12 @@
     coreSet: new Set(),
     allAvailable: [],
     top10Worst: new Set(),
+    selectedGroupings: new Set(DEFAULT_GROUPINGS),
+    manualAdded: new Set(),
+    manualRemoved: new Set(),
+    groupingSets: new Map(),
+    groupingsOpen: false,
     selectedIssuers: new Set(),
-    manualOverride: false,
-    lastPreset: "both",
     activeTab: "trends",
     theme: localStorage.getItem("dtcc_theme") || "dark",
     tableSort: { col: "5Y", asc: false },
@@ -234,21 +252,48 @@
   }
 
   function getFilters() {
-    const checkedPreset = document.querySelector('input[name="preset"]:checked')?.value;
-    if (checkedPreset) state.lastPreset = checkedPreset;
     return {
       outlierCap: Math.max(200, Number(el("outlierCap").value) || 5000),
       hideAmbiguous: el("hideAmbiguous").checked,
       hideCappedUfro: el("hideCappedUfro").checked,
       minPrintsTop10: Math.max(1, Number(el("minPrintsTop10").value) || 2),
-      preset: state.lastPreset,
     };
   }
 
-  function syncPresetRadios() {
-    document.querySelectorAll('input[name="preset"]').forEach((radio) => {
-      radio.checked = !state.manualOverride && radio.value === state.lastPreset;
-    });
+  function updateFilterSettingsIndicator(f) {
+    const btn = el("filterSettingsBtn");
+    if (!btn) return;
+    const isCustom =
+      f.outlierCap !== 5000 ||
+      !f.hideAmbiguous ||
+      !f.hideCappedUfro ||
+      f.minPrintsTop10 !== 2;
+    btn.classList.toggle("has-custom", isCustom);
+  }
+
+  function addManualIssuer(iss) {
+    if (!iss) return;
+    state.manualRemoved.delete(iss);
+    state.manualAdded.add(iss);
+  }
+
+  function removeManualIssuer(iss) {
+    if (!iss) return;
+    state.manualAdded.delete(iss);
+    state.manualRemoved.add(iss);
+  }
+
+  function getGroupingLabel(key) {
+    const smart = SMART_GROUPING_DEFS.find((d) => d.key === key);
+    if (smart) return smart.label;
+    const qual = QUALITY_GROUPING_DEFS.find((d) => d.key === key);
+    if (qual) return qual.label;
+    if (key.startsWith("theme:")) {
+      const tk = key.slice(6);
+      const tDef = [...THEME_DEFS, THEME_DEFAULT].find((d) => d.key === tk);
+      if (tDef) return tDef.label;
+    }
+    return key;
   }
 
   function unpackDataset(raw) {
@@ -288,6 +333,7 @@
 
   function computeFilteredData() {
     const f = getFilters();
+    updateFilterSettingsIndicator(f);
 
     const cleanRows = [];
     for (const r of state.rows) {
@@ -297,70 +343,262 @@
       cleanRows.push(r);
     }
 
-    // Compute Top 10 Worst on cleaned 5Y daily medians (always excluding ufro_ambiguous)
-    const trustedRows = cleanRows.filter((r) => r.source !== "ufro_ambiguous");
-    const clean5y = trustedRows.filter((r) => r.tenor === "5Y");
-    const rankPool = clean5y.length ? clean5y : trustedRows;
+    // Determine latest date and 30-day cutoff for smart groupings
+    const maxDate =
+      (state.raw.dates && state.raw.dates.length
+        ? state.raw.dates[state.raw.dates.length - 1]
+        : cleanRows.reduce((m, r) => (r.date > m ? r.date : m), "")) || "";
+    const cutoff30 = maxDate
+      ? new Date(Date.parse(`${maxDate}T00:00:00Z`) - 30 * 86400000).toISOString().slice(0, 10)
+      : "";
 
-    const countsByIssuer = new Map();
-    for (const r of rankPool) {
-      countsByIssuer.set(r.issuer, (countsByIssuer.get(r.issuer) || 0) + 1);
+    // Gather per-issuer statistics across cleaned rows
+    const firstDateByIssuer = new Map();
+    const prints30dByIssuer = new Map();
+    const vol30dByIssuer = new Map();
+    const lastTsByIssuer = new Map();
+    const lastSpreadByIssuer = new Map();
+    const clean5yDateByIssuer = new Map();
+    const trustedCountByIssuer = new Map();
+    const trustedTenorDateByIssuer = new Map();
+    const trusted5yCountByIssuer = new Map();
+    const trusted5yDateByIssuer = new Map();
+
+    for (const r of cleanRows) {
+      const iss = r.issuer;
+      const prevFirst = firstDateByIssuer.get(iss);
+      if (!prevFirst || r.date < prevFirst) firstDateByIssuer.set(iss, r.date);
+
+      if (cutoff30 && r.date >= cutoff30) {
+        prints30dByIssuer.set(iss, (prints30dByIssuer.get(iss) || 0) + 1);
+        if (r.notionalM > 0) vol30dByIssuer.set(iss, (vol30dByIssuer.get(iss) || 0) + r.notionalM);
+      }
+
+      if (r.ts >= (lastTsByIssuer.get(iss) ?? -Infinity)) {
+        lastTsByIssuer.set(iss, r.ts);
+        lastSpreadByIssuer.set(iss, r.spread);
+      }
+
+      if (r.tenor === "5Y") {
+        let dm = clean5yDateByIssuer.get(iss);
+        if (!dm) {
+          dm = new Map();
+          clean5yDateByIssuer.set(iss, dm);
+        }
+        if (!dm.has(r.date)) dm.set(r.date, []);
+        dm.get(r.date).push(r.spread);
+      }
+
+      if (r.source !== "ufro_ambiguous") {
+        trustedCountByIssuer.set(iss, (trustedCountByIssuer.get(iss) || 0) + 1);
+        let tm = trustedTenorDateByIssuer.get(iss);
+        if (!tm) {
+          tm = new Map();
+          trustedTenorDateByIssuer.set(iss, tm);
+        }
+        let dm = tm.get(r.tenor);
+        if (!dm) {
+          dm = new Map();
+          tm.set(r.tenor, dm);
+        }
+        if (!dm.has(r.date)) dm.set(r.date, []);
+        dm.get(r.date).push(r.spread);
+
+        if (r.tenor === "5Y") {
+          trusted5yCountByIssuer.set(iss, (trusted5yCountByIssuer.get(iss) || 0) + 1);
+          let dm5 = trusted5yDateByIssuer.get(iss);
+          if (!dm5) {
+            dm5 = new Map();
+            trusted5yDateByIssuer.set(iss, dm5);
+          }
+          if (!dm5.has(r.date)) dm5.set(r.date, []);
+          dm5.get(r.date).push(r.spread);
+        }
+      }
     }
 
-    let eligible = new Set(
-      [...countsByIssuer.entries()].filter(([, cnt]) => cnt >= f.minPrintsTop10).map(([iss]) => iss)
+    // Compute Top 10 Worst on cleaned 5Y daily medians (for badges & Database filter)
+    const pool5y = trusted5yDateByIssuer.size ? trusted5yDateByIssuer : trustedTenorDateByIssuer;
+    let eligible5y = new Set(
+      [...trusted5yCountByIssuer.entries()].filter(([, cnt]) => cnt >= f.minPrintsTop10).map(([iss]) => iss)
     );
-    if (eligible.size === 0) {
-      eligible = new Set(countsByIssuer.keys());
+    if (!eligible5y.size) {
+      eligible5y = new Set(pool5y.keys());
     }
-
-    const byIssuerDate = new Map();
-    for (const r of rankPool) {
-      if (!eligible.has(r.issuer)) continue;
-      if (!byIssuerDate.has(r.issuer)) byIssuerDate.set(r.issuer, new Map());
-      const dm = byIssuerDate.get(r.issuer);
-      if (!dm.has(r.date)) dm.set(r.date, []);
-      dm.get(r.date).push(r.spread);
+    const latest5yScores = [];
+    if (trusted5yDateByIssuer.size) {
+      for (const [iss, dm] of trusted5yDateByIssuer.entries()) {
+        if (!eligible5y.has(iss)) continue;
+        const sortedDates = [...dm.keys()].sort();
+        latest5yScores.push({ issuer: iss, spread: median(dm.get(sortedDates[sortedDates.length - 1])) });
+      }
+    } else {
+      for (const [iss, tm] of trustedTenorDateByIssuer.entries()) {
+        let best = -Infinity;
+        for (const dm of tm.values()) {
+          const sortedDates = [...dm.keys()].sort();
+          const m = median(dm.get(sortedDates[sortedDates.length - 1]));
+          if (m > best) best = m;
+        }
+        if (Number.isFinite(best)) latest5yScores.push({ issuer: iss, spread: best });
+      }
     }
-
-    const latestScores = [];
-    for (const [issuer, dm] of byIssuerDate.entries()) {
-      const sortedDates = [...dm.keys()].sort();
-      const lastDate = sortedDates[sortedDates.length - 1];
-      latestScores.push({ issuer, spread: median(dm.get(lastDate)) });
-    }
-    latestScores.sort((a, b) => b.spread - a.spread);
-    state.top10Worst = new Set(latestScores.slice(0, 10).map((x) => x.issuer));
+    latest5yScores.sort((a, b) => b.spread - a.spread);
+    state.top10Worst = new Set(latest5yScores.slice(0, 10).map((x) => x.issuer));
 
     const availSet = new Set(cleanRows.map((r) => r.issuer));
     state.cleanRows = cleanRows;
     state.allAvailable = [...availSet].sort((a, b) => a.localeCompare(b));
 
-    const presetDefaults = getPresetIssuers(f.preset, availSet);
-    if (!state.manualOverride) {
-      state.selectedIssuers = new Set(presetDefaults);
+    // Build all Grouping sets
+    const gSets = new Map();
+
+    // 1. Smart: Core AI (meta core_issuers + Hyperscaler + Neocloud + Data Center)
+    const coreAiSet = new Set();
+    for (const iss of state.allAvailable) {
+      const tk = classifyIssuerTheme(iss).themeKey;
+      if (state.coreSet.has(iss) || tk === "hyperscaler" || tk === "neocloud" || tk === "datacenter") {
+        coreAiSet.add(iss);
+      }
     }
+    gSets.set("smart:core_ai", coreAiSet);
+
+    // 2 & 3. Smart: Bottom Barrel (worst 25 any tenor) & Top Dawgs (best 25, 5Y preferred else min any tenor)
+    let eligibleAll = new Set(
+      [...trustedCountByIssuer.entries()].filter(([, cnt]) => cnt >= f.minPrintsTop10).map(([iss]) => iss)
+    );
+    if (!eligibleAll.size) {
+      eligibleAll = new Set(trustedTenorDateByIssuer.keys());
+    }
+    const worstAnyScores = [];
+    const bestScores = [];
+    for (const [iss, tm] of trustedTenorDateByIssuer.entries()) {
+      if (!eligibleAll.has(iss)) continue;
+      let maxVal = -Infinity;
+      let minVal = Infinity;
+      let val5y = null;
+      for (const [tenorKey, dm] of tm.entries()) {
+        const sortedDates = [...dm.keys()].sort();
+        const m = median(dm.get(sortedDates[sortedDates.length - 1]));
+        if (!Number.isFinite(m)) continue;
+        if (m > maxVal) maxVal = m;
+        if (m < minVal) minVal = m;
+        if (tenorKey === "5Y") val5y = m;
+      }
+      if (Number.isFinite(maxVal)) worstAnyScores.push({ issuer: iss, spread: maxVal });
+      const bestRef = val5y !== null ? val5y : minVal;
+      if (Number.isFinite(bestRef)) bestScores.push({ issuer: iss, spread: bestRef });
+    }
+    worstAnyScores.sort((a, b) => b.spread - a.spread || a.issuer.localeCompare(b.issuer));
+    bestScores.sort((a, b) => a.spread - b.spread || a.issuer.localeCompare(b.issuer));
+    gSets.set("smart:bottom_barrel", new Set(worstAnyScores.slice(0, 25).map((x) => x.issuer)));
+    gSets.set("smart:top_dawgs", new Set(bestScores.slice(0, 25).map((x) => x.issuer)));
+
+    // 4. Smart: Most Active (top 25 by prints in past 30 days)
+    const activeScores = [...prints30dByIssuer.entries()]
+      .filter(([, cnt]) => cnt > 0)
+      .map(([issuer, cnt]) => ({ issuer, cnt, vol: vol30dByIssuer.get(issuer) || 0 }));
+    activeScores.sort((a, b) => b.cnt - a.cnt || b.vol - a.vol || a.issuer.localeCompare(b.issuer));
+    gSets.set("smart:most_active", new Set(activeScores.slice(0, 25).map((x) => x.issuer)));
+
+    // 5. Smart: New (30d) (first seen in past 30 days)
+    const new30Set = new Set();
+    if (cutoff30) {
+      for (const iss of state.allAvailable) {
+        if ((firstDateByIssuer.get(iss) || "") >= cutoff30) new30Set.add(iss);
+      }
+    }
+    gSets.set("smart:new_30d", new30Set);
+
+    // 6. Quality groupings (matching Database tier classification)
+    for (const qDef of QUALITY_GROUPING_DEFS) gSets.set(qDef.key, new Set());
+    // 7. Theme groupings (matching Database theme classification)
+    for (const tDef of [...THEME_DEFS, THEME_DEFAULT]) gSets.set(`theme:${tDef.key}`, new Set());
+
+    for (const iss of state.allAvailable) {
+      let refSpread = lastSpreadByIssuer.get(iss);
+      const dm5 = clean5yDateByIssuer.get(iss);
+      if (dm5 && dm5.size) {
+        const sortedDates = [...dm5.keys()].sort();
+        const m5 = median(dm5.get(sortedDates[sortedDates.length - 1]));
+        if (Number.isFinite(m5)) refSpread = m5;
+      }
+      const tierKey = classifyTier(refSpread).tierKey;
+      const qSet = gSets.get(`quality:${tierKey}`);
+      if (qSet) qSet.add(iss);
+
+      const themeKey = classifyIssuerTheme(iss).themeKey;
+      const tSet = gSets.get(`theme:${themeKey}`);
+      if (tSet) tSet.add(iss);
+    }
+
+    state.groupingSets = gSets;
+
+    // Resolve final watchlist = union(selectedGroupings) + manualAdded - manualRemoved
+    const resolved = new Set();
+    for (const gk of state.selectedGroupings) {
+      const mem = gSets.get(gk);
+      if (!mem) continue;
+      for (const iss of mem) {
+        if (availSet.has(iss)) resolved.add(iss);
+      }
+    }
+    for (const iss of state.manualAdded) {
+      if (availSet.has(iss)) resolved.add(iss);
+    }
+    for (const iss of state.manualRemoved) {
+      resolved.delete(iss);
+    }
+    state.selectedIssuers = resolved;
 
     renderWatchlistControls();
     return cleanRows.filter((r) => state.selectedIssuers.has(r.issuer));
   }
 
-  function getPresetIssuers(preset, availSet) {
-    const out = [];
-    for (const iss of state.allAvailable) {
-      if (!availSet.has(iss)) continue;
-      const inCore = state.coreSet.has(iss);
-      const inWorst = state.top10Worst.has(iss);
-      if (preset === "core" && inCore) out.push(iss);
-      else if (preset === "top10" && inWorst) out.push(iss);
-      else if (preset === "both" && (inCore || inWorst)) out.push(iss);
+  function renderGroupingsDropdown() {
+    const summaryEl = el("groupingsSummary");
+    const listEl = el("groupingsList");
+    if (!summaryEl || !listEl) return;
+
+    const selList = [...state.selectedGroupings];
+    if (!selList.length) {
+      summaryEl.textContent = "Select groupings…";
+    } else if (selList.length <= 2) {
+      summaryEl.textContent = `${selList.map(getGroupingLabel).join(", ")} (${state.selectedIssuers.size})`;
+    } else {
+      summaryEl.textContent = `${selList.length} groupings selected (${state.selectedIssuers.size})`;
     }
-    return out;
+
+    const prevScroll = listEl.scrollTop;
+    const renderOption = (key, label, desc) => {
+      const count = state.groupingSets.get(key)?.size || 0;
+      const checked = state.selectedGroupings.has(key) ? "checked" : "";
+      return `<label class="groupings-option" title="${escapeHtml(desc || label)}">
+        <span class="groupings-opt-main">
+          <input type="checkbox" value="${escapeHtml(key)}" ${checked} />
+          <span class="groupings-opt-label">${escapeHtml(label)}</span>
+        </span>
+        <span class="groupings-opt-count">${count.toLocaleString()}</span>
+      </label>`;
+    };
+
+    const parts = [
+      `<div class="groupings-category">Smart Groupings</div>`,
+      ...SMART_GROUPING_DEFS.map((d) => renderOption(d.key, d.label, d.desc)),
+      `<div class="groupings-category">Quality</div>`,
+      ...QUALITY_GROUPING_DEFS.map((d) => renderOption(d.key, d.label, d.desc)),
+      `<div class="groupings-category">Theme</div>`,
+      ...[...THEME_DEFS, THEME_DEFAULT].map((d) =>
+        renderOption(`theme:${d.key}`, d.label, `${d.label} (${Math.round(d.recovery * 100)}% recovery)`)
+      ),
+    ];
+    listEl.innerHTML = parts.join("");
+    listEl.scrollTop = prevScroll;
   }
 
   function renderWatchlistControls() {
-    syncPresetRadios();
-    el("watchlistCountLabel").textContent = `Issuer Watchlist (${state.allAvailable.length.toLocaleString()} in DB)`;
+    renderGroupingsDropdown();
+    el("watchlistCountLabel").textContent = `Issuer Watchlist (${state.selectedIssuers.size.toLocaleString()} of ${state.allAvailable.length.toLocaleString()})`;
     const container = el("selectedPills");
     const sortedSel = [...state.selectedIssuers].sort((a, b) => a.localeCompare(b));
     container.innerHTML = sortedSel
@@ -371,35 +609,6 @@
       .join("");
     const watchedKpi = el("dbKpiWatched");
     if (watchedKpi) watchedKpi.textContent = `${state.selectedIssuers.size.toLocaleString()} selected`;
-  }
-
-  function renderIssuerDropdown(query, showOnEmpty = false) {
-    const dropdown = el("issuerDropdown");
-    const q = query.trim().toLowerCase();
-    if (!q && !showOnEmpty) {
-      dropdown.classList.add("hidden");
-      dropdown.innerHTML = "";
-      return;
-    }
-    const matches = (q
-      ? state.allAvailable.filter((iss) => iss.toLowerCase().includes(q))
-      : state.allAvailable
-    ).slice(0, 60);
-    if (!matches.length) {
-      dropdown.innerHTML = `<div class="dropdown-item">No matching issuers</div>`;
-      dropdown.classList.remove("hidden");
-      return;
-    }
-    dropdown.innerHTML = matches
-      .map((iss) => {
-        const sel = state.selectedIssuers.has(iss);
-        return `<div class="dropdown-item ${sel ? "selected" : ""}" data-toggle="${escapeHtml(iss)}">
-          <span>${escapeHtml(iss)}</span>
-          <span>${sel ? "✓" : "+"}</span>
-        </div>`;
-      })
-      .join("");
-    dropdown.classList.remove("hidden");
   }
 
   function isMobileViewport() {
@@ -2351,9 +2560,8 @@
     el("tvWatchToggleBtn").addEventListener("click", () => {
       const iss = state.tv.focusIssuer;
       if (!iss) return;
-      state.manualOverride = true;
-      if (state.selectedIssuers.has(iss)) state.selectedIssuers.delete(iss);
-      else state.selectedIssuers.add(iss);
+      if (state.selectedIssuers.has(iss)) removeManualIssuer(iss);
+      else addManualIssuer(iss);
       renderActiveView();
     });
     el("tvTenorGroup").addEventListener("click", (ev) => {
@@ -2503,71 +2711,83 @@
       });
     }
 
-    // Filter controls
+    // Data Filter Settings modal
+    const openFilterModal = () => el("filterSettingsModal").classList.remove("hidden");
+    const closeFilterModal = () => el("filterSettingsModal").classList.add("hidden");
+    el("filterSettingsBtn").addEventListener("click", openFilterModal);
+    el("filterSettingsClose").addEventListener("click", closeFilterModal);
+    el("filterSettingsDoneBtn").addEventListener("click", closeFilterModal);
+    el("filterSettingsModal").addEventListener("click", (ev) => {
+      if (ev.target === el("filterSettingsModal")) closeFilterModal();
+    });
+    el("resetFiltersBtn").addEventListener("click", () => {
+      el("outlierCap").value = "5000";
+      el("hideAmbiguous").checked = true;
+      el("hideCappedUfro").checked = true;
+      el("minPrintsTop10").value = "2";
+      renderActiveView();
+    });
+
+    // Filter controls inside modal
     for (const id of ["outlierCap", "hideAmbiguous", "hideCappedUfro", "minPrintsTop10"]) {
       el(id).addEventListener("change", renderActiveView);
     }
 
-    document.querySelectorAll('input[name="preset"]').forEach((radio) => {
-      radio.addEventListener("change", () => {
-        state.manualOverride = false;
-        renderActiveView();
-      });
-    });
+    // Groupings multi-select dropdown
+    const setGroupingsOpen = (open) => {
+      state.groupingsOpen = open;
+      el("groupingsMenu").classList.toggle("hidden", !open);
+      el("groupingsTrigger").classList.toggle("open", open);
+      el("groupingsTrigger").setAttribute("aria-expanded", String(open));
+    };
+    const resetWatchlistDefault = () => {
+      state.selectedGroupings = new Set(DEFAULT_GROUPINGS);
+      state.manualAdded.clear();
+      state.manualRemoved.clear();
+      renderActiveView();
+    };
+    const clearWatchlistAll = () => {
+      state.selectedGroupings.clear();
+      state.manualAdded.clear();
+      state.manualRemoved.clear();
+      renderActiveView();
+    };
 
-    el("resetWatchlistBtn").addEventListener("click", () => {
-      state.manualOverride = false;
+    el("groupingsTrigger").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setGroupingsOpen(!state.groupingsOpen);
+    });
+    el("groupingsMenu").addEventListener("click", (ev) => ev.stopPropagation());
+    el("groupingsList").addEventListener("change", (ev) => {
+      const cb = ev.target.closest('input[type="checkbox"]');
+      if (!cb) return;
+      const key = cb.value;
+      if (cb.checked) {
+        state.selectedGroupings.add(key);
+        const mem = state.groupingSets.get(key);
+        if (mem) {
+          for (const iss of mem) state.manualRemoved.delete(iss);
+        }
+      } else {
+        state.selectedGroupings.delete(key);
+      }
       renderActiveView();
     });
-
-    el("clearWatchlistBtn").addEventListener("click", () => {
-      state.manualOverride = true;
-      state.selectedIssuers.clear();
-      renderActiveView();
-    });
+    el("groupingsResetBtn").addEventListener("click", resetWatchlistDefault);
+    el("groupingsClearBtn").addEventListener("click", clearWatchlistAll);
+    el("resetWatchlistBtn").addEventListener("click", resetWatchlistDefault);
+    el("clearWatchlistBtn").addEventListener("click", clearWatchlistAll);
 
     el("selectedPills").addEventListener("click", (ev) => {
       const btn = ev.target.closest("button[data-remove]");
       if (!btn) return;
-      state.manualOverride = true;
-      state.selectedIssuers.delete(btn.getAttribute("data-remove"));
-      renderActiveView();
-    });
-
-    const searchInput = el("issuerSearch");
-    searchInput.addEventListener("input", () => renderIssuerDropdown(searchInput.value, true));
-    searchInput.addEventListener("focus", () => renderIssuerDropdown(searchInput.value, true));
-    searchInput.addEventListener("click", () => renderIssuerDropdown(searchInput.value, true));
-    searchInput.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Enter") return;
-      ev.preventDefault();
-      const q = searchInput.value.trim().toLowerCase();
-      if (!q) return;
-      const firstMatch = state.allAvailable.find((iss) => iss.toLowerCase().includes(q));
-      if (!firstMatch) return;
-      state.manualOverride = true;
-      if (state.selectedIssuers.has(firstMatch)) state.selectedIssuers.delete(firstMatch);
-      else state.selectedIssuers.add(firstMatch);
-      renderIssuerDropdown(searchInput.value, true);
-      renderActiveView();
-    });
-
-    el("issuerDropdown").addEventListener("mousedown", (ev) => ev.preventDefault());
-    el("issuerDropdown").addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const item = ev.target.closest(".dropdown-item[data-toggle]");
-      if (!item) return;
-      const iss = item.getAttribute("data-toggle");
-      state.manualOverride = true;
-      if (state.selectedIssuers.has(iss)) state.selectedIssuers.delete(iss);
-      else state.selectedIssuers.add(iss);
-      renderIssuerDropdown(searchInput.value, true);
+      removeManualIssuer(btn.getAttribute("data-remove"));
       renderActiveView();
     });
 
     document.addEventListener("click", (ev) => {
-      if (!ev.target.closest(".search-wrap")) {
-        el("issuerDropdown").classList.add("hidden");
+      if (state.groupingsOpen && !ev.target.closest("#groupingsDropdownWrap")) {
+        setGroupingsOpen(false);
       }
     });
 
@@ -2742,9 +2962,13 @@
       if (!cb) return;
       const iss = cb.getAttribute("data-issuer");
       if (!iss) return;
-      state.manualOverride = true;
-      if (cb.checked) state.selectedIssuers.add(iss);
-      else state.selectedIssuers.delete(iss);
+      if (cb.checked) {
+        addManualIssuer(iss);
+        state.selectedIssuers.add(iss);
+      } else {
+        removeManualIssuer(iss);
+        state.selectedIssuers.delete(iss);
+      }
       renderWatchlistControls();
       const tr = cb.closest("tr");
       if (tr) tr.classList.toggle("is-watched", cb.checked);
@@ -2762,8 +2986,12 @@
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key !== "Escape") return;
-      if (!el("refreshModal").classList.contains("hidden")) {
+      if (!el("filterSettingsModal").classList.contains("hidden")) {
+        closeFilterModal();
+      } else if (!el("refreshModal").classList.contains("hidden")) {
         closeRefreshModal();
+      } else if (state.groupingsOpen) {
+        setGroupingsOpen(false);
       } else if (el("sidebar").classList.contains("open")) {
         closeSidebar();
       }

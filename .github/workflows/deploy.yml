@@ -120,6 +120,25 @@ jobs:
               cache/archive/dtcc_cds_archive.parquet
           fi
 
+      - name: Stamp cache-busting asset versions
+        run: |
+          python - <<'EOF'
+          import os, pathlib, re
+
+          sha = (os.environ.get("GITHUB_SHA") or "dev")[:8]
+          p = pathlib.Path("site/index.html")
+          html = p.read_text(encoding="utf-8")
+          updated = re.sub(
+              r'(href="styles\.css|src="app\.js)(?:\?v=[^"]*)?(")',
+              rf'\1?v={sha}\2',
+              html,
+          )
+          assert f'href="styles.css?v={sha}"' in updated, "Failed to stamp styles.css"
+          assert f'src="app.js?v={sha}"' in updated, "Failed to stamp app.js"
+          p.write_text(updated, encoding="utf-8")
+          print(f"Stamped site/index.html assets with ?v={sha}")
+          EOF
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

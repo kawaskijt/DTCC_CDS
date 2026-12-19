@@ -206,26 +206,22 @@
   ];
   const DEFAULT_GROUPINGS = ["smart:core_ai"];
 
-  const WL_COLS_KEY = "dtcc_wl_cols_v2";
-  const WL_DEFAULT_COLS = ["theme", "cds_spread", "volumeM", "total_prints"];
+  const WL_COLS_KEY = "dtcc_wl_cols_v3";
+  const WL_DEFAULT_COLS = ["theme", "1Y", "3Y", "5Y", "7Y", "10Y", "volumeM", "total_prints"];
   const WL_COL_GROUPS = [
     {
       label: "Core Columns",
       cols: [
         { key: "theme", label: "Theme", num: false, kind: "theme", cls: "wl-theme-col" },
-        { key: "tierRank", label: "Quality", num: false, kind: "tier" },
-        { key: "cds_spread", label: "CDS Spread", num: true, kind: "headline_spread" },
+        ...TENOR_ORDER.map((t) => ({ key: t, label: t, num: true, kind: "tenor_spread", tenor: t })),
         { key: "volumeM", label: "Volume ($)", num: true, kind: "vol" },
         { key: "total_prints", label: "Prints", num: true, kind: "int" },
       ],
     },
     {
-      label: "Tenor Spreads (bps)",
-      cols: TENOR_ORDER.map((t) => ({ key: t, label: `${t} bps`, num: true, kind: "tenor_spread", tenor: t })),
-    },
-    {
-      label: "Default Odds & Trade Info",
+      label: "Other Database Columns",
       cols: [
+        { key: "tierRank", label: "Quality", num: false, kind: "tier" },
         { key: "recoveryPct", label: "Rec %", num: true, kind: "rec" },
         ...TENOR_ORDER.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, kind: "pd" })),
         { key: "chg5y", label: "5Y 1D Chg", num: true, kind: "chg" },
@@ -270,7 +266,7 @@
     groupingSets: new Map(),
     groupingsOpen: false,
     wlCols: loadWatchlistCols(),
-    wlSort: { col: "cds_spread", asc: false },
+    wlSort: { col: "5Y", asc: false },
     wlColsOpen: false,
     selectedIssuers: new Set(),
     activeTab: "trends",
@@ -806,7 +802,7 @@
 
     let sortCol = state.wlSort.col;
     if (sortCol !== "issuer" && !state.wlCols.has(sortCol)) {
-      sortCol = state.wlCols.has("cds_spread") ? "cds_spread" : "issuer";
+      sortCol = state.wlCols.has("5Y") ? "5Y" : "issuer";
     }
 
     const sorted = [...wlRows].sort((a, b) => {
@@ -847,14 +843,6 @@
           }
           if (c.kind === "tier") {
             return `<td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>`;
-          }
-          if (c.kind === "headline_spread") {
-            if (r.cds_spread === null || r.cds_spread === undefined || !Number.isFinite(r.cds_spread)) {
-              return `<td class="num">—</td>`;
-            }
-            const cCls = creditColorClass(r.cds_spread, r.cds_pd);
-            const tipPlain = `${r.cds_tenor} CDS: ${fmtNum(r.cds_spread, 1)} bps · Inferred Default Odds: ${fmtPdText(r.cds_pd)} (${r.recoveryPct}% rec)`;
-            return `<td class="num"><span class="wl-spread-cell ${cCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(r.cds_tenor)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(r.cds_spread))}</span></td>`;
           }
           if (c.kind === "tenor_spread") {
             const val = r[c.key];

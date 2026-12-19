@@ -79,9 +79,58 @@
     return Number(pd.toFixed(2));
   }
 
-  function pdColorClass(val) {
-    if (val === null || val === undefined || !Number.isFinite(val)) return "pd-low";
-    return val >= 40 ? "pd-high" : val >= 15 ? "pd-elev" : "pd-low";
+  const THEME_ICONS = {
+    hyperscaler: '<path d="M4.5 11.5h7.2a2.6 2.6 0 0 0 .3-5.18A3.8 3.8 0 0 0 4.8 5.6a2.9 2.9 0 0 0-.3 5.9z"/>',
+    neocloud: '<path d="M9.1 1.8 3.5 9h4l-.6 5.2 5.6-7.2h-4l.6-5.2z"/>',
+    datacenter: '<rect x="2.5" y="2.5" width="11" height="4" rx="1"/><rect x="2.5" y="9.5" width="11" height="4" rx="1"/><circle cx="5" cy="4.5" r=".6" fill="currentColor" stroke="none"/><circle cx="5" cy="11.5" r=".6" fill="currentColor" stroke="none"/>',
+    semiconductors: '<rect x="4.5" y="4.5" width="7" height="7" rx="1"/><path d="M6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14"/>',
+    ai_infra: '<circle cx="8" cy="3.2" r="1.6"/><circle cx="3.2" cy="12.2" r="1.6"/><circle cx="12.8" cy="12.2" r="1.6"/><path d="M7.1 4.6 4.1 10.7M8.9 4.6l3 6.1M4.8 12.2h6.4"/>',
+    ai_power: '<path d="M8.5 1.8 4 8.2h3.5l-.8 6 4.8-6.8H8.1l.4-5.6z"/>',
+    sovereign: '<path d="M2 6.2 8 2.5l6 3.7H2zM3.5 6.2v5.3M6.5 6.2v5.3M9.5 6.2v5.3M12.5 6.2v5.3M2 13.5h12"/>',
+    power: '<circle cx="8" cy="8" r="2.2"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2M3.8 3.8l1.4 1.4M10.8 10.8l1.4 1.4M12.2 3.8l-1.4 1.4M5.2 10.8l-1.4 1.4"/>',
+    automotive: '<path d="M2.5 9.5l1.3-3.6A1.5 1.5 0 0 1 5.2 5h5.6a1.5 1.5 0 0 1 1.4.9l1.3 3.6v2.8h-1.8v-1H4.3v1H2.5V9.5z"/><circle cx="5" cy="9.2" r=".7" fill="currentColor" stroke="none"/><circle cx="11" cy="9.2" r=".7" fill="currentColor" stroke="none"/>',
+    airlines_travel: '<path d="M14 2.5 2.5 7.2l4.2 1.6 1.6 4.2L14 2.5zM6.7 8.8l3.5-2.5"/>',
+    real_estate: '<path d="M2.5 7.6 8 3l5.5 4.6V13a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V7.6z"/><path d="M6.4 14v-3.5h3.2V14"/>',
+    energy: '<path d="M8 2.2S3.5 7 3.5 10a4.5 4.5 0 0 0 9 0C12.5 7 8 2.2 8 2.2z"/>',
+    healthcare: '<path d="M2.2 8h2.6l1.5-3.2 2.4 6.4 1.5-3.2h3.6"/>',
+    telecom_media: '<circle cx="8" cy="11.2" r="1.1" fill="currentColor" stroke="none"/><path d="M5.4 8.6a3.7 3.7 0 0 1 5.2 0M3.2 6.4a6.8 6.8 0 0 1 9.6 0M8 12.3V14"/>',
+    tech_software: '<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9.1 3.2 6.9 12.8"/>',
+    retail_consumer: '<path d="M3.2 6h9.6l-.8 7.5H4L3.2 6z"/><path d="M5.8 6V4.6a2.2 2.2 0 0 1 4.4 0V6"/>',
+    materials_mining: '<path d="M8 2 13.2 5v6L8 14l-5.2-3V5L8 2z"/><path d="M8 8v6M8 8l5.2-3M8 8 2.8 5"/>',
+    industrials: '<circle cx="8" cy="8" r="2.1"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"/>',
+    financials: '<path d="M8 2v12M10.6 4.7c-.4-.9-1.4-1.4-2.6-1.4-1.6 0-2.7.8-2.7 2s1.1 1.8 2.7 2.2c1.6.4 2.7 1 2.7 2.3s-1.1 2.2-2.8 2.2c-1.4 0-2.5-.6-2.9-1.7"/>',
+    corporate_other: '<rect x="2.5" y="5" width="11" height="8" rx="1.2"/><path d="M5.8 5V3.7c0-.7.5-1.2 1.2-1.2h2c.7 0 1.2.5 1.2 1.2V5"/>',
+  };
+
+  function themeIconSvg(themeKey) {
+    const body = THEME_ICONS[themeKey] || THEME_ICONS.corporate_other;
+    return `<svg class="theme-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  }
+
+  function themeBadgeHtml(themeInfo, { iconOnly = false, issuer = "", title = null } = {}) {
+    if (iconOnly) {
+      return `<span class="badge theme-badge wl-theme-icon-badge ${themeInfo.themeCls}" data-wl-theme-issuer="${escapeHtml(issuer)}" aria-label="${escapeHtml(themeInfo.theme)}">${themeIconSvg(themeInfo.themeKey)}</span>`;
+    }
+    const tip = title ?? `Assumed Recovery: ${themeInfo.recoveryPct}%${themeInfo.isSub ? " (Subordinated)" : ""} · LGD ${100 - themeInfo.recoveryPct}%`;
+    return `<span class="badge theme-badge ${themeInfo.themeCls}" title="${escapeHtml(tip)}">${themeIconSvg(themeInfo.themeKey)}<span>${escapeHtml(themeInfo.theme)}</span></span>`;
+  }
+
+  function creditColorClass(spreadBps, fallbackPd = null) {
+    if (spreadBps !== null && spreadBps !== undefined && Number.isFinite(spreadBps)) {
+      const tk = classifyTier(spreadBps).tierKey;
+      if (tk === "ig") return "credit-ig";
+      if (tk === "xo") return "credit-xo";
+      if (tk === "hy") return "credit-hy";
+      if (tk === "dist") return "credit-dist";
+      return "credit-na";
+    }
+    if (fallbackPd !== null && fallbackPd !== undefined && Number.isFinite(fallbackPd)) {
+      if (fallbackPd < 8) return "credit-ig";
+      if (fallbackPd < 25) return "credit-xo";
+      if (fallbackPd < 55) return "credit-hy";
+      return "credit-dist";
+    }
+    return "credit-na";
   }
 
   function fmtPdText(val) {
@@ -89,9 +138,9 @@
     return val > 0 && val < 0.05 ? "<0.1%" : `${fmtNum(val, 1)}%`;
   }
 
-  function fmtPdCell(val) {
+  function fmtPdCell(val, spreadBps = null) {
     if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-    return `<span class="${pdColorClass(val)}">${fmtPdText(val)}</span>`;
+    return `<span class="${creditColorClass(spreadBps, val)}">${fmtPdText(val)}</span>`;
   }
 
   function fmtCompactSpread(val) {
@@ -157,13 +206,13 @@
   ];
   const DEFAULT_GROUPINGS = ["smart:core_ai"];
 
-  const WL_COLS_KEY = "dtcc_wl_cols";
-  const WL_DEFAULT_COLS = ["theme", "tierRank", "cds_spread", "volumeM", "total_prints"];
+  const WL_COLS_KEY = "dtcc_wl_cols_v2";
+  const WL_DEFAULT_COLS = ["theme", "cds_spread", "volumeM", "total_prints"];
   const WL_COL_GROUPS = [
     {
       label: "Core Columns",
       cols: [
-        { key: "theme", label: "Theme", num: false, kind: "theme" },
+        { key: "theme", label: "Theme", num: false, kind: "theme", cls: "wl-theme-col" },
         { key: "tierRank", label: "Quality", num: false, kind: "tier" },
         { key: "cds_spread", label: "CDS Spread", num: true, kind: "headline_spread" },
         { key: "volumeM", label: "Volume ($)", num: true, kind: "vol" },
@@ -667,9 +716,19 @@
       `<div class="groupings-category">Quality</div>`,
       ...QUALITY_GROUPING_DEFS.map((d) => renderOption(d.key, d.label, d.desc)),
       `<div class="groupings-category">Theme</div>`,
-      ...[...THEME_DEFS, THEME_DEFAULT].map((d) =>
-        renderOption(`theme:${d.key}`, d.label, `${d.label} (${Math.round(d.recovery * 100)}% recovery)`)
-      ),
+      ...[...THEME_DEFS, THEME_DEFAULT].map((d) => {
+        const key = `theme:${d.key}`;
+        const count = state.groupingSets.get(key)?.size || 0;
+        const checked = state.selectedGroupings.has(key) ? "checked" : "";
+        return `<label class="groupings-option" title="${escapeHtml(`${d.label} (${Math.round(d.recovery * 100)}% recovery)`)}">
+          <span class="groupings-opt-main">
+            <input type="checkbox" value="${escapeHtml(key)}" ${checked} />
+            <span class="groupings-theme-icon ${d.cls}">${themeIconSvg(d.key)}</span>
+            <span class="groupings-opt-label">${escapeHtml(d.label)}</span>
+          </span>
+          <span class="groupings-opt-count">${count.toLocaleString()}</span>
+        </label>`;
+      }),
     ];
     listEl.innerHTML = parts.join("");
     listEl.scrollTop = prevScroll;
@@ -784,7 +843,7 @@
             </div></td>`;
           }
           if (c.kind === "theme") {
-            return `<td><span class="badge theme-badge ${r.themeCls}" title="Assumed Recovery: ${r.recoveryPct}%${r.isSub ? " (Subordinated)" : ""}">${escapeHtml(r.theme)}</span></td>`;
+            return `<td class="wl-theme-col">${themeBadgeHtml(r, { iconOnly: true, issuer: r.issuer })}</td>`;
           }
           if (c.kind === "tier") {
             return `<td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>`;
@@ -793,9 +852,9 @@
             if (r.cds_spread === null || r.cds_spread === undefined || !Number.isFinite(r.cds_spread)) {
               return `<td class="num">—</td>`;
             }
-            const pdCls = pdColorClass(r.cds_pd);
+            const cCls = creditColorClass(r.cds_spread, r.cds_pd);
             const tipPlain = `${r.cds_tenor} CDS: ${fmtNum(r.cds_spread, 1)} bps · Inferred Default Odds: ${fmtPdText(r.cds_pd)} (${r.recoveryPct}% rec)`;
-            return `<td class="num"><span class="wl-spread-cell ${pdCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(r.cds_tenor)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(r.cds_spread))}</span></td>`;
+            return `<td class="num"><span class="wl-spread-cell ${cCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(r.cds_tenor)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(r.cds_spread))}</span></td>`;
           }
           if (c.kind === "tenor_spread") {
             const val = r[c.key];
@@ -803,9 +862,9 @@
               return `<td class="num">—</td>`;
             }
             const pdVal = r[`pd_${c.key}`];
-            const pdCls = pdColorClass(pdVal);
+            const cCls = creditColorClass(val, pdVal);
             const tipPlain = `${c.key} CDS: ${fmtNum(val, 1)} bps · Inferred Default Odds: ${fmtPdText(pdVal)} (${r.recoveryPct}% rec)`;
-            return `<td class="num"><span class="wl-spread-cell ${pdCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(c.key)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(val))}</span></td>`;
+            return `<td class="num"><span class="wl-spread-cell ${cCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(c.key)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(val))}</span></td>`;
           }
           if (c.kind === "vol") {
             return `<td class="num">${escapeHtml(fmtCompactVol(r.volumeM, r.hasCapped))}</td>`;
@@ -817,7 +876,8 @@
             return `<td class="num">${r.recoveryPct}%</td>`;
           }
           if (c.kind === "pd") {
-            return `<td class="num">${fmtPdCell(r[c.key])}</td>`;
+            const spKey = c.key.slice(3);
+            return `<td class="num">${fmtPdCell(r[c.key], r[spKey])}</td>`;
           }
           if (c.kind === "chg") {
             const v = r.chg5y;
@@ -1521,7 +1581,7 @@
       const renderIntradayLegend = (hoverMeta = null) => {
         const titleRow = `<div class="tv-ohlc-row tv-ohlc-title">
           <strong>${escapeHtml(issuer)} · ${escapeHtml(plottedLbl)} (1D Intraday)</strong>
-          <span class="badge theme-badge ${themeInfo.themeCls}">${escapeHtml(themeInfo.theme)}</span>
+          ${themeBadgeHtml(themeInfo)}
           <span class="badge ${latestQuality.tierCls}">${escapeHtml(latestQuality.tier)}</span>
           <span class="tv-metric-note">${escapeHtml(metricTag)} · ${escapeHtml(staleNote)}</span>
         </div>`;
@@ -1691,7 +1751,7 @@
             : `<span>Vol: $${fmtNum(vSum, 1)}M (${cSum}p)</span>`;
         legendEl.innerHTML = `<div class="tv-ohlc-row tv-ohlc-title">
           <strong>${escapeHtml(issuer)} · ${escapeHtml(plottedLbl)}</strong>
-          <span class="badge theme-badge ${themeInfo.themeCls}">${escapeHtml(themeInfo.theme)}</span>
+          ${themeBadgeHtml(themeInfo)}
           <span class="badge ${latestQuality.tierCls}">${escapeHtml(latestQuality.tier)}</span>
           <span class="tv-metric-note">${escapeHtml(metricTag)}</span>
         </div>
@@ -1866,7 +1926,7 @@
     const renderSingleLegend = (b, emptyDate = null) => {
       const titleRow = `<div class="tv-ohlc-row tv-ohlc-title">
           <strong>${escapeHtml(issuer)} · ${escapeHtml(primaryTenor)}</strong>
-          <span class="badge theme-badge ${themeInfo.themeCls}">${escapeHtml(themeInfo.theme)}</span>
+          ${themeBadgeHtml(themeInfo)}
           <span class="badge ${latestQuality.tierCls}">${escapeHtml(latestQuality.tier)}</span>
           <span class="tv-metric-note">${escapeHtml(metricTag)}</span>
         </div>`;
@@ -2384,7 +2444,7 @@
           }
           const cpnTxt = item.coupon !== null ? `${item.coupon.toFixed(0)}bp cpn` : "n/a cpn";
           const cardBadges = [
-            `<span class="badge theme-badge ${item.themeInfo.themeCls}" title="Assumed Recovery: ${item.themeInfo.recoveryPct}%${item.themeInfo.isSub ? " (Subordinated)" : ""}">${escapeHtml(item.themeInfo.theme)}</span>`,
+            themeBadgeHtml(item.themeInfo, { title: `Assumed Recovery: ${item.themeInfo.recoveryPct}%${item.themeInfo.isSub ? " (Subordinated)" : ""}` }),
             `<span class="badge ${item.qualityInfo.tierCls}">${escapeHtml(item.qualityInfo.tier)}</span>`,
           ];
           if (isCoreAiIssuer(item.issuer)) cardBadges.push(`<span class="badge badge-core">Core AI</span>`);
@@ -2488,7 +2548,7 @@
         const cells = cols.map((c) => {
           if (c.key === "issuer") return `<td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><span>${escapeHtml(r.issuer)}</span></div></td>`;
           if (c.key === "theme") {
-            return `<td><span class="badge theme-badge ${r.themeCls}" title="Assumed Recovery: ${r.recoveryPct}%${r.isSub ? " (Subordinated)" : ""} · LGD ${100 - r.recoveryPct}%">${escapeHtml(r.theme)}</span></td>`;
+            return `<td>${themeBadgeHtml(r)}</td>`;
           }
           if (c.key === "tierRank") {
             return `<td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>`;
@@ -2497,7 +2557,8 @@
             return `<td class="num rec-col">${r.recoveryPct}%</td>`;
           }
           if (c.kind === "pd") {
-            return `<td class="num pd-col">${fmtPdCell(r[c.key])}</td>`;
+            const spKey = c.key.slice(3);
+            return `<td class="num pd-col">${fmtPdCell(r[c.key], r[spKey])}</td>`;
           }
           if (c.key === "last_trade_ts") return `<td>${escapeHtml(r.last_trade)}</td>`;
           if (c.num) {
@@ -2817,7 +2878,7 @@
         const pdCells =
           metricMode !== "spread"
             ? `<td class="num rec-col">${r.recoveryPct}%</td>` +
-              dbTenors.map((t) => `<td class="num pd-col">${fmtPdCell(r[`pd_${t}`])}</td>`).join("")
+              dbTenors.map((t) => `<td class="num pd-col">${fmtPdCell(r[`pd_${t}`], r[t])}</td>`).join("")
             : "";
 
         const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)}bp` : "5Y: —";
@@ -2826,7 +2887,7 @@
         return `<tr class="${isWatched ? "is-watched" : ""}">
           <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
           <td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>
-          <td><span class="badge theme-badge ${r.themeCls}" title="Assumed Recovery: ${r.recoveryPct}%${r.isSub ? " (Subordinated)" : ""} · LGD ${100 - r.recoveryPct}%">${escapeHtml(r.theme)}</span></td>
+          <td>${themeBadgeHtml(r)}</td>
           <td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>
           ${spreadCells}
           ${pdCells}
@@ -3227,19 +3288,7 @@
 
     const wlTooltip = el("wlSpreadTooltip");
     const hideWlTooltip = () => wlTooltip.classList.add("hidden");
-    const showWlTooltip = (target) => {
-      const iss = target.getAttribute("data-wl-issuer");
-      const tenor = target.getAttribute("data-wl-tenor");
-      const row = state.dbRowByIssuer.get(iss);
-      if (!row || !tenor) return;
-      const spreadVal = tenor === row.cds_tenor && row[tenor] == null ? row.cds_spread : row[tenor];
-      const pdVal = tenor === row.cds_tenor && row[`pd_${tenor}`] == null ? row.cds_pd : row[`pd_${tenor}`];
-      const pdCls = pdColorClass(pdVal);
-      wlTooltip.innerHTML = `<div class="wl-tooltip-title">${escapeHtml(iss)} · ${escapeHtml(tenor)}</div>
-        <div>CDS Spread: <b>${fmtNum(spreadVal, 1)} bps</b></div>
-        <div>Inferred Default Odds: <span class="${pdCls}">${escapeHtml(fmtPdText(pdVal))}</span></div>
-        <div class="wl-tooltip-muted">Assumed Recovery: ${row.recoveryPct}%${row.isSub ? " (Subordinated)" : ""} · LGD ${100 - row.recoveryPct}%</div>`;
-      wlTooltip.classList.remove("hidden");
+    const positionWlTooltip = (target) => {
       const rect = target.getBoundingClientRect();
       const tw = wlTooltip.offsetWidth || 220;
       const th = wlTooltip.offsetHeight || 72;
@@ -3249,6 +3298,38 @@
       top = Math.min(Math.max(8, top), window.innerHeight - th - 8);
       wlTooltip.style.left = `${left.toFixed(0)}px`;
       wlTooltip.style.top = `${top.toFixed(0)}px`;
+    };
+    const showWlTooltip = (target) => {
+      const iss = target.getAttribute("data-wl-issuer");
+      const tenor = target.getAttribute("data-wl-tenor");
+      const row = state.dbRowByIssuer.get(iss);
+      if (!row || !tenor) return;
+      const spreadVal = tenor === row.cds_tenor && row[tenor] == null ? row.cds_spread : row[tenor];
+      const pdVal = tenor === row.cds_tenor && row[`pd_${tenor}`] == null ? row.cds_pd : row[`pd_${tenor}`];
+      const tierInfo = classifyTier(spreadVal);
+      const cCls = creditColorClass(spreadVal, pdVal);
+      wlTooltip.innerHTML = `<div class="wl-tooltip-header">
+          <span class="wl-tooltip-title">${escapeHtml(iss)} · ${escapeHtml(tenor)}</span>
+          <span class="badge ${tierInfo.tierCls}">${escapeHtml(tierInfo.tier)}</span>
+        </div>
+        <div>CDS Spread: <span class="${cCls}"><b>${fmtNum(spreadVal, 1)} bps</b></span></div>
+        <div>Inferred Default Odds: <span class="${cCls}">${escapeHtml(fmtPdText(pdVal))}</span></div>
+        <div class="wl-tooltip-muted">Assumed Recovery: ${row.recoveryPct}%${row.isSub ? " (Subordinated)" : ""} · LGD ${100 - row.recoveryPct}%</div>`;
+      wlTooltip.classList.remove("hidden");
+      positionWlTooltip(target);
+    };
+    const showWlThemeTooltip = (target) => {
+      const iss = target.getAttribute("data-wl-theme-issuer");
+      const row = state.dbRowByIssuer.get(iss);
+      if (!row) return;
+      wlTooltip.innerHTML = `<div class="wl-tooltip-theme-head">
+          <span class="groupings-theme-icon ${row.themeCls}">${themeIconSvg(row.themeKey)}</span>
+          <span>${escapeHtml(row.theme)}</span>
+        </div>
+        <div>Assumed Recovery: <b>${row.recoveryPct}%</b>${row.isSub ? " (Subordinated)" : ""}</div>
+        <div class="wl-tooltip-muted">Loss Given Default (LGD): ${100 - row.recoveryPct}%</div>`;
+      wlTooltip.classList.remove("hidden");
+      positionWlTooltip(target);
     };
 
     el("watchlistTableBody").addEventListener("click", (ev) => {
@@ -3267,12 +3348,18 @@
       }
     });
     el("watchlistTableBody").addEventListener("pointerover", (ev) => {
-      const cell = ev.target.closest(".wl-spread-cell[data-wl-issuer]");
-      if (cell) showWlTooltip(cell);
+      const spreadCell = ev.target.closest(".wl-spread-cell[data-wl-issuer]");
+      if (spreadCell) {
+        showWlTooltip(spreadCell);
+        return;
+      }
+      const themeBadge = ev.target.closest(".wl-theme-icon-badge[data-wl-theme-issuer]");
+      if (themeBadge) showWlThemeTooltip(themeBadge);
     });
     el("watchlistTableBody").addEventListener("pointerout", (ev) => {
-      const cell = ev.target.closest(".wl-spread-cell[data-wl-issuer]");
-      if (cell) hideWlTooltip();
+      if (ev.target.closest(".wl-spread-cell[data-wl-issuer], .wl-theme-icon-badge[data-wl-theme-issuer]")) {
+        hideWlTooltip();
+      }
     });
     el("watchlistTableWrap").addEventListener("scroll", hideWlTooltip);
 

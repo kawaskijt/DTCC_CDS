@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv5" />
+  <link rel="stylesheet" href="styles.css?v=tv6" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv5" defer></script>
+  <script src="app.js?v=tv6" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -76,12 +76,28 @@
         <div class="watchlist-header">
           <span id="watchlistCountLabel">Issuer Watchlist</span>
           <div class="watchlist-actions">
+            <div class="wl-cols-wrap" id="wlColsWrap">
+              <button id="wlColsBtn" class="text-btn wl-cols-btn" type="button" aria-haspopup="true" aria-expanded="false" title="Customize watchlist columns">Columns ▾</button>
+              <div id="wlColsMenu" class="wl-cols-menu hidden" role="group" aria-label="Customize Watchlist Columns">
+                <div class="groupings-menu-actions">
+                  <button id="wlColsResetBtn" class="text-btn" type="button">Reset Default</button>
+                  <span class="wl-cols-hint">Toggle columns</span>
+                </div>
+                <div id="wlColsList" class="wl-cols-list"></div>
+              </div>
+            </div>
             <button id="resetWatchlistBtn" class="text-btn" type="button">Reset</button>
             <button id="clearWatchlistBtn" class="text-btn" type="button">Clear</button>
           </div>
         </div>
 
-        <div id="selectedPills" class="pills-container"></div>
+        <div id="watchlistTableWrap" class="wl-table-wrap">
+          <table id="watchlistTable" class="wl-table">
+            <thead id="watchlistTableHead"></thead>
+            <tbody id="watchlistTableBody"></tbody>
+          </table>
+          <div id="watchlistEmpty" class="wl-empty hidden">No issuers selected. Pick a grouping above or check issuers on the Database tab.</div>
+        </div>
       </section>
     </aside>
 
@@ -447,5 +463,7 @@
       </div>
     </div>
   </div>
+
+  <div id="wlSpreadTooltip" class="wl-tooltip hidden" role="tooltip"></div>
 </body>
 </html>

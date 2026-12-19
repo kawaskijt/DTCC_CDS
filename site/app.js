@@ -79,11 +79,32 @@
     return Number(pd.toFixed(2));
   }
 
+  function pdColorClass(val) {
+    if (val === null || val === undefined || !Number.isFinite(val)) return "pd-low";
+    return val >= 40 ? "pd-high" : val >= 15 ? "pd-elev" : "pd-low";
+  }
+
+  function fmtPdText(val) {
+    if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+    return val > 0 && val < 0.05 ? "<0.1%" : `${fmtNum(val, 1)}%`;
+  }
+
   function fmtPdCell(val) {
     if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-    const txt = val > 0 && val < 0.05 ? "<0.1%" : `${fmtNum(val, 1)}%`;
-    const cls = val >= 40 ? "pd-high" : val >= 15 ? "pd-elev" : "pd-low";
-    return `<span class="${cls}">${txt}</span>`;
+    return `<span class="${pdColorClass(val)}">${fmtPdText(val)}</span>`;
+  }
+
+  function fmtCompactSpread(val) {
+    if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+    if (val >= 1000) return `${(val / 1000).toFixed(2)}k`;
+    return fmtNum(val, 1);
+  }
+
+  function fmtCompactVol(volM, hasCapped) {
+    if (!volM || !Number.isFinite(volM) || volM <= 0) return "—";
+    const suffix = hasCapped ? "+" : "";
+    if (volM >= 1000) return `$${(volM / 1000).toFixed(2)}B${suffix}`;
+    return `$${fmtNum(volM, 1)}M${suffix}`;
   }
 
   function populateThemeFilter() {
@@ -136,6 +157,58 @@
   ];
   const DEFAULT_GROUPINGS = ["smart:core_ai"];
 
+  const WL_COLS_KEY = "dtcc_wl_cols";
+  const WL_DEFAULT_COLS = ["theme", "tierRank", "cds_spread", "volumeM", "total_prints"];
+  const WL_COL_GROUPS = [
+    {
+      label: "Core Columns",
+      cols: [
+        { key: "theme", label: "Theme", num: false, kind: "theme" },
+        { key: "tierRank", label: "Quality", num: false, kind: "tier" },
+        { key: "cds_spread", label: "CDS Spread", num: true, kind: "headline_spread" },
+        { key: "volumeM", label: "Volume ($)", num: true, kind: "vol" },
+        { key: "total_prints", label: "Prints", num: true, kind: "int" },
+      ],
+    },
+    {
+      label: "Tenor Spreads (bps)",
+      cols: TENOR_ORDER.map((t) => ({ key: t, label: `${t} bps`, num: true, kind: "tenor_spread", tenor: t })),
+    },
+    {
+      label: "Default Odds & Trade Info",
+      cols: [
+        { key: "recoveryPct", label: "Rec %", num: true, kind: "rec" },
+        ...TENOR_ORDER.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, kind: "pd" })),
+        { key: "chg5y", label: "5Y 1D Chg", num: true, kind: "chg" },
+        { key: "primary_source", label: "Primary Source", num: false, kind: "text" },
+        { key: "last_trade_ts", label: "Last Trade", num: false, kind: "date" },
+      ],
+    },
+  ];
+  const WL_COL_DEFS = WL_COL_GROUPS.flatMap((g) => g.cols);
+  const WL_VALID_COL_KEYS = new Set(WL_COL_DEFS.map((c) => c.key));
+
+  function loadWatchlistCols() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(WL_COLS_KEY) || "null");
+      if (Array.isArray(saved)) {
+        const filtered = saved.filter((k) => WL_VALID_COL_KEYS.has(k));
+        if (filtered.length || saved.length === 0) return new Set(filtered);
+      }
+    } catch (_) {
+      // Fallback to defaults if localStorage is unavailable or malformed
+    }
+    return new Set(WL_DEFAULT_COLS);
+  }
+
+  function saveWatchlistCols() {
+    try {
+      localStorage.setItem(WL_COLS_KEY, JSON.stringify([...state.wlCols]));
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
   const state = {
     raw: null,
     rows: [],
@@ -147,6 +220,9 @@
     manualRemoved: new Set(),
     groupingSets: new Map(),
     groupingsOpen: false,
+    wlCols: loadWatchlistCols(),
+    wlSort: { col: "cds_spread", asc: false },
+    wlColsOpen: false,
     selectedIssuers: new Set(),
     activeTab: "trends",
     theme: localStorage.getItem("dtcc_theme") || "dark",
@@ -154,6 +230,7 @@
     tableRows: [],
     tableTenors: [],
     dbAllRows: [],
+    dbRowByIssuer: new Map(),
     dbFilteredRows: [],
     dbTenors: [],
     dbSort: { col: "5Y", asc: false },
@@ -551,6 +628,7 @@
       resolved.delete(iss);
     }
     state.selectedIssuers = resolved;
+    buildDatabaseRows(cleanRows);
 
     renderWatchlistControls();
     return cleanRows.filter((r) => state.selectedIssuers.has(r.issuer));
@@ -597,17 +675,173 @@
     listEl.scrollTop = prevScroll;
   }
 
-  function renderWatchlistControls() {
-    renderGroupingsDropdown();
-    el("watchlistCountLabel").textContent = `Issuer Watchlist (${state.selectedIssuers.size.toLocaleString()} of ${state.allAvailable.length.toLocaleString()})`;
-    const container = el("selectedPills");
-    const sortedSel = [...state.selectedIssuers].sort((a, b) => a.localeCompare(b));
-    container.innerHTML = sortedSel
-      .map((iss) => {
-        const cls = isCoreAiIssuer(iss) ? "issuer-pill core" : "issuer-pill";
-        return `<span class="${cls}">${escapeHtml(iss)}<button type="button" data-remove="${escapeHtml(iss)}" aria-label="Remove ${escapeHtml(iss)}">×</button></span>`;
+  function renderWatchlistColsMenu() {
+    const listEl = el("wlColsList");
+    const btnEl = el("wlColsBtn");
+    if (!listEl || !btnEl) return;
+
+    const isDefault =
+      state.wlCols.size === WL_DEFAULT_COLS.length &&
+      WL_DEFAULT_COLS.every((k) => state.wlCols.has(k));
+    btnEl.textContent = isDefault ? "Columns ▾" : `Columns (${state.wlCols.size}) ▾`;
+
+    const prevScroll = listEl.scrollTop;
+    const parts = [];
+    for (const grp of WL_COL_GROUPS) {
+      parts.push(`<div class="groupings-category">${escapeHtml(grp.label)}</div>`);
+      if (grp.label === "Core Columns") {
+        parts.push(`<label class="groupings-option wl-cols-locked" title="Issuer column is always pinned">
+          <span class="groupings-opt-main">
+            <input type="checkbox" checked disabled />
+            <span class="groupings-opt-label">Issuer (pinned)</span>
+          </span>
+        </label>`);
+      }
+      for (const c of grp.cols) {
+        const checked = state.wlCols.has(c.key) ? "checked" : "";
+        parts.push(`<label class="groupings-option">
+          <span class="groupings-opt-main">
+            <input type="checkbox" value="${escapeHtml(c.key)}" ${checked} />
+            <span class="groupings-opt-label">${escapeHtml(c.label)}</span>
+          </span>
+        </label>`);
+      }
+    }
+    listEl.innerHTML = parts.join("");
+    listEl.scrollTop = prevScroll;
+  }
+
+  function syncWatchlistFocusHighlight() {
+    const tbody = el("watchlistTableBody");
+    if (!tbody) return;
+    const focusIss = state.tv.mode === "single" ? state.tv.focusIssuer : "";
+    tbody.querySelectorAll("tr[data-wl-row]").forEach((tr) => {
+      tr.classList.toggle("is-focused", Boolean(focusIss) && tr.getAttribute("data-wl-row") === focusIss);
+    });
+  }
+
+  function renderWatchlistTable() {
+    const thead = el("watchlistTableHead");
+    const tbody = el("watchlistTableBody");
+    const emptyEl = el("watchlistEmpty");
+    if (!thead || !tbody || !emptyEl) return;
+
+    const wlRows = [];
+    for (const iss of state.selectedIssuers) {
+      const r = state.dbRowByIssuer.get(iss);
+      if (r) wlRows.push(r);
+    }
+
+    if (!wlRows.length) {
+      thead.innerHTML = "";
+      tbody.innerHTML = "";
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+    emptyEl.classList.add("hidden");
+
+    const cols = [
+      { key: "issuer", label: "Issuer", num: false, cls: "wl-issuer-col", kind: "issuer" },
+      ...WL_COL_DEFS.filter((c) => state.wlCols.has(c.key)),
+    ];
+
+    let sortCol = state.wlSort.col;
+    if (sortCol !== "issuer" && !state.wlCols.has(sortCol)) {
+      sortCol = state.wlCols.has("cds_spread") ? "cds_spread" : "issuer";
+    }
+
+    const sorted = [...wlRows].sort((a, b) => {
+      const va = a[sortCol];
+      const vb = b[sortCol];
+      const aNull = va === null || va === undefined || (typeof va === "number" && !Number.isFinite(va));
+      const bNull = vb === null || vb === undefined || (typeof vb === "number" && !Number.isFinite(vb));
+      if (aNull && bNull) return a.issuer.localeCompare(b.issuer);
+      if (aNull) return 1;
+      if (bNull) return -1;
+      if (typeof va === "string" && typeof vb === "string") {
+        return state.wlSort.asc ? va.localeCompare(vb) : vb.localeCompare(va);
+      }
+      if (va === vb) return a.issuer.localeCompare(b.issuer);
+      return state.wlSort.asc ? va - vb : vb - va;
+    });
+
+    thead.innerHTML = `<tr>${cols
+      .map((c) => {
+        const arrow = sortCol === c.key ? (state.wlSort.asc ? " ▲" : " ▼") : "";
+        const thCls = [c.num ? "num" : "", c.cls || ""].filter(Boolean).join(" ");
+        return `<th class="${thCls}" data-wlsort="${escapeHtml(c.key)}">${escapeHtml(c.label)}${arrow}</th>`;
+      })
+      .join("")}</tr>`;
+
+    const focusIss = state.tv.mode === "single" ? state.tv.focusIssuer : "";
+    tbody.innerHTML = sorted
+      .map((r) => {
+        const cells = cols.map((c) => {
+          if (c.kind === "issuer") {
+            return `<td class="wl-issuer-col"><div class="wl-issuer-cell">
+              <button type="button" class="wl-issuer-btn" data-wl-focus="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in chart">${escapeHtml(r.issuer)}</button>
+              <button type="button" class="wl-remove-btn" data-remove="${escapeHtml(r.issuer)}" aria-label="Remove ${escapeHtml(r.issuer)}" title="Remove from watchlist">×</button>
+            </div></td>`;
+          }
+          if (c.kind === "theme") {
+            return `<td><span class="badge theme-badge ${r.themeCls}" title="Assumed Recovery: ${r.recoveryPct}%${r.isSub ? " (Subordinated)" : ""}">${escapeHtml(r.theme)}</span></td>`;
+          }
+          if (c.kind === "tier") {
+            return `<td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>`;
+          }
+          if (c.kind === "headline_spread") {
+            if (r.cds_spread === null || r.cds_spread === undefined || !Number.isFinite(r.cds_spread)) {
+              return `<td class="num">—</td>`;
+            }
+            const pdCls = pdColorClass(r.cds_pd);
+            const tipPlain = `${r.cds_tenor} CDS: ${fmtNum(r.cds_spread, 1)} bps · Inferred Default Odds: ${fmtPdText(r.cds_pd)} (${r.recoveryPct}% rec)`;
+            return `<td class="num"><span class="wl-spread-cell ${pdCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(r.cds_tenor)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(r.cds_spread))}</span></td>`;
+          }
+          if (c.kind === "tenor_spread") {
+            const val = r[c.key];
+            if (val === null || val === undefined || !Number.isFinite(val)) {
+              return `<td class="num">—</td>`;
+            }
+            const pdVal = r[`pd_${c.key}`];
+            const pdCls = pdColorClass(pdVal);
+            const tipPlain = `${c.key} CDS: ${fmtNum(val, 1)} bps · Inferred Default Odds: ${fmtPdText(pdVal)} (${r.recoveryPct}% rec)`;
+            return `<td class="num"><span class="wl-spread-cell ${pdCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(c.key)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(val))}</span></td>`;
+          }
+          if (c.kind === "vol") {
+            return `<td class="num">${escapeHtml(fmtCompactVol(r.volumeM, r.hasCapped))}</td>`;
+          }
+          if (c.kind === "int") {
+            return `<td class="num">${r[c.key].toLocaleString()}</td>`;
+          }
+          if (c.kind === "rec") {
+            return `<td class="num">${r.recoveryPct}%</td>`;
+          }
+          if (c.kind === "pd") {
+            return `<td class="num">${fmtPdCell(r[c.key])}</td>`;
+          }
+          if (c.kind === "chg") {
+            const v = r.chg5y;
+            if (v === null || v === undefined || !Number.isFinite(v)) return `<td class="num">—</td>`;
+            const chgCls = v > 0.05 ? "delta-up" : v < -0.05 ? "delta-down" : "delta-flat";
+            const sign = v >= 0 ? "+" : "";
+            return `<td class="num"><span class="card-delta ${chgCls}">${sign}${fmtNum(v, 1)}</span></td>`;
+          }
+          if (c.kind === "date") {
+            return `<td>${escapeHtml(r.last_trade)}</td>`;
+          }
+          return `<td>${escapeHtml(r[c.key] ?? "—")}</td>`;
+        });
+        const isFocus = Boolean(focusIss) && r.issuer === focusIss;
+        return `<tr class="${isFocus ? "is-focused" : ""}" data-wl-row="${escapeHtml(r.issuer)}">${cells.join("")}</tr>`;
       })
       .join("");
+  }
+
+  function renderWatchlistControls() {
+    renderGroupingsDropdown();
+    renderWatchlistColsMenu();
+    el("watchlistCountLabel").textContent = `Issuer Watchlist (${state.selectedIssuers.size.toLocaleString()} of ${state.allAvailable.length.toLocaleString()})`;
+    renderWatchlistTable();
     const watchedKpi = el("dbKpiWatched");
     if (watchedKpi) watchedKpi.textContent = `${state.selectedIssuers.size.toLocaleString()} selected`;
   }
@@ -1166,6 +1400,7 @@
     const availTenorSet = new Set(allIssuerRows.map((r) => r.tenor).filter((t) => TENOR_ORDER.includes(t)));
     syncTvToolbarUI(availTenorSet);
     populateTvIssuerSelect(cleanRows);
+    syncWatchlistFocusHighlight();
 
     if (!issuer) {
       canvas.classList.add("hidden");
@@ -2338,6 +2573,7 @@
           byTenorDate: new Map(),
           lastTs: -Infinity,
           lastSpread: null,
+          lastTenor: null,
           count: 0,
           volumeM: 0,
           hasCapped: false,
@@ -2352,6 +2588,7 @@
       if (r.ts >= acc.lastTs) {
         acc.lastTs = r.ts;
         acc.lastSpread = r.spread;
+        acc.lastTenor = r.tenor;
       }
 
       if (TENOR_ORDER.includes(r.tenor)) {
@@ -2412,10 +2649,26 @@
 
       const refSpread = row["5Y"] !== undefined && row["5Y"] !== null ? row["5Y"] : acc.lastSpread;
       Object.assign(row, classifyTier(refSpread));
+      const cdsTenor =
+        row["5Y"] !== undefined && row["5Y"] !== null
+          ? "5Y"
+          : TENOR_ORDER.includes(acc.lastTenor)
+          ? acc.lastTenor
+          : availTenors.find((t) => row[t] !== null && row[t] !== undefined) || "5Y";
+      const cdsSpread =
+        row[cdsTenor] !== undefined && row[cdsTenor] !== null
+          ? row[cdsTenor]
+          : acc.lastSpread !== null
+          ? Number(acc.lastSpread.toFixed(1))
+          : null;
+      row.cds_tenor = cdsTenor;
+      row.cds_spread = cdsSpread;
+      row.cds_pd = computeImpliedDefaultPct(cdsSpread, cdsTenor, themeInfo.recovery);
       rows.push(row);
     }
 
     state.dbAllRows = rows;
+    state.dbRowByIssuer = new Map(rows.map((r) => [r.issuer, r]));
     state.dbTenors = availTenors;
     if (state.dbSort.col === "5Y" && !availTenors.includes("5Y") && availTenors.length) {
       state.dbSort.col = availTenors[0];
@@ -2424,7 +2677,9 @@
 
   function renderDatabaseView() {
     const cleanRows = state.cleanRows || [];
-    buildDatabaseRows(cleanRows);
+    if (!state.dbAllRows.length && cleanRows.length) {
+      buildDatabaseRows(cleanRows);
+    }
 
     const searchQ = (el("dbSearch")?.value || "").trim().toLowerCase();
     const themeFilter = el("dbThemeFilter")?.value || "all";
@@ -2906,8 +3161,15 @@
       renderActiveView();
     };
 
+    const setWlColsOpen = (open) => {
+      state.wlColsOpen = open;
+      el("wlColsMenu").classList.toggle("hidden", !open);
+      el("wlColsBtn").setAttribute("aria-expanded", String(open));
+    };
+
     el("groupingsTrigger").addEventListener("click", (ev) => {
       ev.stopPropagation();
+      if (!state.groupingsOpen && state.wlColsOpen) setWlColsOpen(false);
       setGroupingsOpen(!state.groupingsOpen);
     });
     el("groupingsMenu").addEventListener("click", (ev) => ev.stopPropagation());
@@ -2931,16 +3193,95 @@
     el("resetWatchlistBtn").addEventListener("click", resetWatchlistDefault);
     el("clearWatchlistBtn").addEventListener("click", clearWatchlistAll);
 
-    el("selectedPills").addEventListener("click", (ev) => {
-      const btn = ev.target.closest("button[data-remove]");
-      if (!btn) return;
-      removeManualIssuer(btn.getAttribute("data-remove"));
-      renderActiveView();
+    el("wlColsBtn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (!state.wlColsOpen && state.groupingsOpen) setGroupingsOpen(false);
+      setWlColsOpen(!state.wlColsOpen);
     });
+    el("wlColsMenu").addEventListener("click", (ev) => ev.stopPropagation());
+    el("wlColsList").addEventListener("change", (ev) => {
+      const cb = ev.target.closest('input[type="checkbox"]');
+      if (!cb || cb.disabled) return;
+      if (cb.checked) state.wlCols.add(cb.value);
+      else state.wlCols.delete(cb.value);
+      saveWatchlistCols();
+      renderWatchlistControls();
+    });
+    el("wlColsResetBtn").addEventListener("click", () => {
+      state.wlCols = new Set(WL_DEFAULT_COLS);
+      saveWatchlistCols();
+      renderWatchlistControls();
+    });
+
+    el("watchlistTableHead").addEventListener("click", (ev) => {
+      const th = ev.target.closest("th[data-wlsort]");
+      if (!th) return;
+      const key = th.getAttribute("data-wlsort");
+      if (state.wlSort.col === key) state.wlSort.asc = !state.wlSort.asc;
+      else {
+        state.wlSort.col = key;
+        state.wlSort.asc = key === "issuer" || key === "theme" || key === "primary_source";
+      }
+      renderWatchlistTable();
+    });
+
+    const wlTooltip = el("wlSpreadTooltip");
+    const hideWlTooltip = () => wlTooltip.classList.add("hidden");
+    const showWlTooltip = (target) => {
+      const iss = target.getAttribute("data-wl-issuer");
+      const tenor = target.getAttribute("data-wl-tenor");
+      const row = state.dbRowByIssuer.get(iss);
+      if (!row || !tenor) return;
+      const spreadVal = tenor === row.cds_tenor && row[tenor] == null ? row.cds_spread : row[tenor];
+      const pdVal = tenor === row.cds_tenor && row[`pd_${tenor}`] == null ? row.cds_pd : row[`pd_${tenor}`];
+      const pdCls = pdColorClass(pdVal);
+      wlTooltip.innerHTML = `<div class="wl-tooltip-title">${escapeHtml(iss)} · ${escapeHtml(tenor)}</div>
+        <div>CDS Spread: <b>${fmtNum(spreadVal, 1)} bps</b></div>
+        <div>Inferred Default Odds: <span class="${pdCls}">${escapeHtml(fmtPdText(pdVal))}</span></div>
+        <div class="wl-tooltip-muted">Assumed Recovery: ${row.recoveryPct}%${row.isSub ? " (Subordinated)" : ""} · LGD ${100 - row.recoveryPct}%</div>`;
+      wlTooltip.classList.remove("hidden");
+      const rect = target.getBoundingClientRect();
+      const tw = wlTooltip.offsetWidth || 220;
+      const th = wlTooltip.offsetHeight || 72;
+      let left = rect.right + 10;
+      if (left + tw > window.innerWidth - 8) left = Math.max(8, rect.left - tw - 10);
+      let top = rect.top + rect.height / 2 - th / 2;
+      top = Math.min(Math.max(8, top), window.innerHeight - th - 8);
+      wlTooltip.style.left = `${left.toFixed(0)}px`;
+      wlTooltip.style.top = `${top.toFixed(0)}px`;
+    };
+
+    el("watchlistTableBody").addEventListener("click", (ev) => {
+      const rmBtn = ev.target.closest("button[data-remove]");
+      if (rmBtn) {
+        ev.stopPropagation();
+        hideWlTooltip();
+        removeManualIssuer(rmBtn.getAttribute("data-remove"));
+        renderActiveView();
+        return;
+      }
+      const focusBtn = ev.target.closest("button[data-wl-focus]");
+      if (focusBtn) {
+        hideWlTooltip();
+        openIssuerInTvChart(focusBtn.getAttribute("data-wl-focus"));
+      }
+    });
+    el("watchlistTableBody").addEventListener("pointerover", (ev) => {
+      const cell = ev.target.closest(".wl-spread-cell[data-wl-issuer]");
+      if (cell) showWlTooltip(cell);
+    });
+    el("watchlistTableBody").addEventListener("pointerout", (ev) => {
+      const cell = ev.target.closest(".wl-spread-cell[data-wl-issuer]");
+      if (cell) hideWlTooltip();
+    });
+    el("watchlistTableWrap").addEventListener("scroll", hideWlTooltip);
 
     document.addEventListener("click", (ev) => {
       if (state.groupingsOpen && !ev.target.closest("#groupingsDropdownWrap")) {
         setGroupingsOpen(false);
+      }
+      if (state.wlColsOpen && !ev.target.closest("#wlColsWrap")) {
+        setWlColsOpen(false);
       }
     });
 
@@ -3143,6 +3484,8 @@
         closeFilterModal();
       } else if (!el("refreshModal").classList.contains("hidden")) {
         closeRefreshModal();
+      } else if (state.wlColsOpen) {
+        setWlColsOpen(false);
       } else if (state.groupingsOpen) {
         setGroupingsOpen(false);
       } else if (el("sidebar").classList.contains("open")) {

@@ -392,20 +392,20 @@
     return `${h12}:${mm} ${period}`;
   }
 
-  function fmtLocalDateTime(tsSec, { withYear = false, withSeconds = false } = {}) {
+  function fmtLocalDateTime(tsSec, { withYear = false, withSeconds = false, withTz = false } = {}) {
     if (!Number.isFinite(tsSec)) return "N/A";
     const d = new Date(tsSec * 1000);
     const mon = MONTH_NAMES[d.getMonth()];
     const day = d.getDate();
     const clock = fmtLocalClock(d, withSeconds);
-    const tz = getLocalTzAbbr(d);
+    const tzSuffix = withTz ? ` ${getLocalTzAbbr(d)}` : "";
     if (withYear) {
-      return `${mon} ${day}, ${d.getFullYear()}, ${clock} ${tz}`;
+      return `${mon} ${day}, ${d.getFullYear()}, ${clock}${tzSuffix}`;
     }
-    return `${mon} ${day}, ${clock} ${tz}`;
+    return `${mon} ${day}, ${clock}${tzSuffix}`;
   }
 
-  function fmtLocalIso(isoStr, opts = { withYear: true, withSeconds: true }) {
+  function fmtLocalIso(isoStr, opts = { withYear: true, withSeconds: true, withTz: true }) {
     if (!isoStr || typeof isoStr !== "string") return "";
     const ms = Date.parse(isoStr);
     if (!Number.isFinite(ms)) return isoStr;
@@ -505,7 +505,7 @@
     state.raw = raw;
     state.rows = rows;
 
-    const gen = meta.generated_at ? fmtLocalIso(meta.generated_at, { withYear: true, withSeconds: true }) : "";
+    const gen = meta.generated_at ? fmtLocalIso(meta.generated_at, { withYear: true, withSeconds: true, withTz: true }) : "";
     const baseTxt = `Updated ${gen} · ${meta.total_prints.toLocaleString()} prints · ${meta.total_issuers.toLocaleString()} issuers · ${meta.min_date} to ${meta.max_date}`;
     if (meta.slice_count > 0 && meta.slice_date) {
       el("freshnessBadge").innerHTML = `<span class="live-slice-tag">LIVE ${escapeHtml(meta.slice_date)} (${meta.slice_count.toLocaleString()} slices)</span>${escapeHtml(baseTxt)}`;

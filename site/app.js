@@ -353,28 +353,78 @@
     });
   }
 
+  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
   function fmtShortDate(isoDate) {
     if (!isoDate || typeof isoDate !== "string") return "";
     const parts = isoDate.split("-");
     if (parts.length !== 3) return isoDate;
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const mIdx = Number(parts[1]) - 1;
     const day = Number(parts[2]);
-    return `${months[mIdx] || parts[1]} ${day}`;
+    return `${MONTH_NAMES[mIdx] || parts[1]} ${day}`;
   }
 
-  function fmtUtc(tsSec, withYear = false) {
+  function getLocalTzAbbr(date) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(date);
+      const tzPart = parts.find((p) => p.type === "timeZoneName");
+      if (tzPart && tzPart.value) return tzPart.value;
+    } catch (_) {
+      // Fallback below
+    }
+    const offsetMin = -date.getTimezoneOffset();
+    const sign = offsetMin >= 0 ? "+" : "-";
+    const absMin = Math.abs(offsetMin);
+    const hrs = Math.floor(absMin / 60);
+    const mins = absMin % 60;
+    return mins === 0 ? `GMT${sign}${hrs}` : `GMT${sign}${hrs}:${String(mins).padStart(2, "0")}`;
+  }
+
+  function fmtLocalClock(date, withSeconds = false) {
+    const h24 = date.getHours();
+    const period = h24 >= 12 ? "PM" : "AM";
+    const h12 = h24 % 12 || 12;
+    const mm = String(date.getMinutes()).padStart(2, "0");
+    if (withSeconds) {
+      const ss = String(date.getSeconds()).padStart(2, "0");
+      return `${h12}:${mm}:${ss} ${period}`;
+    }
+    return `${h12}:${mm} ${period}`;
+  }
+
+  function fmtLocalDateTime(tsSec, { withYear = false, withSeconds = false } = {}) {
     if (!Number.isFinite(tsSec)) return "N/A";
     const d = new Date(tsSec * 1000);
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const hh = String(d.getUTCHours()).padStart(2, "0");
-    const mm = String(d.getUTCMinutes()).padStart(2, "0");
+    const mon = MONTH_NAMES[d.getMonth()];
+    const day = d.getDate();
+    const clock = fmtLocalClock(d, withSeconds);
+    const tz = getLocalTzAbbr(d);
     if (withYear) {
-      const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-      const day = String(d.getUTCDate()).padStart(2, "0");
-      return `${d.getUTCFullYear()}-${m}-${day} ${hh}:${mm} UTC`;
+      return `${mon} ${day}, ${d.getFullYear()}, ${clock} ${tz}`;
     }
-    return `${months[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, "0")}, ${hh}:${mm} UTC`;
+    return `${mon} ${day}, ${clock} ${tz}`;
+  }
+
+  function fmtLocalIso(isoStr, opts = { withYear: true, withSeconds: true }) {
+    if (!isoStr || typeof isoStr !== "string") return "";
+    const ms = Date.parse(isoStr);
+    if (!Number.isFinite(ms)) return isoStr;
+    return fmtLocalDateTime(ms / 1000, opts);
+  }
+
+  function fmtBusinessDate(time) {
+    if (typeof time === "string") {
+      const parts = time.split("-");
+      if (parts.length === 3) {
+        const mIdx = Number(parts[1]) - 1;
+        return `${MONTH_NAMES[mIdx] || parts[1]} ${Number(parts[2])}, ${parts[0]}`;
+      }
+      return time;
+    }
+    if (time && typeof time === "object" && Number.isFinite(time.year) && Number.isFinite(time.month) && Number.isFinite(time.day)) {
+      return `${MONTH_NAMES[time.month - 1] || time.month} ${time.day}, ${time.year}`;
+    }
+    return String(time ?? "");
   }
 
   function applyTheme(theme) {
@@ -455,7 +505,7 @@
     state.raw = raw;
     state.rows = rows;
 
-    const gen = meta.generated_at ? meta.generated_at.replace("T", " ").replace("Z", " UTC") : "";
+    const gen = meta.generated_at ? fmtLocalIso(meta.generated_at, { withYear: true, withSeconds: true }) : "";
     const baseTxt = `Updated ${gen} · ${meta.total_prints.toLocaleString()} prints · ${meta.total_issuers.toLocaleString()} issuers · ${meta.min_date} to ${meta.max_date}`;
     if (meta.slice_count > 0 && meta.slice_date) {
       el("freshnessBadge").innerHTML = `<span class="live-slice-tag">LIVE ${escapeHtml(meta.slice_date)} (${meta.slice_count.toLocaleString()} slices)</span>${escapeHtml(baseTxt)}`;
@@ -1044,9 +1094,27 @@
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 4,
+        ...(isIntraday
+          ? {
+              tickMarkFormatter: (time, tickMarkType) => {
+                if (typeof time !== "number") return fmtBusinessDate(time);
+                const d = new Date(time * 1000);
+                if (tickMarkType === 0) return String(d.getFullYear());
+                if (tickMarkType === 1) return MONTH_NAMES[d.getMonth()];
+                if (tickMarkType === 2) return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}`;
+                return fmtLocalClock(d, tickMarkType === 4);
+              },
+            }
+          : {}),
       },
       localization: {
         priceFormatter: tvPriceFormatter,
+        timeFormatter: (time) => {
+          if (typeof time === "number") {
+            return fmtLocalDateTime(time, { withYear: false });
+          }
+          return fmtBusinessDate(time);
+        },
       },
       handleScroll: {
         mouseWheel: true,
@@ -1083,10 +1151,10 @@
 
   function getMarketEndDate() {
     const now = new Date();
-    const dow = now.getUTCDay();
-    if (dow === 0) now.setUTCDate(now.getUTCDate() - 2);
-    else if (dow === 6) now.setUTCDate(now.getUTCDate() - 1);
-    const todayWeekday = now.toISOString().slice(0, 10);
+    const dow = now.getDay();
+    if (dow === 0) now.setDate(now.getDate() - 2);
+    else if (dow === 6) now.setDate(now.getDate() - 1);
+    const todayWeekday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const dsMax = state.raw?.meta?.max_date || "";
     return dsMax > todayWeekday ? dsMax : todayWeekday;
   }
@@ -1400,7 +1468,7 @@
         <span class="tv-dot" style="background:${col}"></span>
         ${tenorBadge}
         <strong>${escapeHtml(meta.issuer)}</strong>
-        <span>${fmtUtc(meta.ts)}</span>
+        <span>${fmtLocalDateTime(meta.ts)}</span>
         <span class="tv-val-hi">${fmtNum(meta.spread, 1)} bps</span>
         <span>Def: ${pdTxt}</span>
         <span>Vol: ${escapeHtml(notTxt)}</span>
@@ -1584,7 +1652,7 @@
             })
             .join("");
           const hoverTxt = hoverMeta
-            ? `<span>· ${escapeHtml(fmtUtc(hoverMeta.ts))} · Vol: ${hoverMeta.notionalM > 0 ? `$${hoverMeta.notionalM.toFixed(2)}M` : "n/a"} · ${escapeHtml(sourceLabel(hoverMeta.source))}</span>`
+            ? `<span>· ${escapeHtml(fmtLocalDateTime(hoverMeta.ts))} · Vol: ${hoverMeta.notionalM > 0 ? `$${hoverMeta.notionalM.toFixed(2)}M` : "n/a"} · ${escapeHtml(sourceLabel(hoverMeta.source))}</span>`
             : "";
           legendEl.innerHTML = `${titleRow}<div class="tv-ohlc-row">${items}${hoverTxt}</div>`;
         } else {
@@ -1595,7 +1663,7 @@
           }
           const notTxt = m.notionalM > 0 ? `$${m.notionalM.toFixed(2)}M${m.isCapped ? "+" : ""}` : "n/a";
           legendEl.innerHTML = `${titleRow}<div class="tv-ohlc-row">
-            <span>${fmtUtc(m.ts)}</span>
+            <span>${fmtLocalDateTime(m.ts)}</span>
             <span class="tv-val-hi">${tvFormatVal(m.plotVal)}</span>
             <span>Vol: ${escapeHtml(notTxt)}</span>
             <span>${escapeHtml(sourceLabel(m.source))}</span>
@@ -2448,7 +2516,7 @@
               ${deltaHtml}
             </div>
             ${renderSparkline(item.sparkPoints, idx)}
-            <div class="card-meta">Last: ${fmtUtc(item.lastTs)} · ${cpnTxt} · ${item.trades} prints <span class="nowrap">(${escapeHtml(sourceLabel(item.source))})</span></div>
+            <div class="card-meta">Last: ${fmtLocalDateTime(item.lastTs)} · ${cpnTxt} · ${item.trades} prints <span class="nowrap">(${escapeHtml(sourceLabel(item.source))})</span></div>
             ${item.strip ? `<div class="card-strip">Curve (bps): ${escapeHtml(item.strip)}</div>` : ""}
             ${item.pdStrip ? `<div class="card-strip card-strip-pd">Default % (${item.themeInfo.recoveryPct}% rec): ${escapeHtml(item.pdStrip)}</div>` : ""}
           </article>`;
@@ -2468,7 +2536,7 @@
         coupon_bps: meta.coupon !== null ? Number(meta.coupon.toFixed(1)) : null,
         total_prints: meta.count,
         last_trade_ts: meta.lastTs,
-        last_trade: fmtUtc(meta.lastTs, true),
+        last_trade: fmtLocalDateTime(meta.lastTs, { withYear: true }),
       };
       for (const t of availTenors) {
         const entry = tm.get(t);
@@ -2668,7 +2736,7 @@
         total_prints: acc.count,
         primary_source: "",
         last_trade_ts: acc.lastTs,
-        last_trade: fmtUtc(acc.lastTs, true),
+        last_trade: fmtLocalDateTime(acc.lastTs, { withYear: true }),
       };
 
       let bestSrc = "";
@@ -2694,7 +2762,7 @@
         const latestMed = dailyMedians[dailyMedians.length - 1];
         row[t] = Number.isFinite(latestMed) ? Number(latestMed.toFixed(1)) : null;
         row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery);
-        row[`last_trade_${t}`] = acc.byTenorLastTs.has(t) ? fmtUtc(acc.byTenorLastTs.get(t), true) : null;
+        row[`last_trade_${t}`] = acc.byTenorLastTs.has(t) ? fmtLocalDateTime(acc.byTenorLastTs.get(t), { withYear: true }) : null;
         if (t === "5Y" && dailyMedians.length >= 2) {
           const prevMed = dailyMedians[dailyMedians.length - 2];
           if (Number.isFinite(latestMed) && Number.isFinite(prevMed)) {

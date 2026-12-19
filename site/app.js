@@ -851,7 +851,8 @@
             }
             const pdVal = r[`pd_${c.key}`];
             const cCls = creditColorClass(val, pdVal);
-            const tipPlain = `${c.key} CDS: ${fmtNum(val, 1)} bps · Inferred Default Odds: ${fmtPdText(pdVal)} (${r.recoveryPct}% rec)`;
+            const lastTradeTxt = r[`last_trade_${c.key}`] || r.last_trade || "—";
+            const tipPlain = `${c.key} CDS: ${fmtNum(val, 1)} bps · Inferred Default Odds: ${fmtPdText(pdVal)} · Last Trade: ${lastTradeTxt} (${r.recoveryPct}% rec)`;
             return `<td class="num"><span class="wl-spread-cell ${cCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(c.key)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(val))}</span></td>`;
           }
           if (c.kind === "vol") {
@@ -2620,6 +2621,7 @@
       if (!acc) {
         acc = {
           byTenorDate: new Map(),
+          byTenorLastTs: new Map(),
           lastTs: -Infinity,
           lastSpread: null,
           lastTenor: null,
@@ -2645,6 +2647,9 @@
         const dm = acc.byTenorDate.get(r.tenor);
         if (!dm.has(r.date)) dm.set(r.date, []);
         dm.get(r.date).push(r.spread);
+        if (r.ts >= (acc.byTenorLastTs.get(r.tenor) ?? -Infinity)) {
+          acc.byTenorLastTs.set(r.tenor, r.ts);
+        }
       }
     }
 
@@ -2681,6 +2686,7 @@
         if (!dm || dm.size === 0) {
           row[t] = null;
           row[`pd_${t}`] = null;
+          row[`last_trade_${t}`] = null;
           continue;
         }
         const sortedDays = [...dm.keys()].sort();
@@ -2688,6 +2694,7 @@
         const latestMed = dailyMedians[dailyMedians.length - 1];
         row[t] = Number.isFinite(latestMed) ? Number(latestMed.toFixed(1)) : null;
         row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery);
+        row[`last_trade_${t}`] = acc.byTenorLastTs.has(t) ? fmtUtc(acc.byTenorLastTs.get(t), true) : null;
         if (t === "5Y" && dailyMedians.length >= 2) {
           const prevMed = dailyMedians[dailyMedians.length - 2];
           if (Number.isFinite(latestMed) && Number.isFinite(prevMed)) {
@@ -3296,12 +3303,14 @@
       const pdVal = tenor === row.cds_tenor && row[`pd_${tenor}`] == null ? row.cds_pd : row[`pd_${tenor}`];
       const tierInfo = classifyTier(spreadVal);
       const cCls = creditColorClass(spreadVal, pdVal);
+      const lastTradeTxt = row[`last_trade_${tenor}`] || row.last_trade || "—";
       wlTooltip.innerHTML = `<div class="wl-tooltip-header">
           <span class="wl-tooltip-title">${escapeHtml(iss)} · ${escapeHtml(tenor)}</span>
           <span class="badge ${tierInfo.tierCls}">${escapeHtml(tierInfo.tier)}</span>
         </div>
         <div>CDS Spread: <span class="${cCls}"><b>${fmtNum(spreadVal, 1)} bps</b></span></div>
         <div>Inferred Default Odds: <span class="${cCls}">${escapeHtml(fmtPdText(pdVal))}</span></div>
+        <div>Last Trade: <b>${escapeHtml(lastTradeTxt)}</b></div>
         <div class="wl-tooltip-muted">Assumed Recovery: ${row.recoveryPct}%${row.isSub ? " (Subordinated)" : ""} · LGD ${100 - row.recoveryPct}%</div>`;
       wlTooltip.classList.remove("hidden");
       positionWlTooltip(target);

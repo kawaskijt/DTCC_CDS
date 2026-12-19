@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0b1017;
   --bg-elevated: #111822;
   --bg-card: #161f2c;
@@ -21,6 +22,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #f4f6f9;
   --bg-elevated: #ffffff;
   --bg-card: #ffffff;
@@ -246,7 +248,7 @@ html, body {
 
 .layout {
   display: grid;
-  grid-template-columns: 330px minmax(0, 1fr);
+  grid-template-columns: 440px minmax(0, 1fr);
   min-height: calc(100vh - 61px);
 }
 
@@ -260,10 +262,42 @@ html, body {
   min-width: 0;
 }
 
+@media (max-width: 1439px) and (min-width: 1200px) {
+  .layout {
+    grid-template-columns: 390px minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 1199px) and (min-width: 981px) {
   .layout {
-    grid-template-columns: 300px minmax(0, 1fr);
+    grid-template-columns: 340px minmax(0, 1fr);
   }
+}
+
+/* Hide scrollbars cleanly while keeping full wheel/trackpad/touch scrolling */
+.wl-table-wrap,
+.groupings-list,
+.wl-cols-list,
+.table-wrap,
+.tv-legend,
+.tv-seg,
+.sidebar,
+.modal-card {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.wl-table-wrap::-webkit-scrollbar,
+.groupings-list::-webkit-scrollbar,
+.wl-cols-list::-webkit-scrollbar,
+.table-wrap::-webkit-scrollbar,
+.tv-legend::-webkit-scrollbar,
+.tv-seg::-webkit-scrollbar,
+.sidebar::-webkit-scrollbar,
+.modal-card::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .sidebar-section {

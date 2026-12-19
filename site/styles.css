@@ -919,6 +919,11 @@ html, body {
   font-size: 0.69rem;
 }
 
+.tv-no-trades {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
 .tv-ohlc-row .delta-up { background: none; color: var(--danger); font-weight: 600; }
 .tv-ohlc-row .delta-down { background: none; color: var(--success); font-weight: 600; }
 .tv-ohlc-row .delta-flat { color: var(--text-muted); }

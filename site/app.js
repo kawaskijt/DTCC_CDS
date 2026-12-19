@@ -798,6 +798,34 @@
     return list;
   }
 
+  function getMarketEndDate() {
+    const now = new Date();
+    const dow = now.getUTCDay();
+    if (dow === 0) now.setUTCDate(now.getUTCDate() - 2);
+    else if (dow === 6) now.setUTCDate(now.getUTCDate() - 1);
+    const todayWeekday = now.toISOString().slice(0, 10);
+    const dsMax = state.raw?.meta?.max_date || "";
+    return dsMax > todayWeekday ? dsMax : todayWeekday;
+  }
+
+  function buildTradingCalendar(startIso, endIso, extraDates = []) {
+    if (!startIso) return [];
+    const finalEnd = endIso && endIso >= startIso ? endIso : startIso;
+    const extraSet = new Set(extraDates);
+    const out = [];
+    const d = new Date(`${startIso}T00:00:00Z`);
+    const endMs = Date.parse(`${finalEnd}T00:00:00Z`);
+    while (d.getTime() <= endMs) {
+      const iso = d.toISOString().slice(0, 10);
+      const dow = d.getUTCDay();
+      if ((dow >= 1 && dow <= 5) || extraSet.has(iso)) {
+        out.push(iso);
+      }
+      d.setUTCDate(d.getUTCDate() + 1);
+    }
+    return out;
+  }
+
   function applyTvDateRange(chart, allDates) {
     if (!chart) return;
     if (!allDates || allDates.length <= 1 || state.tv.range === "ALL") {
@@ -826,17 +854,18 @@
 
   function filterRowsByTvRange(rows) {
     if (!rows || !rows.length || state.tv.range === "ALL") return rows || [];
-    let maxDate = "";
+    let latestRowDate = "";
     for (const r of rows) {
-      if (r.date > maxDate) maxDate = r.date;
+      if (r.date > latestRowDate) latestRowDate = r.date;
     }
-    if (!maxDate) return rows;
+    if (!latestRowDate) return rows;
     if (state.tv.range === "1D") {
-      return rows.filter((r) => r.date === maxDate);
+      return rows.filter((r) => r.date === latestRowDate);
     }
     const days = TV_RANGE_DAYS[state.tv.range] || 0;
     if (!days) return rows;
-    const cutoffIso = new Date(Date.parse(`${maxDate}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10);
+    const anchorDate = getMarketEndDate() || latestRowDate;
+    const cutoffIso = new Date(Date.parse(`${anchorDate}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10);
     return rows.filter((r) => r.date >= cutoffIso);
   }
 
@@ -971,6 +1000,8 @@
       legendEl.innerHTML = "";
       emptyEl.textContent = tapeRows.length
         ? "All pricing sources are muted. Click a source pill above to show trades."
+        : state.tv.range !== "ALL"
+        ? `No ${tenorLbl} execution prints in the selected timeframe (${state.tv.range}).`
         : `No ${tenorLbl} execution prints match the current filters and timeframe.`;
       emptyEl.classList.remove("hidden");
       return;
@@ -1247,12 +1278,17 @@
       tvMainChart.timeScale().fitContent();
       const plottedLbl = tenorEntries.map((e) => e.tenor).join(" / ");
 
+      const marketEnd = getMarketEndDate();
+      const staleNote = latestDate && marketEnd && latestDate < marketEnd
+        ? `Last active day: ${latestDate}`
+        : latestDate;
+
       const renderIntradayLegend = (hoverMeta = null) => {
         const titleRow = `<div class="tv-ohlc-row tv-ohlc-title">
           <strong>${escapeHtml(issuer)} · ${escapeHtml(plottedLbl)} (1D Intraday)</strong>
           <span class="badge theme-badge ${themeInfo.themeCls}">${escapeHtml(themeInfo.theme)}</span>
           <span class="badge ${latestQuality.tierCls}">${escapeHtml(latestQuality.tier)}</span>
-          <span class="tv-metric-note">${escapeHtml(metricTag)} · ${escapeHtml(latestDate)}</span>
+          <span class="tv-metric-note">${escapeHtml(metricTag)} · ${escapeHtml(staleNote)}</span>
         </div>`;
 
         if (isMultiTenor) {
@@ -1313,16 +1349,42 @@
         showVol: tv.showVol,
       });
 
-      const tenorEntries = [];
+      const tenorBarsList = [];
       const volAgg = new Map();
       const countAgg = new Map();
       const dateSet = new Set();
+      let earliestDate = "";
+      let latestTradeDate = "";
 
       for (const t of activeTenors) {
         const tRows = allIssuerRows.filter((r) => r.tenor === t);
         const tBars = buildDailyBars(tRows, t, themeInfo.recovery);
         if (!tBars.length) continue;
-        const col = TV_TENOR_COLORS[t] || "#3b82f6";
+        if (!earliestDate || tBars[0].time < earliestDate) earliestDate = tBars[0].time;
+        const tLast = tBars[tBars.length - 1].time;
+        if (tLast > latestTradeDate) latestTradeDate = tLast;
+        const barByTime = new Map();
+        for (const b of tBars) {
+          barByTime.set(b.time, b);
+          dateSet.add(b.time);
+          volAgg.set(b.time, (volAgg.get(b.time) || 0) + b.volM);
+          countAgg.set(b.time, (countAgg.get(b.time) || 0) + b.count);
+        }
+        tenorBarsList.push({
+          tenor: t,
+          color: TV_TENOR_COLORS[t] || "#3b82f6",
+          tBars,
+          barByTime,
+          latestBar: tBars[tBars.length - 1],
+        });
+      }
+
+      const calendarDates = buildTradingCalendar(earliestDate, getMarketEndDate(), [...dateSet]);
+      const tenorEntries = [];
+
+      for (const item of tenorBarsList) {
+        const { tenor: t, color: col, tBars, barByTime } = item;
+        const hasGaps = tBars.length < calendarDates.length;
         let ser;
         if (tv.style === "area") {
           ser = tvMainChart.addAreaSeries({
@@ -1330,6 +1392,8 @@
             topColor: hexToRgba(col, 0.16),
             bottomColor: hexToRgba(col, 0),
             lineWidth: 2,
+            pointMarkersVisible: hasGaps,
+            pointMarkersRadius: isMobileViewport() ? 2.5 : 3,
             title: t,
             priceLineVisible: false,
             lastValueVisible: true,
@@ -1338,24 +1402,21 @@
           ser = tvMainChart.addLineSeries({
             color: col,
             lineWidth: 2,
+            pointMarkersVisible: hasGaps,
+            pointMarkersRadius: isMobileViewport() ? 2.5 : 3,
             title: t,
             priceLineVisible: false,
             lastValueVisible: true,
           });
         }
-        ser.setData(tBars.map((b) => ({ time: b.time, value: b.med })));
-
-        const barByTime = new Map();
-        for (const b of tBars) {
-          barByTime.set(b.time, b);
-          dateSet.add(b.time);
-          volAgg.set(b.time, (volAgg.get(b.time) || 0) + b.volM);
-          countAgg.set(b.time, (countAgg.get(b.time) || 0) + b.count);
-        }
-        tenorEntries.push({ tenor: t, color: col, barByTime, latestBar: tBars[tBars.length - 1] });
+        ser.setData(
+          calendarDates.map((d) =>
+            barByTime.has(d) ? { time: d, value: barByTime.get(d).med } : { time: d }
+          )
+        );
+        tenorEntries.push({ tenor: t, color: col, barByTime, latestBar: item.latestBar });
       }
 
-      const allDates = [...dateSet].sort();
       if (tv.showVol && volAgg.size) {
         const vSer = tvMainChart.addHistogramSeries({
           priceFormat: { type: "custom", formatter: (v) => `$${v.toFixed(1)}M` },
@@ -1365,21 +1426,23 @@
         });
         tvMainChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
         vSer.setData(
-          allDates.map((d) => ({
-            time: d,
-            value: Number((volAgg.get(d) || 0).toFixed(2)),
-            color: "rgba(59, 130, 246, 0.28)",
-          }))
+          calendarDates.map((d) => {
+            const v = volAgg.get(d) || 0;
+            return v > 0
+              ? { time: d, value: Number(v.toFixed(2)), color: "rgba(59, 130, 246, 0.28)" }
+              : { time: d };
+          })
         );
       }
 
-      applyTvDateRange(tvMainChart, allDates);
+      applyTvDateRange(tvMainChart, calendarDates);
 
       const plottedLbl = tenorEntries.map((e) => e.tenor).join(" / ");
-      const latestDate = allDates[allDates.length - 1] || "";
 
       const renderMultiLegend = (timeKey = null) => {
-        const displayDate = timeKey || latestDate;
+        const displayDate = timeKey || latestTradeDate;
+        const cSum = countAgg.get(displayDate) || 0;
+        const vSum = volAgg.get(displayDate) || 0;
         const items = tenorEntries
           .map((e) => {
             const bar = timeKey ? e.barByTime.get(timeKey) : e.latestBar;
@@ -1387,8 +1450,10 @@
             return `<span class="tv-multi-item"><span class="tv-dot" style="background:${e.color}"></span><b>${escapeHtml(e.tenor)}</b> ${escapeHtml(vTxt)}</span>`;
           })
           .join("");
-        const vSum = volAgg.get(displayDate) || 0;
-        const cSum = countAgg.get(displayDate) || 0;
+        const tailHtml =
+          timeKey && cSum === 0
+            ? `<span class="tv-no-trades">No trades (0 contracts)</span>`
+            : `<span>Vol: $${fmtNum(vSum, 1)}M (${cSum}p)</span>`;
         legendEl.innerHTML = `<div class="tv-ohlc-row tv-ohlc-title">
           <strong>${escapeHtml(issuer)} · ${escapeHtml(plottedLbl)}</strong>
           <span class="badge theme-badge ${themeInfo.themeCls}">${escapeHtml(themeInfo.theme)}</span>
@@ -1398,7 +1463,7 @@
         <div class="tv-ohlc-row">
           <span>${escapeHtml(displayDate)}</span>
           ${items}
-          <span>Vol: $${fmtNum(vSum, 1)}M (${cSum}p)</span>
+          ${tailHtml}
         </div>`;
       };
 
@@ -1430,7 +1495,9 @@
     }
 
     const barByTime = new Map(bars.map((b, i) => [b.time, { ...b, prev: i > 0 ? bars[i - 1] : null }]));
-    tvLastBarCount = bars.length;
+    const calendarDates = buildTradingCalendar(bars[0].time, getMarketEndDate(), bars.map((b) => b.time));
+    const hasGaps = bars.length < calendarDates.length;
+    tvLastBarCount = calendarDates.length;
 
     tvMainChart = createTvChartInstance(canvas, {
       isIntraday: false,
@@ -1448,17 +1515,14 @@
         wickDownColor: "#10b981",
         title: primaryTenor,
       });
-      mainSeries.setData(bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
-      if (bars.some((b) => b.open === b.close) && !tv.ma5 && bars.length > 1) {
-        const connector = tvMainChart.addLineSeries({
-          color: "rgba(148, 163, 184, 0.45)",
-          lineWidth: 1,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-        });
-        connector.setData(bars.map((b) => ({ time: b.time, value: b.med })));
-      }
+      mainSeries.setData(
+        calendarDates.map((d) => {
+          const b = barByTime.get(d);
+          return b
+            ? { time: d, open: b.open, high: b.high, low: b.low, close: b.close }
+            : { time: d };
+        })
+      );
     } else if (tv.style === "bars") {
       const mainSeries = tvMainChart.addBarSeries({
         upColor: "#f43f5e",
@@ -1466,23 +1530,44 @@
         thinBars: false,
         title: primaryTenor,
       });
-      mainSeries.setData(bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+      mainSeries.setData(
+        calendarDates.map((d) => {
+          const b = barByTime.get(d);
+          return b
+            ? { time: d, open: b.open, high: b.high, low: b.low, close: b.close }
+            : { time: d };
+        })
+      );
     } else if (tv.style === "area") {
       const mainSeries = tvMainChart.addAreaSeries({
         lineColor: TV_TENOR_COLORS[primaryTenor] || "#3b82f6",
         topColor: hexToRgba(TV_TENOR_COLORS[primaryTenor] || "#3b82f6", 0.28),
         bottomColor: hexToRgba(TV_TENOR_COLORS[primaryTenor] || "#3b82f6", 0.0),
         lineWidth: 2,
+        pointMarkersVisible: hasGaps,
+        pointMarkersRadius: isMobileViewport() ? 2.5 : 3,
         title: primaryTenor,
       });
-      mainSeries.setData(bars.map((b) => ({ time: b.time, value: b.med })));
+      mainSeries.setData(
+        calendarDates.map((d) => {
+          const b = barByTime.get(d);
+          return b ? { time: d, value: b.med } : { time: d };
+        })
+      );
     } else {
       const mainSeries = tvMainChart.addLineSeries({
         color: TV_TENOR_COLORS[primaryTenor] || "#3b82f6",
         lineWidth: 2,
+        pointMarkersVisible: hasGaps,
+        pointMarkersRadius: isMobileViewport() ? 2.5 : 3,
         title: primaryTenor,
       });
-      mainSeries.setData(bars.map((b) => ({ time: b.time, value: b.med })));
+      mainSeries.setData(
+        calendarDates.map((d) => {
+          const b = barByTime.get(d);
+          return b ? { time: d, value: b.med } : { time: d };
+        })
+      );
     }
 
     const ma5Map = new Map();
@@ -1526,32 +1611,45 @@
       });
       tvMainChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
       vSer.setData(
-        bars.map((b) => ({
-          time: b.time,
-          value: b.volM,
-          color: b.close >= b.open ? "rgba(244, 63, 94, 0.38)" : "rgba(16, 185, 129, 0.38)",
-        }))
+        calendarDates.map((d) => {
+          const b = barByTime.get(d);
+          return b && b.volM > 0
+            ? {
+                time: d,
+                value: b.volM,
+                color: b.close >= b.open ? "rgba(244, 63, 94, 0.38)" : "rgba(16, 185, 129, 0.38)",
+              }
+            : { time: d };
+        })
       );
     }
 
-    applyTvDateRange(tvMainChart, bars.map((b) => b.time));
+    applyTvDateRange(tvMainChart, calendarDates);
 
     const lastBar = { ...bars[bars.length - 1], prev: bars.length > 1 ? bars[bars.length - 2] : null };
 
-    const renderSingleLegend = (b) => {
+    const renderSingleLegend = (b, emptyDate = null) => {
+      const titleRow = `<div class="tv-ohlc-row tv-ohlc-title">
+          <strong>${escapeHtml(issuer)} · ${escapeHtml(primaryTenor)}</strong>
+          <span class="badge theme-badge ${themeInfo.themeCls}">${escapeHtml(themeInfo.theme)}</span>
+          <span class="badge ${latestQuality.tierCls}">${escapeHtml(latestQuality.tier)}</span>
+          <span class="tv-metric-note">${escapeHtml(metricTag)}</span>
+        </div>`;
+      if (emptyDate) {
+        legendEl.innerHTML = `${titleRow}<div class="tv-ohlc-row">
+          <span>${escapeHtml(emptyDate)}</span>
+          <span class="tv-no-trades">No trades (0 contracts) · Vol: $0.0M (0p)</span>
+          <span class="tv-metric-note">Last trade: ${escapeHtml(lastBar.time)} (${tvFormatVal(lastBar.close)})</span>
+        </div>`;
+        return;
+      }
       if (!b) return;
       const chg = b.prev ? b.close - b.prev.close : b.close - b.open;
       const chgCls = chg > 0.05 ? "delta-up" : chg < -0.05 ? "delta-down" : "delta-flat";
       const sign = chg >= 0 ? "+" : "";
       const ma5Txt = ma5Map.has(b.time) ? `<span class="tv-ma5">MA5: ${tvFormatVal(ma5Map.get(b.time))}</span>` : "";
       const ma20Txt = ma20Map.has(b.time) ? `<span class="tv-ma20">MA20: ${tvFormatVal(ma20Map.get(b.time))}</span>` : "";
-      legendEl.innerHTML = `<div class="tv-ohlc-row tv-ohlc-title">
-          <strong>${escapeHtml(issuer)} · ${escapeHtml(primaryTenor)}</strong>
-          <span class="badge theme-badge ${themeInfo.themeCls}">${escapeHtml(themeInfo.theme)}</span>
-          <span class="badge ${latestQuality.tierCls}">${escapeHtml(latestQuality.tier)}</span>
-          <span class="tv-metric-note">${escapeHtml(metricTag)}</span>
-        </div>
-        <div class="tv-ohlc-row">
+      legendEl.innerHTML = `${titleRow}<div class="tv-ohlc-row">
           <span>${escapeHtml(b.time)}</span>
           <span>O: <b>${tvFormatVal(b.open)}</b></span>
           <span>H: <b>${tvFormatVal(b.high)}</b></span>
@@ -1564,15 +1662,17 @@
         </div>`;
     };
 
-    renderSingleLegend(lastBar);
+    renderSingleLegend(lastBar, null);
 
     tvMainChart.subscribeCrosshairMove((param) => {
       if (!param || !param.time) {
-        renderSingleLegend(lastBar);
+        renderSingleLegend(lastBar, null);
         return;
       }
-      const hit = barByTime.get(String(param.time));
-      renderSingleLegend(hit || lastBar);
+      const dStr = String(param.time);
+      const hit = barByTime.get(dStr);
+      if (hit) renderSingleLegend(hit, null);
+      else renderSingleLegend(null, dStr);
     });
 
     renderTvTape(filterRowsByTvRange(issuerTenorRows), { multiTenor: false, activeTenors: [primaryTenor] });
@@ -1626,18 +1726,14 @@
     const volAgg = new Map();
     const dateSet = new Set();
 
-    sortedIssuers.forEach((issuer, idx) => {
-      const col = TV_PALETTE[idx % TV_PALETTE.length];
-      const muted = tv.hiddenIssuers.has(issuer);
-      const valByTime = new Map();
-      let latestVal = null;
-      let pts = [];
-
-      if (isIntraday1D) {
+    if (isIntraday1D) {
+      sortedIssuers.forEach((issuer, idx) => {
+        const col = TV_PALETTE[idx % TV_PALETTE.length];
+        const muted = tv.hiddenIssuers.has(issuer);
+        const valByTime = new Map();
         const { points, metaByTime } = buildUniqueTimePoints(byIssuer.get(issuer), tv.tenor);
         if (!points.length) return;
-        pts = points;
-        latestVal = points[points.length - 1].value;
+        const latestVal = points[points.length - 1].value;
         for (const p of points) {
           valByTime.set(p.time, p.value);
           const m = metaByTime.get(p.time);
@@ -1645,49 +1741,105 @@
             volAgg.set(p.time, (volAgg.get(p.time) || 0) + m.notionalM);
           }
         }
-      } else {
+        if (!muted) {
+          const ser = tvMainChart.addLineSeries({
+            color: col,
+            lineWidth: 2,
+            pointMarkersVisible: true,
+            pointMarkersRadius: isMobileViewport() ? 3 : 3.8,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          ser.setData(points);
+        }
+        chipEntries.push({ issuer, col, muted, latestVal, valByTime });
+      });
+
+      if (tv.showVol && volAgg.size) {
+        const vKeys = [...volAgg.keys()].sort((a, b) => a - b);
+        const vSer = tvMainChart.addHistogramSeries({
+          priceFormat: { type: "custom", formatter: (v) => `$${v.toFixed(1)}M` },
+          priceScaleId: "vol",
+          lastValueVisible: false,
+          priceLineVisible: false,
+        });
+        tvMainChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+        vSer.setData(vKeys.map((k) => ({ time: k, value: Number(volAgg.get(k).toFixed(2)), color: "rgba(59, 130, 246, 0.25)" })));
+      }
+
+      tvMainChart.timeScale().fitContent();
+    } else {
+      const prepared = [];
+      let earliestDate = "";
+      sortedIssuers.forEach((issuer, idx) => {
+        const col = TV_PALETTE[idx % TV_PALETTE.length];
+        const muted = tv.hiddenIssuers.has(issuer);
         const themeInfo = classifyIssuerTheme(issuer);
         const bars = buildDailyBars(byIssuer.get(issuer), tv.tenor, themeInfo.recovery);
         if (!bars.length) return;
-        pts = bars.map((b) => ({ time: b.time, value: b.med }));
-        latestVal = bars[bars.length - 1].med;
+        if (!earliestDate || bars[0].time < earliestDate) earliestDate = bars[0].time;
+        const valByTime = new Map();
         for (const b of bars) {
           valByTime.set(b.time, b.med);
           dateSet.add(b.time);
           if (!muted) volAgg.set(b.time, (volAgg.get(b.time) || 0) + b.volM);
         }
-      }
-
-      if (!muted) {
-        const ser = tvMainChart.addLineSeries({
-          color: col,
-          lineWidth: 2,
-          pointMarkersVisible: isIntraday1D,
-          pointMarkersRadius: isMobileViewport() ? 3 : 3.8,
-          priceLineVisible: false,
-          lastValueVisible: false,
+        prepared.push({
+          issuer,
+          col,
+          muted,
+          bars,
+          valByTime,
+          latestVal: bars[bars.length - 1].med,
         });
-        ser.setData(pts);
-      }
-      chipEntries.push({ issuer, col, muted, latestVal, valByTime });
-    });
-
-    if (tv.showVol && volAgg.size) {
-      const vKeys = [...volAgg.keys()].sort((a, b) => (isIntraday1D ? a - b : String(a).localeCompare(String(b))));
-      const vSer = tvMainChart.addHistogramSeries({
-        priceFormat: { type: "custom", formatter: (v) => `$${v.toFixed(1)}M` },
-        priceScaleId: "vol",
-        lastValueVisible: false,
-        priceLineVisible: false,
       });
-      tvMainChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-      vSer.setData(vKeys.map((k) => ({ time: k, value: Number(volAgg.get(k).toFixed(2)), color: "rgba(59, 130, 246, 0.25)" })));
-    }
 
-    if (isIntraday1D) {
-      tvMainChart.timeScale().fitContent();
-    } else {
-      applyTvDateRange(tvMainChart, [...dateSet].sort());
+      const calendarDates = buildTradingCalendar(earliestDate, getMarketEndDate(), [...dateSet]);
+      for (const item of prepared) {
+        if (!item.muted) {
+          const hasGaps = item.bars.length < calendarDates.length;
+          const ser = tvMainChart.addLineSeries({
+            color: item.col,
+            lineWidth: 2,
+            pointMarkersVisible: hasGaps,
+            pointMarkersRadius: isMobileViewport() ? 2.2 : 2.5,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          ser.setData(
+            calendarDates.map((d) =>
+              item.valByTime.has(d) ? { time: d, value: item.valByTime.get(d) } : { time: d }
+            )
+          );
+        }
+        chipEntries.push({
+          issuer: item.issuer,
+          col: item.col,
+          muted: item.muted,
+          latestVal: item.latestVal,
+          valByTime: item.valByTime,
+        });
+      }
+
+      if (tv.showVol && volAgg.size) {
+        const vSer = tvMainChart.addHistogramSeries({
+          priceFormat: { type: "custom", formatter: (v) => `$${v.toFixed(1)}M` },
+          priceScaleId: "vol",
+          lastValueVisible: false,
+          priceLineVisible: false,
+        });
+        tvMainChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+        vSer.setData(
+          calendarDates.map((d) => {
+            const v = volAgg.get(d) || 0;
+            return v > 0
+              ? { time: d, value: Number(v.toFixed(2)), color: "rgba(59, 130, 246, 0.25)" }
+              : { time: d };
+          })
+        );
+      }
+
+      applyTvDateRange(tvMainChart, calendarDates);
     }
 
     const renderChips = (timeKey = null) => {

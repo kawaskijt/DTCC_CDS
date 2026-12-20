@@ -110,7 +110,7 @@ jobs:
 
       - name: Verify generated dashboard dataset
         run: |
-          python -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'], 'report_range:', d['meta'].get('report_min_date'), '..', d['meta'].get('report_max_date'), 'slices:', d['meta'].get('slice_count', 0))"
+          python -c "import json, os; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; r = json.load(open('site/data/raw_prints.json')); assert r['meta']['total_prints'] > 0, 'Empty raw dataset'; raw_mb = os.path.getsize('site/data/raw_prints.json') / (1024*1024); print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'], 'report_range:', d['meta'].get('report_min_date'), '..', d['meta'].get('report_max_date'), 'slices:', d['meta'].get('slice_count', 0), 'raw_prints_mb:', round(raw_mb, 2))"
 
       - name: Publish updated rolling archive to GitHub Release data-archive
         if: env.SHOULD_UPLOAD_ARCHIVE == 'true'

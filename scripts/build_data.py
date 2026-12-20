@@ -1716,6 +1716,117 @@ def export_dashboard_json(
     return payload
 
 
+def export_raw_prints_json(df: pd.DataFrame, out_json: Path) -> dict:
+    """Export all valid CDS prints with original DTCC CSV columns as compact dictionary-encoded JSON."""
+    valid = df.dropna(subset=["issuer", "trade_date", "exec_ts", "par_spread_bps"]).copy()
+    valid = valid[np.isfinite(valid["par_spread_bps"]) & (valid["par_spread_bps"] > 0)]
+    valid = valid[valid["pricing_source"].isin(SOURCE_ORDER)]
+
+    if valid.empty:
+        if out_json.exists():
+            raise RuntimeError(
+                f"Parsed 0 valid prints; refusing to overwrite existing {out_json}."
+            )
+        raise RuntimeError("Parsed 0 valid prints; cannot generate empty raw prints JSON.")
+
+    valid = valid.sort_values(["exec_ts", "issuer"], ascending=[False, True]).reset_index(drop=True)
+
+    dicts: dict[str, list[str]] = {}
+    cols_out: dict[str, list] = {}
+
+    def _encode_dict(col_name: str, values: list[str]) -> None:
+        uniq = sorted(set(values))
+        idx_map = {v: i for i, v in enumerate(uniq)}
+        dicts[col_name] = uniq
+        cols_out[col_name] = [idx_map[v] for v in values]
+
+    dict_cols = (
+        "issuer",
+        "report_date",
+        "action",
+        "event_type",
+        "tenor_bucket",
+        "pricing_source",
+        "notional_raw",
+        "notional_ccy",
+        "other_pmt_type",
+        "other_pmt_ccy",
+        "spread_unit",
+        "price_unit",
+        "asset_name",
+        "upi_underlier",
+        "underlier_id",
+        "ref_entity",
+        "product_name",
+        "upi",
+    )
+    for c in dict_cols:
+        if c in valid.columns:
+            vals = [str(v).strip() if pd.notna(v) else "" for v in valid[c].tolist()]
+        else:
+            vals = [""] * len(valid)
+        _encode_dict(c, vals)
+
+    if "exp_dt" in valid.columns:
+        exp_ts = pd.to_datetime(valid["exp_dt"], utc=True, errors="coerce")
+        exp_vals = [v.strftime("%Y-%m-%d") if pd.notna(v) else "" for v in exp_ts]
+    else:
+        exp_vals = [""] * len(valid)
+    _encode_dict("exp_dt", exp_vals)
+
+    cols_out["exec_ts"] = (valid["exec_ts"].astype("int64") // 1_000_000_000).tolist()
+    if "event_ts" in valid.columns:
+        ev_ts = pd.to_datetime(valid["event_ts"], utc=True, errors="coerce")
+        cols_out["event_ts"] = [int(v.value // 1_000_000_000) if pd.notna(v) else None for v in ev_ts]
+    else:
+        cols_out["event_ts"] = [None] * len(valid)
+
+    num_specs = (
+        ("par_spread_bps", 2),
+        ("tenor_yrs", 2),
+        ("coupon_bps", 1),
+        ("other_pmt", 2),
+        ("spread_raw", 6),
+        ("price", 4),
+    )
+    for nc, dec in num_specs:
+        if nc in valid.columns:
+            cols_out[nc] = [
+                round(float(v), dec) if pd.notna(v) and np.isfinite(float(v)) else None
+                for v in pd.to_numeric(valid[nc], errors="coerce").tolist()
+            ]
+        else:
+            cols_out[nc] = [None] * len(valid)
+
+    cols_out["is_capped"] = [1 if bool(v) else 0 for v in valid["is_capped"].fillna(False).tolist()]
+    if "is_sub" in valid.columns:
+        cols_out["is_sub"] = [1 if bool(v) else 0 for v in valid["is_sub"].fillna(False).tolist()]
+    else:
+        cols_out["is_sub"] = [0] * len(valid)
+
+    for sc in ("dissem_id", "orig_id"):
+        if sc in valid.columns:
+            cols_out[sc] = [str(v).strip() if pd.notna(v) else "" for v in valid[sc].tolist()]
+        else:
+            cols_out[sc] = [""] * len(valid)
+
+    payload = {
+        "meta": {
+            "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "total_prints": int(len(valid)),
+            "total_issuers": int(valid["issuer"].nunique()),
+        },
+        "dicts": dicts,
+        "cols": cols_out,
+    }
+
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    tmp_json = out_json.with_suffix(".json.tmp")
+    tmp_json.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp_json, out_json)
+    return payload
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build DTCC CDS dashboard dataset.")
     parser.add_argument("--days-back", type=int, default=90, help="Calendar lookback days (default: 90)")
@@ -1725,6 +1836,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=Path("site/data/cds_data.json"),
         help="Output path for static dashboard JSON",
+    )
+    parser.add_argument(
+        "--out-raw-json",
+        type=Path,
+        default=None,
+        help="Optional output path for raw prints JSON (default: sibling raw_prints.json next to --out-json)",
     )
     parser.add_argument(
         "--archive-parquet",
@@ -1845,6 +1962,13 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"Exported {meta['total_prints']:,} prints across {meta['total_issuers']:,} issuers "
         f"({meta['min_date']}..{meta['max_date']}{rep_info}, slices={meta['slice_count']}) -> {args.out_json} ({size_kb:,.1f} KB)"
+    )
+
+    out_raw_json = args.out_raw_json or args.out_json.with_name("raw_prints.json")
+    raw_payload = export_raw_prints_json(final_df, out_json=out_raw_json)
+    raw_mb = out_raw_json.stat().st_size / (1024.0 * 1024.0)
+    print(
+        f"Exported {raw_payload['meta']['total_prints']:,} raw prints -> {out_raw_json} ({raw_mb:.2f} MB)"
     )
     return 0
 

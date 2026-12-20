@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 *.parquet
 .DS_Store
+site/data/raw_prints.json

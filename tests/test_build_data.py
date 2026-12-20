@@ -1595,3 +1595,83 @@ def test_hertz_blank_coupon_high_upfront_spread_guard(tmp_path: Path):
     ).to_csv(csv_path, index=False)
     df = parse_all_cds_csvs([csv_path])
     assert df.loc[0, "pricing_source"] != "direct_spread"
+
+
+def test_export_raw_prints_json_columns_and_order(tmp_path: Path):
+    """export_raw_prints_json emits newest-first dictionary-encoded rows with original DTCC CSV columns."""
+    from build_data import export_raw_prints_json
+
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_10.csv"
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "Acme Corp",
+                "UPI Underlier Name": "ACME CORP",
+                "Underlier ID-Leg 1": "US001234",
+                "Unique Product Identifier": "QZ1234567890",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "OLD_1",
+                "Original Dissemination Identifier": "",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Event timestamp": "2026-12-08T10:00:00Z",
+                "Execution Timestamp": "2026-12-08T10:00:00Z",
+                "Expiration Date": "2031-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "5,000,000+",
+                "Notional currency-Leg 1": "USD",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.015",
+                "Spread notation-Leg 1": "3",
+                "Other payment amount": "",
+                "Other payment type": "",
+                "Other payment currency": "",
+            },
+            {
+                "Underlying Asset Name": "Beta LLC",
+                "UPI Underlier Name": "BETA LLC",
+                "Underlier ID-Leg 1": "US998877",
+                "Unique Product Identifier": "QZ0987654321",
+                "UPI FISN": "NA/CDS Corp SN Sub",
+                "Dissemination Identifier": "NEW_2",
+                "Original Dissemination Identifier": "ORIG_0",
+                "Action type": "CORR",
+                "Event type": "TRAD",
+                "Event timestamp": "2026-12-10T15:30:00Z",
+                "Execution Timestamp": "2026-12-10T15:00:00Z",
+                "Expiration Date": "2031-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000+",
+                "Notional currency-Leg 1": "USD",
+                "Fixed rate-Leg 1": "0.05",
+                "Spread-Leg 1": "",
+                "Spread notation-Leg 1": "",
+                "Other payment amount": "250000.50",
+                "Other payment type": "UFRO",
+                "Other payment currency": "USD",
+            },
+        ]
+    ).to_csv(csv_path, index=False)
+
+    df = parse_all_cds_csvs([csv_path])
+    out_raw = tmp_path / "raw_prints.json"
+    payload = export_raw_prints_json(df, out_raw)
+    assert out_raw.exists()
+    assert payload["meta"]["total_prints"] == 2
+    assert payload["meta"]["total_issuers"] == 2
+
+    cols = payload["cols"]
+    dicts = payload["dicts"]
+    # Newest-first ordering by exec_ts
+    assert cols["exec_ts"][0] > cols["exec_ts"][1]
+    assert cols["dissem_id"] == ["NEW_2", "OLD_1"]
+    assert cols["orig_id"] == ["ORIG_0", ""]
+    assert cols["is_capped"] == [1, 1]
+    assert cols["is_sub"] == [1, 0]
+    assert dicts["report_date"][cols["report_date"][0]] == "2026-12-10"
+    assert dicts["notional_raw"][cols["notional_raw"][0]] == "2,000,000+"
+    assert dicts["action"][cols["action"][0]] == "CORR"
+    assert dicts["upi"][cols["upi"][0]] == "QZ0987654321"
+    assert dicts["exp_dt"][cols["exp_dt"][0]] == "2031-12-20"
+    assert cols["other_pmt"][0] == 250000.5
+    assert dicts["other_pmt_type"][cols["other_pmt_type"][0]] == "UFRO"
+    assert dicts["spread_unit"][cols["spread_unit"][1]] == "3"
+    assert cols["spread_raw"][1] == 0.015

@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv14" />
+  <link rel="stylesheet" href="styles.css?v=tv15" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv14" defer></script>
+  <script src="app.js?v=tv15" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -45,8 +45,14 @@
     </div>
   </header>
 
-  <div class="layout">
+  <div id="appLayout" class="layout">
     <aside id="sidebar" class="sidebar">
+      <div class="sidebar-collapsed-rail" id="sidebarCollapsedRail">
+        <button id="sidebarExpandBtn" class="icon-btn sidebar-expand-btn" type="button" title="Expand Watchlist sidebar" aria-label="Expand Watchlist sidebar">»</button>
+        <button id="sidebarRailLabelBtn" class="sidebar-rail-label-btn" type="button" title="Expand Watchlist sidebar" aria-label="Expand Watchlist sidebar">WATCHLIST</button>
+        <button id="sidebarRailSettingsBtn" class="icon-btn sidebar-settings-btn" type="button" title="Data Filter Settings (Outlier cap, UFRO filters, Min prints)" aria-label="Data Filter Settings">⚙</button>
+      </div>
+
       <div class="sidebar-header-mobile mobile-only">
         <strong>Watchlist &amp; Settings</strong>
         <button id="sidebarClose" class="icon-btn" aria-label="Close watchlist">✕</button>
@@ -55,7 +61,10 @@
       <section class="sidebar-section sidebar-watchlist-section">
         <div class="sidebar-section-header">
           <h2>Watchlist Control</h2>
-          <button id="filterSettingsBtn" class="icon-btn sidebar-settings-btn" type="button" title="Data Filter Settings (Outlier cap, UFRO filters, Min prints)" aria-label="Data Filter Settings">⚙</button>
+          <div class="sidebar-header-actions">
+            <button id="filterSettingsBtn" class="icon-btn sidebar-settings-btn" type="button" title="Data Filter Settings (Outlier cap, UFRO filters, Min prints)" aria-label="Data Filter Settings">⚙</button>
+            <button id="sidebarCollapseBtn" class="icon-btn sidebar-collapse-btn" type="button" title="Collapse Watchlist sidebar" aria-label="Collapse Watchlist sidebar">«</button>
+          </div>
         </div>
 
         <div class="groupings-wrap" id="groupingsDropdownWrap">
@@ -291,26 +300,32 @@
 
       <!-- Page 3: Database -->
       <section id="viewDatabase" class="tab-view hidden">
-        <div class="view-header">
-          <h2>All-Issuers CDS Database</h2>
-          <p class="view-subtitle">Check the Watchlist box on any row to include that issuer in Spread Trends and Latest Grid.</p>
+        <div class="view-header db-header-row">
+          <div>
+            <h2>All-Issuers CDS Database</h2>
+            <p class="view-subtitle" id="dbSubtitle">Check the Watchlist box on any row to include that issuer in Spread Trends and Latest Grid.</p>
+          </div>
+          <div class="tv-seg db-mode-seg" id="dbViewModeSeg" role="tablist" aria-label="Database View Mode">
+            <button type="button" class="tv-btn active" data-db-mode="summary" id="dbModeSummaryBtn" role="tab" aria-selected="true">Issuer Summary</button>
+            <button type="button" class="tv-btn" data-db-mode="raw" id="dbModeRawBtn" role="tab" aria-selected="false">Raw Prints (CSV)</button>
+          </div>
         </div>
 
         <div class="kpi-strip" id="dbKpiStrip">
           <div class="kpi-card">
-            <span class="kpi-label">Issuers in View</span>
+            <span class="kpi-label" id="dbKpiLabel1">Issuers in View</span>
             <span class="kpi-value" id="dbKpiIssuers">—</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Filtered Prints</span>
+            <span class="kpi-label" id="dbKpiLabel2">Filtered Prints</span>
             <span class="kpi-value" id="dbKpiPrints">—</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Market 5Y Median</span>
+            <span class="kpi-label" id="dbKpiLabel3">Market 5Y Median</span>
             <span class="kpi-value" id="dbKpiMedian5y">—</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">On Watchlist</span>
+            <span class="kpi-label" id="dbKpiLabel4">On Watchlist</span>
             <span class="kpi-value" id="dbKpiWatched">—</span>
           </div>
         </div>
@@ -343,7 +358,7 @@
               </optgroup>
             </select>
           </div>
-          <div class="field">
+          <div class="field db-summary-only">
             <label for="dbMetricMode">Duration Columns</label>
             <select id="dbMetricMode">
               <option value="both" selected>Spreads + Default %</option>
@@ -351,9 +366,47 @@
               <option value="spread">Spreads (bps) Only</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field db-summary-only">
             <label for="dbMinPrints">Min Prints</label>
             <input id="dbMinPrints" type="number" min="1" max="500" step="1" value="1" />
+          </div>
+          <div class="field db-raw-only hidden">
+            <label for="dbRawTenor">Tenor</label>
+            <select id="dbRawTenor">
+              <option value="all" selected>All Tenors</option>
+              <option value="1Y">1Y</option>
+              <option value="3Y">3Y</option>
+              <option value="5Y">5Y</option>
+              <option value="7Y">7Y</option>
+              <option value="10Y">10Y</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+          <div class="field db-raw-only hidden">
+            <label for="dbRawSource">Pricing Source</label>
+            <select id="dbRawSource">
+              <option value="all" selected>All Sources</option>
+              <option value="direct_spread">direct_spread</option>
+              <option value="direct_bps">direct_bps</option>
+              <option value="clean_price">clean_price</option>
+              <option value="ufro_signed">ufro_signed</option>
+              <option value="ufro_unambiguous">ufro_unambiguous</option>
+              <option value="ufro_anchored">ufro_anchored</option>
+              <option value="ufro_prior">ufro_prior</option>
+              <option value="ufro_ambiguous">ufro_ambiguous</option>
+            </select>
+          </div>
+          <div class="field db-raw-only hidden">
+            <label for="dbRawFlagFilter">Print Filter / Flags</label>
+            <select id="dbRawFlagFilter">
+              <option value="all" selected>All Prints (Cumulative)</option>
+              <option value="clean">Clean Only (Apply Sidebar Filters)</option>
+              <option value="ambig">Ambiguous UFRO Only</option>
+              <option value="capped">Capped-Notional UFRO Only</option>
+              <option value="any_flag">Any UFRO Flag</option>
+              <option value="newt">NEWT Only</option>
+              <option value="amended">MODI / CORR / REVI Only</option>
+            </select>
           </div>
           <div class="field">
             <label for="dbPageSize">Rows / Page</label>
@@ -376,8 +429,9 @@
               <button id="exportDbCsvBtn" class="btn-secondary" type="button">Download CSV</button>
             </div>
           </div>
+          <div id="dbRawNotice" class="db-raw-notice hidden"></div>
           <div class="table-scroll-hint mobile-only">← Swipe horizontally for full tenor curve &amp; trade metrics →</div>
-          <div class="table-wrap">
+          <div class="table-wrap" id="dbTableWrap">
             <table id="dbTable">
               <thead id="dbTableHead"></thead>
               <tbody id="dbTableBody"></tbody>

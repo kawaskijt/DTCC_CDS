@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv17" />
+  <link rel="stylesheet" href="styles.css?v=tv18" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv17" defer></script>
+  <script src="app.js?v=tv18" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -449,8 +449,22 @@
               <button id="dbPrevPage" class="btn-secondary" type="button">← Prev</button>
               <span id="dbPageInfo" class="page-info">Page 1 of 1</span>
               <button id="dbNextPage" class="btn-secondary" type="button">Next →</button>
+              <div class="wl-cols-wrap db-raw-only hidden" id="dbRawColsWrap">
+                <button id="dbRawColsBtn" class="btn-secondary" type="button" aria-haspopup="true" aria-expanded="false" title="Show or hide native &amp; tool-derived columns">Columns ▾</button>
+                <div id="dbRawColsMenu" class="wl-cols-menu db-raw-cols-menu hidden" role="group" aria-label="Raw Prints Columns">
+                  <div class="groupings-menu-actions">
+                    <button id="dbRawColsResetBtn" class="text-btn" type="button">Reset Default</button>
+                    <button id="dbRawColsAllBtn" class="text-btn" type="button">Show All</button>
+                  </div>
+                  <div id="dbRawColsList" class="wl-cols-list"></div>
+                </div>
+              </div>
               <button id="exportDbCsvBtn" class="btn-secondary" type="button">Download CSV</button>
             </div>
+          </div>
+          <div id="dbRawLegend" class="db-raw-legend db-raw-only hidden" aria-label="Column origin legend">
+            <span class="raw-legend-item"><span class="raw-legend-swatch is-native" aria-hidden="true"></span>Native DTCC CSV</span>
+            <span class="raw-legend-item"><span class="raw-legend-swatch is-derived" aria-hidden="true"></span>Tool-Derived (computed)</span>
           </div>
           <div id="dbRawNotice" class="db-raw-notice hidden"></div>
           <div class="table-scroll-hint mobile-only">← Swipe horizontally for full tenor curve &amp; trade metrics →</div>

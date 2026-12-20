@@ -96,6 +96,35 @@ ARCHIVE_RAW_COLS = [
     "report_date",
 ]
 
+RAW_EXTRA_PREFIX = "raw__"
+CORE_NATIVE_CSV_COLS_LOWER = {
+    "execution timestamp",
+    "event timestamp",
+    "action type",
+    "event type",
+    "fixed rate-leg 1",
+    "notional amount-leg 1",
+    "notional currency-leg 1",
+    "other payment amount",
+    "other payment type",
+    "other payment currency",
+    "spread-leg 1",
+    "spread notation-leg 1",
+    "spread unit of measure-leg 1",
+    "price",
+    "price unit of measure",
+    "price notation",
+    "expiration date",
+    "underlying asset name",
+    "upi underlier name",
+    "underlier id-leg 1",
+    "upi reference entity",
+    "product name",
+    "unique product identifier",
+    "dissemination identifier",
+    "original dissemination identifier",
+}
+
 TENOR_ORDER = ["1Y", "3Y", "5Y", "7Y", "10Y"]
 SOURCE_ORDER = [
     "direct_bps",
@@ -1371,6 +1400,17 @@ def _load_raw_cds_frames(paths: list[Path]) -> pd.DataFrame:
                 "report_date": np.full(n_rows, report_dt, dtype="object"),
             }
         )
+        for orig_col in raw.columns:
+            col_clean = orig_col.strip()
+            if col_clean.lower() in CORE_NATIVE_CSV_COLS_LOWER:
+                continue
+            extra_key = f"{RAW_EXTRA_PREFIX}{col_clean}"
+            if extra_key in sub.columns:
+                continue
+            vals = raw[orig_col][mask].astype("object").map(
+                lambda v: (v.strip() or None) if isinstance(v, str) else None
+            )
+            sub[extra_key] = vals.values
         frames.append(sub)
 
     if not frames:
@@ -1418,12 +1458,14 @@ def process_cds_dataframe(
         df[id_col] = df[id_col].map(lambda v: v.strip() if isinstance(v, str) else v)
         df[id_col] = df[id_col].replace({"": np.nan, "nan": np.nan, "NaN": np.nan, "None": np.nan})
 
-    # Sort chronologically by event_ts (fallback exec_ts); prefer populated report_date on ties
+    # Sort chronologically by event_ts (fallback exec_ts); prefer populated report_date & extra native cols on ties
+    extra_cols = [c for c in df.columns if c.startswith(RAW_EXTRA_PREFIX)]
     df["_sort_ts"] = df["event_ts"].fillna(df["exec_ts"])
     df["_has_rdate"] = df["report_date"].notna().astype("int8")
+    df["_has_extra"] = df[extra_cols].notna().any(axis=1).astype("int8") if extra_cols else np.int8(0)
     df = df.sort_values(
-        ["_sort_ts", "_has_rdate"],
-        ascending=[True, True],
+        ["_sort_ts", "_has_rdate", "_has_extra"],
+        ascending=[True, True, True],
         na_position="first",
         kind="mergesort",
     )
@@ -1431,7 +1473,7 @@ def process_cds_dataframe(
     has_id = df["dissem_id"].notna()
     df_with_id = df[has_id].drop_duplicates(subset=["dissem_id"], keep="last")
     df_no_id = df[~has_id]
-    df = pd.concat([df_with_id, df_no_id], ignore_index=True).drop(columns=["_sort_ts", "_has_rdate"])
+    df = pd.concat([df_with_id, df_no_id], ignore_index=True).drop(columns=["_sort_ts", "_has_rdate", "_has_extra"])
 
     # Lifecycle filtering: EROR/CANC/CANCEL/MODI/CORR supersede their orig_id.
     # TERM/COMP/ETRM/NOVA are excluded as non-price-forming without wiping prior NEWT prints.
@@ -1605,13 +1647,15 @@ def parse_all_cds_csvs(
         for col in ARCHIVE_RAW_COLS:
             if col not in arch.columns:
                 arch[col] = False if col == "is_sub" else np.nan
-        arch_cols = list(ARCHIVE_RAW_COLS)
+        arch_extra = [c for c in arch.columns if c.startswith(RAW_EXTRA_PREFIX)]
+        arch_cols = list(ARCHIVE_RAW_COLS) + arch_extra
         if "issuer" in arch.columns:
             arch["_prev_issuer"] = arch["issuer"]
             arch_cols.append("_prev_issuer")
         parts.append(arch[arch_cols])
     if not new_raw.empty:
-        parts.append(new_raw[ARCHIVE_RAW_COLS])
+        new_extra = [c for c in new_raw.columns if c.startswith(RAW_EXTRA_PREFIX)]
+        parts.append(new_raw[list(ARCHIVE_RAW_COLS) + new_extra])
 
     if not parts:
         return pd.DataFrame()
@@ -1810,12 +1854,23 @@ def export_raw_prints_json(df: pd.DataFrame, out_json: Path) -> dict:
         else:
             cols_out[sc] = [""] * len(valid)
 
+    extra_native_cols: list[dict[str, str]] = []
+    for col_key in valid.columns:
+        if not col_key.startswith(RAW_EXTRA_PREFIX):
+            continue
+        vals = [str(v).strip() if pd.notna(v) else "" for v in valid[col_key].tolist()]
+        if not any(vals):
+            continue
+        _encode_dict(col_key, vals)
+        extra_native_cols.append({"key": col_key, "label": col_key[len(RAW_EXTRA_PREFIX):]})
+
     payload = {
         "meta": {
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "total_prints": int(len(valid)),
             "total_issuers": int(valid["issuer"].nunique()),
         },
+        "extra_native_cols": extra_native_cols,
         "dicts": dicts,
         "cols": cols_out,
     }

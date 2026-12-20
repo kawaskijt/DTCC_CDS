@@ -1675,3 +1675,52 @@ def test_export_raw_prints_json_columns_and_order(tmp_path: Path):
     assert dicts["other_pmt_type"][cols["other_pmt_type"][0]] == "UFRO"
     assert dicts["spread_unit"][cols["spread_unit"][1]] == "3"
     assert cols["spread_raw"][1] == 0.015
+
+
+def test_export_raw_prints_preserves_extra_native_columns(tmp_path: Path):
+    """Non-empty extra native CSV columns are preserved as raw__*, always-empty ones are omitted, and legacy archives upgrade."""
+    from build_data import export_raw_prints_json
+
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_10.csv"
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "Acme Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "EX_1",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Event timestamp": "2026-12-10T12:00:00Z",
+                "Execution Timestamp": "2026-12-10T12:00:00Z",
+                "Expiration Date": "2031-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.011",
+                "Spread notation-Leg 1": "3",
+                "Cleared": "N",
+                "Platform identifier": "CXRT",
+                "Effective Date": "2026-12-10",
+                "Always Empty Extra Col": "",
+            }
+        ]
+    ).to_csv(csv_path, index=False)
+
+    df = parse_all_cds_csvs([csv_path])
+    assert df.loc[0, "raw__Cleared"] == "N"
+    assert df.loc[0, "raw__Platform identifier"] == "CXRT"
+    assert df.loc[0, "raw__UPI FISN"] == "NA/CDS Corp SN Sr"
+
+    payload = export_raw_prints_json(df, tmp_path / "raw_prints.json")
+    extra_keys = {c["key"] for c in payload["extra_native_cols"]}
+    assert "raw__Cleared" in extra_keys
+    assert "raw__Platform identifier" in extra_keys
+    assert "raw__Effective Date" in extra_keys
+    assert "raw__UPI FISN" in extra_keys
+    assert "raw__Always Empty Extra Col" not in extra_keys
+    assert payload["dicts"]["raw__Platform identifier"][payload["cols"]["raw__Platform identifier"][0]] == "CXRT"
+
+    # Legacy archive upgrade: drop raw__* columns and re-ingest CSV
+    legacy = df.drop(columns=[c for c in df.columns if c.startswith("raw__")]).copy()
+    upgraded = parse_all_cds_csvs([csv_path], existing_archive=legacy)
+    assert upgraded.loc[0, "raw__Cleared"] == "N"
+    assert upgraded.loc[0, "raw__Platform identifier"] == "CXRT"

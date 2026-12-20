@@ -285,6 +285,8 @@
     rawPrintsPromise: null,
     dbRawIndices: [],
     dbRawSort: { col: "exec_ts", asc: false },
+    rawVisibleCols: null,
+    rawColsOpen: false,
     sidebarCollapsed: localStorage.getItem("dtcc_sidebar_collapsed") === "1",
     sparkCards: [],
     tv: {
@@ -3220,16 +3222,17 @@
     }
   }
 
+  const RAW_COLS_KEY = "dtcc_raw_cols_v1";
   const RAW_PRINT_COLS = [
     { key: "exec_ts", label: "Execution Timestamp", kind: "ts" },
     { key: "event_ts", label: "Event Timestamp", kind: "ts" },
-    { key: "report_date", label: "Report Date", kind: "dict" },
-    { key: "issuer", label: "Issuer", kind: "dict", cls: "raw-sticky-col" },
-    { key: "ufro_flags", label: "UFRO Flags", kind: "flags", cls: "ufro-flags-col", title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
-    { key: "par_spread_bps", label: "Solved Spread (bps)", kind: "num", num: true, dec: 2 },
-    { key: "pricing_source", label: "Pricing Source", kind: "src" },
-    { key: "tenor_bucket", label: "Tenor", kind: "dict" },
-    { key: "tenor_yrs", label: "Tenor (Yrs)", kind: "num", num: true, dec: 2 },
+    { key: "report_date", label: "Report Date", kind: "dict", derived: true },
+    { key: "issuer", label: "Issuer", kind: "dict", cls: "raw-sticky-col", derived: true },
+    { key: "ufro_flags", label: "UFRO Flags", kind: "flags", cls: "ufro-flags-col", derived: true, title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
+    { key: "par_spread_bps", label: "Solved Spread (bps)", kind: "num", num: true, dec: 2, derived: true },
+    { key: "pricing_source", label: "Pricing Source", kind: "src", derived: true },
+    { key: "tenor_bucket", label: "Tenor", kind: "dict", derived: true },
+    { key: "tenor_yrs", label: "Tenor (Yrs)", kind: "num", num: true, dec: 2, derived: true },
     { key: "action", label: "Action Type", kind: "dict" },
     { key: "event_type", label: "Event Type", kind: "dict" },
     { key: "coupon_bps", label: "Fixed Rate / Coupon (bps)", kind: "num", num: true, dec: 1 },
@@ -3248,11 +3251,94 @@
     { key: "underlier_id", label: "Underlier ID-Leg 1", kind: "dict" },
     { key: "ref_entity", label: "UPI Reference Entity", kind: "dict" },
     { key: "product_name", label: "Product Name", kind: "dict" },
-    { key: "is_sub", label: "Subordinated", kind: "bool" },
+    { key: "is_sub", label: "Subordinated", kind: "bool", derived: true },
     { key: "upi", label: "UPI", kind: "dict" },
     { key: "dissem_id", label: "Dissemination ID", kind: "str" },
     { key: "orig_id", label: "Original Dissemination ID", kind: "str" },
   ];
+  const RAW_DEFAULT_COL_KEYS = RAW_PRINT_COLS.map((c) => c.key);
+
+  function loadRawVisibleCols() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(RAW_COLS_KEY) || "null");
+      if (Array.isArray(saved) && saved.length) {
+        return new Set(saved.map(String));
+      }
+    } catch (_) {
+      // Ignore parse errors
+    }
+    return new Set(RAW_DEFAULT_COL_KEYS);
+  }
+
+  function saveRawVisibleCols() {
+    try {
+      localStorage.setItem(RAW_COLS_KEY, JSON.stringify([...(state.rawVisibleCols || RAW_DEFAULT_COL_KEYS)]));
+    } catch (_) {
+      // Ignore quota errors
+    }
+  }
+
+  function getAllRawColSpecs() {
+    const extras = (state.rawPrints?.extraCols || []).map((c) => ({
+      key: c.key,
+      label: c.label,
+      kind: "dict",
+      extraNative: true,
+    }));
+    return [...RAW_PRINT_COLS, ...extras];
+  }
+
+  function getActiveRawColSpecs() {
+    if (!state.rawVisibleCols) state.rawVisibleCols = loadRawVisibleCols();
+    const allSpecs = getAllRawColSpecs();
+    const visible = allSpecs.filter((c) => state.rawVisibleCols.has(c.key));
+    return visible.length ? visible : [RAW_PRINT_COLS[0], RAW_PRINT_COLS[3]];
+  }
+
+  function setRawColsOpen(open) {
+    state.rawColsOpen = Boolean(open);
+    el("dbRawColsMenu")?.classList.toggle("hidden", !state.rawColsOpen);
+    el("dbRawColsBtn")?.setAttribute("aria-expanded", String(state.rawColsOpen));
+    if (state.rawColsOpen) renderRawColsMenu();
+  }
+
+  function renderRawColsMenu() {
+    const listEl = el("dbRawColsList");
+    const btnEl = el("dbRawColsBtn");
+    if (!state.rawVisibleCols) state.rawVisibleCols = loadRawVisibleCols();
+    const allSpecs = getAllRawColSpecs();
+    const activeCount = allSpecs.filter((c) => state.rawVisibleCols.has(c.key)).length;
+    if (btnEl) {
+      btnEl.textContent = `Columns (${activeCount}/${allSpecs.length}) ▾`;
+    }
+    if (!listEl) return;
+
+    const prevScroll = listEl.scrollTop;
+    const derived = allSpecs.filter((c) => c.derived);
+    const coreNative = allSpecs.filter((c) => !c.derived && !c.extraNative);
+    const extraNative = allSpecs.filter((c) => c.extraNative);
+
+    const renderGroup = (title, items) => {
+      if (!items.length) return "";
+      const rows = items
+        .map(
+          (c) => `<label class="groupings-option">
+            <span class="groupings-opt-main">
+              <input type="checkbox" value="${escapeHtml(c.key)}" ${state.rawVisibleCols.has(c.key) ? "checked" : ""} />
+              <span class="groupings-opt-label">${escapeHtml(c.label)}</span>
+            </span>
+          </label>`
+        )
+        .join("");
+      return `<div class="groupings-category">${escapeHtml(title)}</div>${rows}`;
+    };
+
+    listEl.innerHTML =
+      renderGroup(`Tool-Derived (${derived.length})`, derived) +
+      renderGroup(`Core Native DTCC (${coreNative.length})`, coreNative) +
+      renderGroup(`Extra Native DTCC (${extraNative.length})`, extraNative);
+    listEl.scrollTop = prevScroll;
+  }
 
   const RAW_EXACT_SOURCES = new Set(["direct_bps", "direct_spread", "clean_price", "ufro_signed"]);
   const RAW_FLAG_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="ufro-flag-pole" d="M3.25 1.75v12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="ufro-flag-cloth" d="M3.5 2.5h8.25l-1.9 3 1.9 3H3.5z" stroke-linejoin="round"/></svg>`;
@@ -3352,7 +3438,7 @@
       cols.coupon_bps[i] = r.coupon;
       cols.is_capped[i] = r.isCapped ? 1 : 0;
     }
-    return { dicts, cols, count: n, isFallback: true };
+    return { dicts, cols, count: n, extraCols: [], isFallback: true };
   }
 
   function ensureRawPrintsLoaded() {
@@ -3374,7 +3460,9 @@
       .then((json) => {
         const count = json?.cols?.exec_ts?.length || 0;
         if (!count || !json.dicts || !json.cols) throw new Error("Invalid raw_prints.json payload");
-        state.rawPrints = { dicts: json.dicts, cols: json.cols, count, isFallback: false };
+        const extraCols = Array.isArray(json.extra_native_cols) ? json.extra_native_cols : [];
+        state.rawPrints = { dicts: json.dicts, cols: json.cols, count, extraCols, isFallback: false };
+        renderRawColsMenu();
         return state.rawPrints;
       })
       .catch(() => {
@@ -3590,7 +3678,9 @@
     const { dbRawSort } = state;
     const indices = state.dbRawIndices;
 
-    const sortSpec = RAW_PRINT_COLS.find((c) => c.key === dbRawSort.col) || RAW_PRINT_COLS[0];
+    const allSpecs = getAllRawColSpecs();
+    const visibleSpecs = getActiveRawColSpecs();
+    const sortSpec = allSpecs.find((c) => c.key === dbRawSort.col) || visibleSpecs[0];
     const dir = dbRawSort.asc ? 1 : -1;
     const isStrSort = sortSpec.kind === "dict" || sortSpec.kind === "str" || sortSpec.kind === "src";
     const key = sortSpec.key;
@@ -3662,10 +3752,14 @@
     }
 
     emptyEl.classList.add("hidden");
-    thead.innerHTML = `<tr>${RAW_PRINT_COLS.map((c) => {
+    renderRawColsMenu();
+    thead.innerHTML = `<tr>${visibleSpecs.map((c) => {
       const arrow = dbRawSort.col === c.key ? (dbRawSort.asc ? " ▲" : " ▼") : "";
-      const thCls = [c.num ? "num" : "", c.cls || ""].filter(Boolean).join(" ");
-      return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}"${c.title ? ` title="${escapeHtml(c.title)}"` : ""}>${escapeHtml(c.label)}${arrow}</th>`;
+      const thCls = [c.num ? "num" : "", c.cls || "", c.derived ? "raw-derived-col" : ""].filter(Boolean).join(" ");
+      const tipText = c.derived
+        ? `${c.title ? `${c.title} · ` : ""}Tool-Derived column (computed by DTCC CDS Terminal)`
+        : c.title || "Native DTCC CSV column";
+      return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}" title="${escapeHtml(tipText)}">${escapeHtml(c.label)}${arrow}</th>`;
     }).join("")}</tr>`;
 
     tbody.innerHTML = pageSlice
@@ -3674,39 +3768,41 @@
         const iss = dicts.issuer[cols.issuer[idx]];
         const isAmb = src === "ufro_ambiguous";
         const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
-        const cells = RAW_PRINT_COLS.map((c) => {
+        const cells = visibleSpecs.map((c) => {
+          const dCls = c.derived ? " raw-derived-col" : "";
           if (c.key === "exec_ts" || c.key === "event_ts") {
             const v = cols[c.key][idx];
             return `<td>${v !== null && v !== undefined ? escapeHtml(fmtLocalDateTime(v, { withYear: true, withSeconds: true })) : "—"}</td>`;
           }
           if (c.key === "issuer") {
-            return `<td class="raw-sticky-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(iss)}</div></div></td>`;
+            return `<td class="raw-sticky-col${dCls}"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(iss)}</div></div></td>`;
           }
           if (c.key === "ufro_flags") {
             const ambTip = isAmb ? "Ambiguous UFRO: Yes" : "Ambiguous UFRO: No";
             const capTip = isCapU ? "Capped-Notional UFRO: Yes" : "Capped-Notional UFRO: No";
-            return `<td class="ufro-flags-col"><span class="ufro-flags-wrap">
+            return `<td class="ufro-flags-col${dCls}"><span class="ufro-flags-wrap">
               <span class="ufro-flag-icon${isAmb ? " is-active" : ""}" title="${ambTip}">${RAW_FLAG_SVG}</span>
               <span class="ufro-flag-icon${isCapU ? " is-active" : ""}" title="${capTip}">${RAW_FLAG_SVG}</span>
             </span></td>`;
           }
           if (c.key === "pricing_source") {
             const pCls = isAmb ? " is-ambig" : RAW_EXACT_SOURCES.has(src) ? " is-exact" : "";
-            return `<td><span class="raw-src-pill${pCls}">${escapeHtml(src)}</span></td>`;
+            return `<td class="${dCls.trim()}"><span class="raw-src-pill${pCls}">${escapeHtml(src)}</span></td>`;
           }
           if (c.key === "is_sub") {
-            return `<td>${cols.is_sub[idx] ? "Yes" : "No"}</td>`;
+            return `<td class="${dCls.trim()}">${cols.is_sub[idx] ? "Yes" : "No"}</td>`;
           }
           if (c.kind === "num") {
             const v = cols[c.key][idx];
-            return `<td class="num">${v !== null && v !== undefined && Number.isFinite(v) ? fmtNum(v, c.dec ?? 2) : "—"}</td>`;
+            return `<td class="num${dCls}">${v !== null && v !== undefined && Number.isFinite(v) ? fmtNum(v, c.dec ?? 2) : "—"}</td>`;
           }
           if (c.kind === "str") {
             const v = cols[c.key][idx];
-            return `<td>${v ? escapeHtml(v) : "—"}</td>`;
+            return `<td class="${dCls.trim()}">${v ? escapeHtml(v) : "—"}</td>`;
           }
-          const v = dicts[c.key] ? dicts[c.key][cols[c.key][idx]] : "";
-          return `<td${c.num ? ' class="num"' : ""}>${v ? escapeHtml(v) : "—"}</td>`;
+          const v = dicts[c.key] && cols[c.key] ? dicts[c.key][cols[c.key][idx]] : "";
+          const tdCls = [c.num ? "num" : "", c.derived ? "raw-derived-col" : ""].filter(Boolean).join(" ");
+          return `<td${tdCls ? ` class="${tdCls}"` : ""}>${v ? escapeHtml(v) : "—"}</td>`;
         }).join("");
         return `<tr>${cells}</tr>`;
       })
@@ -3716,7 +3812,8 @@
   function exportRawDatabaseCsv() {
     if (!state.rawPrints || !state.dbRawIndices.length) return;
     const { dicts, cols } = state.rawPrints;
-    const headers = RAW_PRINT_COLS.map((c) => `"${c.label.replace(/"/g, '""')}"`);
+    const visibleSpecs = getActiveRawColSpecs();
+    const headers = visibleSpecs.map((c) => `"${c.label.replace(/"/g, '""')}"`);
     const lines = [headers.join(",")];
     const esc = (v) => {
       const s = v === null || v === undefined ? "" : String(v);
@@ -3726,7 +3823,7 @@
       const src = dicts.pricing_source[cols.pricing_source[idx]];
       const isAmb = src === "ufro_ambiguous";
       const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
-      const vals = RAW_PRINT_COLS.map((c) => {
+      const vals = visibleSpecs.map((c) => {
         if (c.key === "exec_ts" || c.key === "event_ts") {
           const v = cols[c.key][idx];
           return v !== null && v !== undefined ? esc(fmtLocalDateTime(v, { withYear: true, withSeconds: true })) : "";
@@ -3740,7 +3837,7 @@
           return v !== null && v !== undefined ? v : "";
         }
         if (c.kind === "str") return esc(cols[c.key][idx]);
-        return esc(dicts[c.key] ? dicts[c.key][cols[c.key][idx]] : "");
+        return esc(dicts[c.key] && cols[c.key] ? dicts[c.key][cols[c.key][idx]] : "");
       });
       lines.push(vals.join(","));
     }
@@ -4352,6 +4449,9 @@
       if (state.dbOpenMenu && !ev.target.closest(".db-ms-wrap")) {
         setDbMultiOpen(null);
       }
+      if (state.rawColsOpen && !ev.target.closest("#dbRawColsWrap")) {
+        setRawColsOpen(false);
+      }
     });
 
     for (const id of ["primaryTenor", "priceMode", "sortGrid", "cardsPerRow"]) {
@@ -4526,6 +4626,33 @@
         renderDatabaseView();
       });
     });
+    el("dbRawColsBtn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setRawColsOpen(!state.rawColsOpen);
+    });
+    el("dbRawColsResetBtn")?.addEventListener("click", () => {
+      state.rawVisibleCols = new Set(RAW_DEFAULT_COL_KEYS);
+      saveRawVisibleCols();
+      renderRawColsMenu();
+      if (state.dbMode === "raw") renderRawDatabaseTable();
+    });
+    el("dbRawColsAllBtn")?.addEventListener("click", () => {
+      state.rawVisibleCols = new Set(getAllRawColSpecs().map((c) => c.key));
+      saveRawVisibleCols();
+      renderRawColsMenu();
+      if (state.dbMode === "raw") renderRawDatabaseTable();
+    });
+    el("dbRawColsList")?.addEventListener("change", (ev) => {
+      const cb = ev.target.closest('input[type="checkbox"]');
+      if (!cb) return;
+      if (!state.rawVisibleCols) state.rawVisibleCols = loadRawVisibleCols();
+      if (cb.checked) state.rawVisibleCols.add(cb.value);
+      else if (state.rawVisibleCols.size > 1) state.rawVisibleCols.delete(cb.value);
+      else cb.checked = true;
+      saveRawVisibleCols();
+      renderRawColsMenu();
+      if (state.dbMode === "raw") renderRawDatabaseTable();
+    });
     for (const id of ["dbMinPrints", "dbPageSize", "dbMaxSpread", "dbRawAction"]) {
       el(id)?.addEventListener("change", () => {
         state.dbPage = 1;
@@ -4552,7 +4679,7 @@
         if (state.dbRawSort.col === key) state.dbRawSort.asc = !state.dbRawSort.asc;
         else {
           state.dbRawSort.col = key;
-          const spec = RAW_PRINT_COLS.find((c) => c.key === key);
+          const spec = getAllRawColSpecs().find((c) => c.key === key);
           state.dbRawSort.asc = Boolean(spec && (spec.kind === "dict" || spec.kind === "str" || spec.kind === "src"));
         }
         state.dbPage = 1;
@@ -4608,6 +4735,8 @@
         closeRefreshModal();
       } else if (state.dbOpenMenu) {
         setDbMultiOpen(null);
+      } else if (state.rawColsOpen) {
+        setRawColsOpen(false);
       } else if (state.wlColsOpen) {
         setWlColsOpen(false);
       } else if (state.groupingsOpen) {

@@ -1830,6 +1830,97 @@ tbody tr:hover {
   background: var(--bg-hover);
 }
 
+#dbTable.db-raw-mode thead th.raw-derived-col {
+  background: rgba(99, 102, 241, 0.14);
+  border-top: 2px solid rgba(129, 140, 248, 0.72);
+  color: #c7d2fe;
+}
+
+#dbTable.db-raw-mode tbody td.raw-derived-col {
+  background: rgba(99, 102, 241, 0.065);
+}
+
+#dbTable.db-raw-mode tbody tr:hover td.raw-derived-col {
+  background: rgba(99, 102, 241, 0.13);
+}
+
+#dbTable.db-raw-mode thead th.raw-sticky-col.raw-derived-col {
+  background: #1b243b;
+}
+
+#dbTable.db-raw-mode tbody td.raw-sticky-col.raw-derived-col {
+  background: #192136;
+}
+
+#dbTable.db-raw-mode tbody tr:hover td.raw-sticky-col.raw-derived-col {
+  background: #232f4b;
+}
+
+[data-theme="light"] #dbTable.db-raw-mode thead th.raw-derived-col {
+  background: rgba(79, 70, 229, 0.10);
+  border-top: 2px solid rgba(79, 70, 229, 0.65);
+  color: #312e81;
+}
+
+[data-theme="light"] #dbTable.db-raw-mode tbody td.raw-derived-col {
+  background: rgba(79, 70, 229, 0.045);
+}
+
+[data-theme="light"] #dbTable.db-raw-mode tbody tr:hover td.raw-derived-col {
+  background: rgba(79, 70, 229, 0.095);
+}
+
+[data-theme="light"] #dbTable.db-raw-mode thead th.raw-sticky-col.raw-derived-col {
+  background: #ebeefe;
+}
+
+[data-theme="light"] #dbTable.db-raw-mode tbody td.raw-sticky-col.raw-derived-col {
+  background: #f1f3fd;
+}
+
+[data-theme="light"] #dbTable.db-raw-mode tbody tr:hover td.raw-sticky-col.raw-derived-col {
+  background: #e5e9fb;
+}
+
+.db-raw-legend {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin: 0.1rem 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.raw-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.raw-legend-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+}
+
+.raw-legend-swatch.is-native {
+  background: var(--bg-card);
+}
+
+.raw-legend-swatch.is-derived {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(129, 140, 248, 0.75);
+}
+
+.db-raw-cols-menu {
+  width: 280px;
+  right: 0;
+  left: auto;
+  z-index: 65;
+}
+
 .raw-src-pill {
   display: inline-block;
   padding: 0.08rem 0.36rem;

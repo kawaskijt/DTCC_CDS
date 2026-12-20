@@ -285,6 +285,8 @@
     rawPrintsPromise: null,
     dbRawIndices: [],
     dbRawSort: { col: "exec_ts", asc: false },
+    dbGroupMode: "none",
+    dbCollapsedGroups: new Set(),
     rawVisibleCols: null,
     rawColsOpen: false,
     sidebarCollapsed: localStorage.getItem("dtcc_sidebar_collapsed") === "1",
@@ -3479,10 +3481,178 @@
     return state.rawPrintsPromise;
   }
 
+  const ENTITY_TOKEN_EXPAND = {
+    MTR: "MOTOR",
+    CR: "CREDIT",
+    COMMS: "COMMUNICATIONS",
+    COMM: "COMMUNICATIONS",
+    CAP: "CAPITAL",
+    HLDGS: "HOLDINGS",
+    HLDG: "HOLDINGS",
+    INTL: "INTERNATIONAL",
+    FIN: "FINANCE",
+    SVCS: "SERVICES",
+    SVC: "SERVICE",
+    TECH: "TECHNOLOGY",
+    SYS: "SYSTEMS",
+    INDS: "INDUSTRIES",
+    MFG: "MANUFACTURING",
+    MGMT: "MANAGEMENT",
+    PRODS: "PRODUCTS",
+    PTNRS: "PARTNERS",
+    PROPS: "PROPERTIES",
+  };
+
+  const ENTITY_SUFFIX_RE =
+    /\s+(?:PUBLIC\s+LIMITED\s+COMPANY|DESIGNATED\s+ACTIVITY\s+COMPANY|CORPORATION|CORP|INCORPORATED|INC|LIMITED|LTD|COMPANY|CO|PLC|L\s*L\s*C|LLC|L\s*P|LP|LLP|N\s*V|NV|B\s*V|BV|S\s*A\s*R\s*L|SARL|S\s*A\s*S|SAS|S\s*P\s*A|SPA|S\s*A|SA|A\s*G|AG|A\s*S|AS|S\s*E|SE|GMBH|KGAA|DAC|AB|ASA|OYJ|AKTIENGESELLSCHAFT|AKTIEBOLAGET|AKTIEBOLAG|HOLDINGS?|GROUP|GRP|USA|U\s*S\s*A|U\s*S)$/;
+
+  const ENTITY_ALIAS_MAP = {
+    WHR: "WHIRLPOOL",
+    AMD: "ADVANCED MICRO DEVICES",
+    IBM: "INTERNATIONAL BUSINESS MACHINES",
+    NVDA: "NVIDIA",
+    INTC: "INTEL",
+    MSFT: "MICROSOFT",
+    AMZN: "AMAZON",
+    ORCL: "ORACLE",
+    NFLX: "NETFLIX",
+    DIS: "WALT DISNEY",
+    BA: "BOEING",
+    GM: "GENERAL MOTORS",
+    GE: "GENERAL ELECTRIC",
+    STLA: "STELLANTIS",
+    SFTBY: "SOFTBANK",
+    SFTBF: "SOFTBANK",
+    NEE: "NEXTERA ENERGY",
+    AVGO: "BROADCOM",
+    STM: "STMICROELECTRONICS",
+    TSM: "TAIWAN SEMICONDUCTOR MANUFACTURING",
+    TSMC: "TAIWAN SEMICONDUCTOR MANUFACTURING",
+    BABA: "ALIBABA",
+    VZ: "VERIZON COMMUNICATIONS",
+    CMCSA: "COMCAST",
+    JPM: "JPMORGAN CHASE",
+    BAC: "BANK OF AMERICA",
+    GS: "GOLDMAN SACHS",
+    MS: "MORGAN STANLEY",
+    WFC: "WELLS FARGO",
+    AXP: "AMERICAN EXPRESS",
+    COF: "CAPITAL ONE FINANCIAL",
+    PG: "PROCTER AND GAMBLE",
+    UNH: "UNITEDHEALTH",
+    CSCO: "CISCO SYSTEMS",
+    F: "FORD MOTOR",
+    XOM: "EXXON MOBIL",
+    CVX: "CHEVRON",
+  };
+
+  const ENTITY_ACRONYMS = new Set([
+    "IBM", "AMD", "RTX", "UBS", "CSX", "APA", "NVIDIA", "HP", "HPE", "GE", "GM",
+    "AT", "AES", "AIG", "AEP", "BBVA", "BNP", "BP", "BT", "CNA", "CNH", "CVS",
+    "DISH", "EOG", "EQT", "GMAC", "HSBC", "ING", "ITC", "JPM", "KPN", "LVMH",
+    "MGM", "MPT", "MTN", "NRG", "NXP", "OXY", "PNC", "PPG", "RBS", "RWE", "SAP",
+    "STM", "TDC", "TEVA", "TJX", "TSMC", "UPS", "VFC", "WPP", "YPF", "PLC", "LLC",
+    "LP", "NV", "BV", "SA", "AG", "SE", "AB", "DAC", "USA", "UK",
+  ]);
+
+  const entityKeyCache = new Map();
+
+  function resolveEntityKey(issuer) {
+    const raw = String(issuer || "").trim();
+    if (!raw) return "UNKNOWN";
+    const cached = entityKeyCache.get(raw);
+    if (cached !== undefined) return cached;
+
+    let s = raw.replace(/\s*\(Sub\)\s*$/i, "");
+    s = s.replace(/\/\s*The\s*$/i, "");
+    s = s.replace(/\bAT\s*&\s*T\b/gi, "AT AND T");
+    s = s.replace(/\bInc\.?\s+4T$/i, "Inc");
+    s = s.replace(/&/g, " AND ");
+    s = s.replace(/[.,;:'"/\\()\-]+/g, " ");
+    s = s.replace(/\s+/g, " ").trim().toUpperCase();
+    s = s.replace(/^THE\s+/, "");
+    s = s.replace(/\bSOCIETA\s+PER\s+AZIONI\b/g, "SPA");
+    s = s.replace(/\bSOCIEDAD\s+ANONIMA\b/g, "SA");
+    s = s.replace(/\bSOCIETE\s+ANONYME\b/g, "SA");
+    s = s.replace(/\bL\s+L\s+C\b/g, "LLC");
+    s = s.replace(/\bL\s+P\b/g, "LP");
+    s = s.replace(/\bN\s+V\b/g, "NV");
+    s = s.replace(/\bB\s+V\b/g, "BV");
+    s = s.replace(/\bS\s+A\s+R\s+L\b/g, "SARL");
+    s = s.replace(/\bS\s+P\s+A\b/g, "SPA");
+    s = s.replace(/\bS\s+A\s+S\b/g, "SAS");
+    s = s.replace(/\bS\s+A\b/g, "SA");
+    s = s.replace(/\bA\s+G\b/g, "AG");
+    s = s.replace(/\bS\s+E\b/g, "SE");
+
+    s = s
+      .split(" ")
+      .map((tok) => ENTITY_TOKEN_EXPAND[tok] || tok)
+      .join(" ");
+
+    let prev = null;
+    while (prev !== s) {
+      prev = s;
+      s = s.replace(ENTITY_SUFFIX_RE, "").trim();
+    }
+    if (s === "AT AND T") {
+      // Keep canonical AT&T key
+    }
+    const mapped = ENTITY_ALIAS_MAP[s] || s || raw.toUpperCase();
+    entityKeyCache.set(raw, mapped);
+    return mapped;
+  }
+
+  function pickEntityDisplayName(memberNames, entityKey) {
+    if (entityKey === "AT AND T") return "AT&T";
+    const uniq = [...new Set(memberNames.map((n) => String(n || "").trim()).filter(Boolean))];
+    if (uniq.length === 1) return uniq[0];
+    const isMixedCase = (n) => /[a-z]/.test(n) && /[A-Z]/.test(n);
+    const nonSub = uniq.filter((n) => !/\(Sub\)\s*$/i.test(n));
+    const pool = nonSub.length ? nonSub : uniq;
+    const mixed = pool.filter(isMixedCase);
+    if (mixed.length) {
+      const substantive = mixed.filter((n) => n.length > 4);
+      const bestList = substantive.length ? substantive : mixed;
+      return [...bestList].sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
+    }
+    return entityKey
+      .split(" ")
+      .map((tok) => {
+        if (tok === "AND") return "&";
+        if (ENTITY_ACRONYMS.has(tok) || (tok.length <= 3 && !/[AEIOU]/.test(tok))) return tok;
+        return tok.charAt(0) + tok.slice(1).toLowerCase();
+      })
+      .join(" ");
+  }
+
+  function syncDbGroupCheckboxes() {
+    const sumCb = el("dbGroupByEntityCb");
+    const rawEntCb = el("dbRawGroupEntityCb");
+    const rawIssCb = el("dbRawGroupIssuerCb");
+    if (state.dbMode === "summary" && state.dbGroupMode === "issuer") {
+      state.dbGroupMode = "none";
+    }
+    if (sumCb) {
+      sumCb.checked = state.dbGroupMode === "entity";
+      sumCb.closest(".db-group-check")?.classList.toggle("is-checked", sumCb.checked);
+    }
+    if (rawEntCb) {
+      rawEntCb.checked = state.dbGroupMode === "entity";
+      rawEntCb.closest(".db-group-check")?.classList.toggle("is-checked", rawEntCb.checked);
+    }
+    if (rawIssCb) {
+      rawIssCb.checked = state.dbGroupMode === "issuer";
+      rawIssCb.closest(".db-group-check")?.classList.toggle("is-checked", rawIssCb.checked);
+    }
+  }
+
   function setDbMode(mode) {
     state.dbMode = mode === "raw" ? "raw" : "summary";
     state.dbPage = 1;
+    state.dbCollapsedGroups.clear();
     const isRaw = state.dbMode === "raw";
+    syncDbGroupCheckboxes();
 
     const btnSum = el("dbModeSummaryBtn");
     const btnRaw = el("dbModeRawBtn");
@@ -3725,25 +3895,16 @@
 
     const reqSize = Number(el("dbPageSize")?.value) || 0;
     const pageSize = reqSize > 0 ? Math.min(reqSize, 500) : 500;
-    const totalRows = indices.length;
-    const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
-    state.dbPage = Math.min(Math.max(1, state.dbPage), totalPages);
-    const startIdx = (state.dbPage - 1) * pageSize;
-    const endIdx = Math.min(totalRows, startIdx + pageSize);
-    const pageSlice = indices.slice(startIdx, endIdx);
-
-    el("dbResultMeta").textContent =
-      totalRows === 0
-        ? "Raw DTCC Prints (0 matching)"
-        : `Showing ${(startIdx + 1).toLocaleString()}–${endIdx.toLocaleString()} of ${totalRows.toLocaleString()} Raw Prints${reqSize === 0 && totalRows > 500 ? " (capped at 500/page; CSV exports all)" : ""}`;
-    el("dbPageInfo").textContent = `Page ${state.dbPage} of ${totalPages.toLocaleString()}`;
-    el("dbPrevPage").disabled = state.dbPage <= 1;
-    el("dbNextPage").disabled = state.dbPage >= totalPages;
-
     const thead = el("dbTableHead");
     const tbody = el("dbTableBody");
     const emptyEl = el("dbEmpty");
+    const totalRows = indices.length;
+
     if (totalRows === 0) {
+      el("dbResultMeta").textContent = "Raw DTCC Prints (0 matching)";
+      el("dbPageInfo").textContent = "Page 1 of 1";
+      el("dbPrevPage").disabled = true;
+      el("dbNextPage").disabled = true;
       thead.innerHTML = "";
       tbody.innerHTML = "";
       emptyEl.textContent = "No raw DTCC prints match the current filters.";
@@ -3762,51 +3923,153 @@
       return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}" title="${escapeHtml(tipText)}">${escapeHtml(c.label)}${arrow}</th>`;
     }).join("")}</tr>`;
 
-    tbody.innerHTML = pageSlice
-      .map((idx) => {
-        const src = dicts.pricing_source[cols.pricing_source[idx]];
-        const iss = dicts.issuer[cols.issuer[idx]];
-        const isAmb = src === "ufro_ambiguous";
-        const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
-        const cells = visibleSpecs.map((c) => {
-          const dCls = c.derived ? " raw-derived-col" : "";
-          if (c.key === "exec_ts" || c.key === "event_ts") {
-            const v = cols[c.key][idx];
-            return `<td>${v !== null && v !== undefined ? escapeHtml(fmtLocalDateTime(v, { withYear: true, withSeconds: true })) : "—"}</td>`;
+    const renderRawPrintRow = (idx, isMember) => {
+      const src = dicts.pricing_source[cols.pricing_source[idx]];
+      const iss = dicts.issuer[cols.issuer[idx]];
+      const isAmb = src === "ufro_ambiguous";
+      const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
+      const cells = visibleSpecs.map((c) => {
+        const dCls = c.derived ? " raw-derived-col" : "";
+        if (c.key === "exec_ts" || c.key === "event_ts") {
+          const v = cols[c.key][idx];
+          return `<td>${v !== null && v !== undefined ? escapeHtml(fmtLocalDateTime(v, { withYear: true, withSeconds: true })) : "—"}</td>`;
+        }
+        if (c.key === "issuer") {
+          return `<td class="raw-sticky-col${dCls}"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(iss)}</div></div></td>`;
+        }
+        if (c.key === "ufro_flags") {
+          const ambTip = isAmb ? "Ambiguous UFRO: Yes" : "Ambiguous UFRO: No";
+          const capTip = isCapU ? "Capped-Notional UFRO: Yes" : "Capped-Notional UFRO: No";
+          return `<td class="ufro-flags-col${dCls}"><span class="ufro-flags-wrap">
+            <span class="ufro-flag-icon${isAmb ? " is-active" : ""}" title="${ambTip}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isCapU ? " is-active" : ""}" title="${capTip}">${RAW_FLAG_SVG}</span>
+          </span></td>`;
+        }
+        if (c.key === "pricing_source") {
+          const pCls = isAmb ? " is-ambig" : RAW_EXACT_SOURCES.has(src) ? " is-exact" : "";
+          return `<td class="${dCls.trim()}"><span class="raw-src-pill${pCls}">${escapeHtml(src)}</span></td>`;
+        }
+        if (c.key === "is_sub") {
+          return `<td class="${dCls.trim()}">${cols.is_sub[idx] ? "Yes" : "No"}</td>`;
+        }
+        if (c.kind === "num") {
+          const v = cols[c.key][idx];
+          return `<td class="num${dCls}">${v !== null && v !== undefined && Number.isFinite(v) ? fmtNum(v, c.dec ?? 2) : "—"}</td>`;
+        }
+        if (c.kind === "str") {
+          const v = cols[c.key][idx];
+          return `<td class="${dCls.trim()}">${v ? escapeHtml(v) : "—"}</td>`;
+        }
+        const v = dicts[c.key] && cols[c.key] ? dicts[c.key][cols[c.key][idx]] : "";
+        const tdCls = [c.num ? "num" : "", c.derived ? "raw-derived-col" : ""].filter(Boolean).join(" ");
+        return `<td${tdCls ? ` class="${tdCls}"` : ""}>${v ? escapeHtml(v) : "—"}</td>`;
+      }).join("");
+      return `<tr${isMember ? ' class="db-entity-member-row"' : ""}>${cells}</tr>`;
+    };
+
+    if (state.dbGroupMode === "entity" || state.dbGroupMode === "issuer") {
+      const byEntity = state.dbGroupMode === "entity";
+      const dIss = dicts.issuer;
+      const cIss = cols.issuer;
+      const groupMap = new Map();
+
+      for (const idx of indices) {
+        const iss = dIss[cIss[idx]];
+        const gKey = byEntity ? resolveEntityKey(iss) : iss;
+        let grp = groupMap.get(gKey);
+        if (!grp) {
+          grp = { key: gKey, issuers: new Set(), indices: [] };
+          groupMap.set(gKey, grp);
+        }
+        grp.issuers.add(iss);
+        grp.indices.push(idx);
+      }
+
+      const groupList = [...groupMap.values()].map((g) => ({
+        ...g,
+        label: byEntity ? pickEntityDisplayName([...g.issuers], g.key) : g.key,
+      }));
+
+      if (byEntity && dbRawSort.col === "issuer") {
+        groupList.sort((a, b) => a.label.localeCompare(b.label) * dir);
+      }
+
+      // Build virtual display items (banner for collapsed group; prints for expanded groups)
+      const displayItems = [];
+      for (const grp of groupList) {
+        const isCollapsed = state.dbCollapsedGroups.has(grp.key);
+        if (isCollapsed) {
+          displayItems.push({ kind: "banner", grp, cont: false, collapsed: true });
+        } else {
+          for (let j = 0; j < grp.indices.length; j++) {
+            displayItems.push({ kind: "row", grp, idx: grp.indices[j], isFirst: j === 0 });
           }
-          if (c.key === "issuer") {
-            return `<td class="raw-sticky-col${dCls}"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(iss)}</div></div></td>`;
+        }
+      }
+
+      const totalItems = displayItems.length;
+      const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+      state.dbPage = Math.min(Math.max(1, state.dbPage), totalPages);
+      const startIdx = (state.dbPage - 1) * pageSize;
+      const endIdx = Math.min(totalItems, startIdx + pageSize);
+      const pageItems = displayItems.slice(startIdx, endIdx);
+
+      el("dbResultMeta").textContent =
+        `Showing ${groupList.length.toLocaleString()} ${byEntity ? "Entities" : "Issuers"} (${totalRows.toLocaleString()} Raw Prints)${reqSize === 0 && totalItems > 500 ? " · capped at 500 rows/page" : ""}`;
+      el("dbPageInfo").textContent = `Page ${state.dbPage} of ${totalPages.toLocaleString()}`;
+      el("dbPrevPage").disabled = state.dbPage <= 1;
+      el("dbNextPage").disabled = state.dbPage >= totalPages;
+
+      const colspan = visibleSpecs.length;
+      const htmlParts = [];
+      let lastGroupKey = null;
+      const emitBanner = (grp, isCont, isCollapsed) => {
+        const issCount = grp.issuers.size;
+        const pCount = grp.indices.length;
+        const caret = isCollapsed ? "▸" : "▾";
+        const pillHtml = byEntity
+          ? `<span class="db-banner-pill${issCount > 1 ? " is-multi" : ""}">${issCount} ${issCount === 1 ? "issuer" : "issuers"}</span>`
+          : "";
+        const contHtml = isCont ? `<span class="db-banner-pill">(cont.)</span>` : "";
+        htmlParts.push(`<tr class="db-entity-banner-row" data-group-toggle="${escapeHtml(grp.key)}">
+          <td colspan="${colspan}"><div class="db-banner-sticky">
+            <span class="db-banner-caret" aria-hidden="true">${caret}</span>
+            <span class="db-banner-title">${escapeHtml(grp.label)}</span>
+            ${pillHtml}${contHtml}
+            <span class="db-banner-meta">${pCount.toLocaleString()} ${pCount === 1 ? "print" : "prints"}</span>
+          </div></td>
+        </tr>`);
+      };
+
+      for (const item of pageItems) {
+        if (item.kind === "banner") {
+          emitBanner(item.grp, false, true);
+          lastGroupKey = item.grp.key;
+        } else {
+          if (item.grp.key !== lastGroupKey) {
+            emitBanner(item.grp, !item.isFirst, false);
+            lastGroupKey = item.grp.key;
           }
-          if (c.key === "ufro_flags") {
-            const ambTip = isAmb ? "Ambiguous UFRO: Yes" : "Ambiguous UFRO: No";
-            const capTip = isCapU ? "Capped-Notional UFRO: Yes" : "Capped-Notional UFRO: No";
-            return `<td class="ufro-flags-col${dCls}"><span class="ufro-flags-wrap">
-              <span class="ufro-flag-icon${isAmb ? " is-active" : ""}" title="${ambTip}">${RAW_FLAG_SVG}</span>
-              <span class="ufro-flag-icon${isCapU ? " is-active" : ""}" title="${capTip}">${RAW_FLAG_SVG}</span>
-            </span></td>`;
-          }
-          if (c.key === "pricing_source") {
-            const pCls = isAmb ? " is-ambig" : RAW_EXACT_SOURCES.has(src) ? " is-exact" : "";
-            return `<td class="${dCls.trim()}"><span class="raw-src-pill${pCls}">${escapeHtml(src)}</span></td>`;
-          }
-          if (c.key === "is_sub") {
-            return `<td class="${dCls.trim()}">${cols.is_sub[idx] ? "Yes" : "No"}</td>`;
-          }
-          if (c.kind === "num") {
-            const v = cols[c.key][idx];
-            return `<td class="num${dCls}">${v !== null && v !== undefined && Number.isFinite(v) ? fmtNum(v, c.dec ?? 2) : "—"}</td>`;
-          }
-          if (c.kind === "str") {
-            const v = cols[c.key][idx];
-            return `<td class="${dCls.trim()}">${v ? escapeHtml(v) : "—"}</td>`;
-          }
-          const v = dicts[c.key] && cols[c.key] ? dicts[c.key][cols[c.key][idx]] : "";
-          const tdCls = [c.num ? "num" : "", c.derived ? "raw-derived-col" : ""].filter(Boolean).join(" ");
-          return `<td${tdCls ? ` class="${tdCls}"` : ""}>${v ? escapeHtml(v) : "—"}</td>`;
-        }).join("");
-        return `<tr>${cells}</tr>`;
-      })
-      .join("");
+          htmlParts.push(renderRawPrintRow(item.idx, true));
+        }
+      }
+      tbody.innerHTML = htmlParts.join("");
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+    state.dbPage = Math.min(Math.max(1, state.dbPage), totalPages);
+    const startIdx = (state.dbPage - 1) * pageSize;
+    const endIdx = Math.min(totalRows, startIdx + pageSize);
+    const pageSlice = indices.slice(startIdx, endIdx);
+
+    el("dbResultMeta").textContent =
+      `Showing ${(startIdx + 1).toLocaleString()}–${endIdx.toLocaleString()} of ${totalRows.toLocaleString()} Raw Prints${reqSize === 0 && totalRows > 500 ? " (capped at 500/page; CSV exports all)" : ""}`;
+    el("dbPageInfo").textContent = `Page ${state.dbPage} of ${totalPages.toLocaleString()}`;
+    el("dbPrevPage").disabled = state.dbPage <= 1;
+    el("dbNextPage").disabled = state.dbPage >= totalPages;
+
+    tbody.innerHTML = pageSlice.map((idx) => renderRawPrintRow(idx, false)).join("");
   }
 
   function exportRawDatabaseCsv() {
@@ -3885,31 +4148,60 @@
 
     state.dbFilteredRows = sorted;
 
+    const renderSummaryRow = (r, isMember) => {
+      const isWatched = state.selectedIssuers.has(r.issuer);
+
+      let chgCell = `<td class="num">—</td>`;
+      if (r.chg5y !== null && Number.isFinite(r.chg5y)) {
+        const chgCls = r.chg5y > 0.05 ? "delta-up" : r.chg5y < -0.05 ? "delta-down" : "delta-flat";
+        const sign = r.chg5y >= 0 ? "+" : "";
+        chgCell = `<td class="num"><span class="card-delta ${chgCls}">${sign}${fmtNum(r.chg5y, 1)}</span></td>`;
+      }
+
+      const volTxt = r.volumeM > 0 ? `$${fmtNum(r.volumeM, 1)}M${r.hasCapped ? "+" : ""}` : "—";
+
+      const spreadCells = dbTenors
+        .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
+        .join("");
+
+      const pdCells =
+        `<td class="num rec-col">${r.recoveryPct}%</td>` +
+        dbTenors.map((t) => `<td class="num pd-col">${fmtPdCell(r[`pd_${t}`], r[t])}</td>`).join("");
+
+      const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)}bp` : "5Y: —";
+      const pdVal = r["pd_5Y"] !== null && r["pd_5Y"] !== undefined ? ` · Def: ${fmtNum(r["pd_5Y"], 1)}%` : "";
+      const trCls = [isWatched ? "is-watched" : "", isMember ? "db-entity-member-row" : ""].filter(Boolean).join(" ");
+
+      return `<tr class="${trCls}">
+        <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
+        <td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>
+        <td>${themeBadgeHtml(r)}</td>
+        <td class="ufro-flags-col">${ufroFlagsCellHtml(r)}</td>
+        <td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>
+        ${spreadCells}
+        ${pdCells}
+        ${chgCell}
+        <td class="num">${escapeHtml(volTxt)}</td>
+        <td class="num">${r.total_prints.toLocaleString()}</td>
+        <td>${escapeHtml(r.primary_source)}</td>
+        <td>${escapeHtml(r.last_trade)}</td>
+      </tr>`;
+    };
+
     const pageSize = Number(el("dbPageSize")?.value) || 0;
-    const totalRows = sorted.length;
-    const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(totalRows / pageSize)) : 1;
-    state.dbPage = Math.min(Math.max(1, state.dbPage), totalPages);
-
-    const startIdx = pageSize > 0 ? (state.dbPage - 1) * pageSize : 0;
-    const endIdx = pageSize > 0 ? Math.min(totalRows, startIdx + pageSize) : totalRows;
-    const pageRows = sorted.slice(startIdx, endIdx);
-
-    el("dbResultMeta").textContent =
-      totalRows === 0
-        ? "All Issuers (0 matching)"
-        : `Showing ${startIdx + 1}–${endIdx} of ${totalRows.toLocaleString()} Issuers`;
-    el("dbPageInfo").textContent = `Page ${state.dbPage} of ${totalPages}`;
-    el("dbPrevPage").disabled = state.dbPage <= 1;
-    el("dbNextPage").disabled = state.dbPage >= totalPages;
-
     const thead = el("dbTableHead");
     const tbody = el("dbTableBody");
     const emptyEl = el("dbEmpty");
+    const totalRows = sorted.length;
 
     if (totalRows === 0) {
+      el("dbResultMeta").textContent = "All Issuers (0 matching)";
+      el("dbPageInfo").textContent = "Page 1 of 1";
+      el("dbPrevPage").disabled = true;
+      el("dbNextPage").disabled = true;
       thead.innerHTML = "";
       tbody.innerHTML = "";
-      emptyEl.textContent = "No issuers match the current Database and sidebar filters.";
+      emptyEl.textContent = "No issuers match the current Database filters.";
       emptyEl.classList.remove("hidden");
       return;
     }
@@ -3927,46 +4219,101 @@
       })
       .join("")}</tr>`;
 
-    tbody.innerHTML = pageRows
-      .map((r) => {
-        const isWatched = state.selectedIssuers.has(r.issuer);
-
-        let chgCell = `<td class="num">—</td>`;
-        if (r.chg5y !== null && Number.isFinite(r.chg5y)) {
-          const chgCls = r.chg5y > 0.05 ? "delta-up" : r.chg5y < -0.05 ? "delta-down" : "delta-flat";
-          const sign = r.chg5y >= 0 ? "+" : "";
-          chgCell = `<td class="num"><span class="card-delta ${chgCls}">${sign}${fmtNum(r.chg5y, 1)}</span></td>`;
+    if (state.dbGroupMode === "entity") {
+      const clusterMap = new Map();
+      for (const r of sorted) {
+        const eKey = resolveEntityKey(r.issuer);
+        let cl = clusterMap.get(eKey);
+        if (!cl) {
+          cl = { key: eKey, rows: [], totalPrints: 0, totalVolM: 0, hasCapped: false };
+          clusterMap.set(eKey, cl);
         }
+        cl.rows.push(r);
+        cl.totalPrints += r.total_prints || 0;
+        cl.totalVolM += r.volumeM || 0;
+        if (r.hasCapped) cl.hasCapped = true;
+      }
 
-        const volTxt = r.volumeM > 0 ? `$${fmtNum(r.volumeM, 1)}M${r.hasCapped ? "+" : ""}` : "—";
+      const clusters = [...clusterMap.values()].map((cl) => ({
+        ...cl,
+        label: pickEntityDisplayName(cl.rows.map((x) => x.issuer), cl.key),
+      }));
 
-        const spreadCells = dbTenors
-          .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
-          .join("");
+      const clusterVal = (cl) => {
+        if (dbSort.col === "issuer") return cl.label;
+        if (dbSort.col === "total_prints") return cl.totalPrints;
+        if (dbSort.col === "volumeM") return cl.totalVolM;
+        if (dbSort.col === "watched") return cl.rows.some((r) => state.selectedIssuers.has(r.issuer)) ? 1 : 0;
+        return cl.rows[0][dbSort.col];
+      };
 
-        const pdCells =
-          `<td class="num rec-col">${r.recoveryPct}%</td>` +
-          dbTenors.map((t) => `<td class="num pd-col">${fmtPdCell(r[`pd_${t}`], r[t])}</td>`).join("");
+      clusters.sort((a, b) => {
+        const va = clusterVal(a);
+        const vb = clusterVal(b);
+        const aNull = va === null || va === undefined || (typeof va === "number" && !Number.isFinite(va));
+        const bNull = vb === null || vb === undefined || (typeof vb === "number" && !Number.isFinite(vb));
+        if (aNull && bNull) return a.label.localeCompare(b.label);
+        if (aNull) return 1;
+        if (bNull) return -1;
+        if (typeof va === "string" && typeof vb === "string") {
+          return dbSort.asc ? va.localeCompare(vb) : vb.localeCompare(va);
+        }
+        if (va === vb) return a.label.localeCompare(b.label);
+        return dbSort.asc ? va - vb : vb - va;
+      });
 
-        const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)}bp` : "5Y: —";
-        const pdVal = r["pd_5Y"] !== null && r["pd_5Y"] !== undefined ? ` · Def: ${fmtNum(r["pd_5Y"], 1)}%` : "";
+      const totalEntities = clusters.length;
+      const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(totalEntities / pageSize)) : 1;
+      state.dbPage = Math.min(Math.max(1, state.dbPage), totalPages);
+      const startIdx = pageSize > 0 ? (state.dbPage - 1) * pageSize : 0;
+      const endIdx = pageSize > 0 ? Math.min(totalEntities, startIdx + pageSize) : totalEntities;
+      const pageClusters = clusters.slice(startIdx, endIdx);
 
-        return `<tr class="${isWatched ? "is-watched" : ""}">
-          <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
-          <td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>
-          <td>${themeBadgeHtml(r)}</td>
-          <td class="ufro-flags-col">${ufroFlagsCellHtml(r)}</td>
-          <td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>
-          ${spreadCells}
-          ${pdCells}
-          ${chgCell}
-          <td class="num">${escapeHtml(volTxt)}</td>
-          <td class="num">${r.total_prints.toLocaleString()}</td>
-          <td>${escapeHtml(r.primary_source)}</td>
-          <td>${escapeHtml(r.last_trade)}</td>
-        </tr>`;
-      })
-      .join("");
+      el("dbResultMeta").textContent =
+        `Showing ${startIdx + 1}–${endIdx} of ${totalEntities.toLocaleString()} Entities (${totalRows.toLocaleString()} Issuers)`;
+      el("dbPageInfo").textContent = `Page ${state.dbPage} of ${totalPages}`;
+      el("dbPrevPage").disabled = state.dbPage <= 1;
+      el("dbNextPage").disabled = state.dbPage >= totalPages;
+
+      const colspan = cols.length;
+      const parts = [];
+      for (const cl of pageClusters) {
+        const isCollapsed = state.dbCollapsedGroups.has(cl.key);
+        const caret = isCollapsed ? "▸" : "▾";
+        const vCount = cl.rows.length;
+        const volStr = cl.totalVolM > 0 ? ` · $${fmtNum(cl.totalVolM, 1)}M${cl.hasCapped ? "+" : ""}` : "";
+        parts.push(`<tr class="db-entity-banner-row" data-group-toggle="${escapeHtml(cl.key)}">
+          <td colspan="${colspan}"><div class="db-banner-sticky">
+            <span class="db-banner-caret" aria-hidden="true">${caret}</span>
+            <span class="db-banner-title">${escapeHtml(cl.label)}</span>
+            <span class="db-banner-pill${vCount > 1 ? " is-multi" : ""}">${vCount} ${vCount === 1 ? "variant" : "variants"}</span>
+            <span class="db-banner-meta">${cl.totalPrints.toLocaleString()} ${cl.totalPrints === 1 ? "print" : "prints"}${escapeHtml(volStr)}</span>
+          </div></td>
+        </tr>`);
+        if (!isCollapsed) {
+          for (const r of cl.rows) {
+            parts.push(renderSummaryRow(r, true));
+          }
+        }
+      }
+      tbody.innerHTML = parts.join("");
+      return;
+    }
+
+    const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(totalRows / pageSize)) : 1;
+    state.dbPage = Math.min(Math.max(1, state.dbPage), totalPages);
+
+    const startIdx = pageSize > 0 ? (state.dbPage - 1) * pageSize : 0;
+    const endIdx = pageSize > 0 ? Math.min(totalRows, startIdx + pageSize) : totalRows;
+    const pageRows = sorted.slice(startIdx, endIdx);
+
+    el("dbResultMeta").textContent =
+      `Showing ${startIdx + 1}–${endIdx} of ${totalRows.toLocaleString()} Issuers`;
+    el("dbPageInfo").textContent = `Page ${state.dbPage} of ${totalPages}`;
+    el("dbPrevPage").disabled = state.dbPage <= 1;
+    el("dbNextPage").disabled = state.dbPage >= totalPages;
+
+    tbody.innerHTML = pageRows.map((r) => renderSummaryRow(r, false)).join("");
   }
 
   function exportDatabaseCsv() {
@@ -4693,6 +5040,37 @@
         state.dbPage = 1;
         renderDatabaseTable();
       }
+    });
+    el("dbGroupByEntityCb")?.addEventListener("change", (ev) => {
+      state.dbGroupMode = ev.target.checked ? "entity" : "none";
+      state.dbCollapsedGroups.clear();
+      state.dbPage = 1;
+      syncDbGroupCheckboxes();
+      renderDatabaseTable();
+    });
+    el("dbRawGroupEntityCb")?.addEventListener("change", (ev) => {
+      state.dbGroupMode = ev.target.checked ? "entity" : "none";
+      state.dbCollapsedGroups.clear();
+      state.dbPage = 1;
+      syncDbGroupCheckboxes();
+      renderRawDatabaseTable();
+    });
+    el("dbRawGroupIssuerCb")?.addEventListener("change", (ev) => {
+      state.dbGroupMode = ev.target.checked ? "issuer" : "none";
+      state.dbCollapsedGroups.clear();
+      state.dbPage = 1;
+      syncDbGroupCheckboxes();
+      renderRawDatabaseTable();
+    });
+    el("dbTableBody").addEventListener("click", (ev) => {
+      const banner = ev.target.closest("tr.db-entity-banner-row[data-group-toggle]");
+      if (!banner) return;
+      const gKey = banner.getAttribute("data-group-toggle");
+      if (!gKey) return;
+      if (state.dbCollapsedGroups.has(gKey)) state.dbCollapsedGroups.delete(gKey);
+      else state.dbCollapsedGroups.add(gKey);
+      if (state.dbMode === "raw") renderRawDatabaseTable();
+      else renderDatabaseTable();
     });
     el("dbTableBody").addEventListener("change", (ev) => {
       const cb = ev.target.closest(".db-watch-cb");

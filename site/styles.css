@@ -2027,6 +2027,122 @@ tbody tr.is-watched:hover {
   font-size: 0.78rem;
 }
 
+.db-raw-group-checks {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.db-group-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 0.28rem 0.52rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  user-select: none;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.db-group-check:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.db-group-check.is-checked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.db-group-check input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+#dbTable tbody tr.db-entity-banner-row td {
+  padding: 0.28rem 0.65rem !important;
+  background: rgba(59, 130, 246, 0.10) !important;
+  border-top: 1px solid rgba(59, 130, 246, 0.34);
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-right: none;
+  cursor: pointer;
+}
+
+#dbTable tbody tr.db-entity-banner-row:hover td {
+  background: rgba(59, 130, 246, 0.16) !important;
+}
+
+[data-theme="light"] #dbTable tbody tr.db-entity-banner-row td {
+  background: rgba(37, 99, 235, 0.08) !important;
+  border-top: 1px solid rgba(37, 99, 235, 0.28);
+}
+
+[data-theme="light"] #dbTable tbody tr.db-entity-banner-row:hover td {
+  background: rgba(37, 99, 235, 0.13) !important;
+}
+
+.db-banner-sticky {
+  position: sticky;
+  left: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  width: max-content;
+  font-family: var(--font-sans);
+  font-size: 0.77rem;
+  color: var(--text);
+}
+
+.db-banner-caret {
+  display: inline-block;
+  width: 12px;
+  text-align: center;
+  color: var(--accent);
+  font-size: 0.7rem;
+}
+
+.db-banner-title {
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.db-banner-pill {
+  display: inline-block;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-muted);
+}
+
+.db-banner-pill.is-multi {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.db-banner-meta {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+#dbTable tbody tr.db-entity-member-row td.issuer-col {
+  padding-left: 1.15rem;
+}
+
 .db-ufro-dot {
   display: inline-block;
   width: 8px;

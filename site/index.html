@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv18" />
+  <link rel="stylesheet" href="styles.css?v=tv19" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv18" defer></script>
+  <script src="app.js?v=tv19" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -437,6 +437,20 @@
           <div class="table-header">
             <h3 id="dbResultMeta">All Issuers</h3>
             <div class="db-table-actions">
+              <label class="db-group-check db-summary-only" for="dbGroupByEntityCb" title="Group spelling variants of the same entity under one banner">
+                <input id="dbGroupByEntityCb" type="checkbox" />
+                <span>Group by Entity</span>
+              </label>
+              <div class="db-raw-group-checks db-raw-only hidden">
+                <label class="db-group-check" for="dbRawGroupEntityCb" title="Group prints from all spelling variants of an entity under one banner">
+                  <input id="dbRawGroupEntityCb" type="checkbox" />
+                  <span>Group by Entity</span>
+                </label>
+                <label class="db-group-check" for="dbRawGroupIssuerCb" title="Group prints under each literal Issuer name">
+                  <input id="dbRawGroupIssuerCb" type="checkbox" />
+                  <span>Group by Issuer</span>
+                </label>
+              </div>
               <label class="db-pagesize-inline" for="dbPageSize">
                 <span>Rows</span>
                 <select id="dbPageSize" class="compact-select" aria-label="Rows per page">

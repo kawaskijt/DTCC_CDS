@@ -156,17 +156,6 @@
     return `$${fmtNum(volM, 1)}M${suffix}`;
   }
 
-  function populateThemeFilter() {
-    const sel = el("dbThemeFilter");
-    if (!sel) return;
-    const opts = [`<option value="all" selected>All Themes</option>`];
-    for (const def of [...THEME_DEFS, THEME_DEFAULT]) {
-      opts.push(
-        `<option value="${escapeHtml(def.key)}">${escapeHtml(def.label)} (${Math.round(def.recovery * 100)}% rec)</option>`
-      );
-    }
-    sel.innerHTML = opts.join("");
-  }
   const SOURCE_COLORS = {
     direct_bps: "#3b82f6",
     direct_spread: "#10b981",
@@ -277,6 +266,15 @@
     dbAllRows: [],
     dbRowByIssuer: new Map(),
     wlRowByIssuer: new Map(),
+    dbGroupingSets: new Map(),
+    dbMulti: {
+      groupings: new Set(),
+      quality: new Set(),
+      tenor: new Set(),
+      source: new Set(),
+      ufroFlags: new Set(),
+    },
+    dbOpenMenu: null,
     dbFilteredRows: [],
     dbTenors: [],
     dbSort: { col: "5Y", asc: false },
@@ -536,6 +534,8 @@
     state.dbAllRows = [];
     state.dbRowByIssuer = new Map();
     state.wlRowByIssuer = new Map();
+    buildDbGroupingSets();
+    renderAllDbMultiDropdowns();
 
     const gen = meta.generated_at ? fmtLocalIso(meta.generated_at, { withYear: true, withSeconds: true, withTz: true }) : "";
     const rangeStart = meta.report_min_date || meta.min_date;
@@ -2757,16 +2757,269 @@
     </span>`;
   }
 
+  const DB_QUALITY_OPTS = [
+    { key: "ig", label: "IG (< 100 bps)", cls: "tier-ig" },
+    { key: "xo", label: "Crossover (100–350 bps)", cls: "tier-xo" },
+    { key: "hy", label: "High Yield (350–1,000 bps)", cls: "tier-hy" },
+    { key: "dist", label: "Distressed (> 1,000 bps)", cls: "tier-dist" },
+  ];
+  const DB_TENOR_OPTS = ["1Y", "3Y", "5Y", "7Y", "10Y", "Other"];
+  const DB_SOURCE_OPTS = [
+    "direct_spread",
+    "direct_bps",
+    "clean_price",
+    "ufro_signed",
+    "ufro_unambiguous",
+    "ufro_anchored",
+    "ufro_prior",
+    "ufro_ambiguous",
+  ];
+  const DB_UFRO_FLAG_OPTS = [
+    { key: "clean", label: "Clean (No UFRO Flags)", dotCls: "is-clean" },
+    { key: "ambig", label: "Ambiguous UFRO", dotCls: "is-flag" },
+    { key: "capped", label: "Capped-Notional UFRO", dotCls: "is-flag" },
+  ];
+  const DB_MULTI_META = {
+    groupings: { trigger: "dbMsGroupingsTrigger", summary: "dbMsGroupingsSummary", menu: "dbMsGroupingsMenu", list: "dbMsGroupingsList", allLabel: "All Groupings" },
+    quality: { trigger: "dbMsQualityTrigger", summary: "dbMsQualitySummary", menu: "dbMsQualityMenu", list: "dbMsQualityList", allLabel: "All Qualities" },
+    tenor: { trigger: "dbMsTenorTrigger", summary: "dbMsTenorSummary", menu: "dbMsTenorMenu", list: "dbMsTenorList", allLabel: "All Tenors" },
+    source: { trigger: "dbMsSourceTrigger", summary: "dbMsSourceSummary", menu: "dbMsSourceMenu", list: "dbMsSourceList", allLabel: "All Sources" },
+    ufroFlags: { trigger: "dbMsUfroFlagsTrigger", summary: "dbMsUfroFlagsSummary", menu: "dbMsUfroFlagsMenu", list: "dbMsUfroFlagsList", allLabel: "All Prints (Unfiltered)" },
+  };
+
+  function buildDbGroupingSets() {
+    const gSets = new Map();
+    const allRows = state.rows || [];
+    const maxDate =
+      (state.raw?.dates && state.raw.dates.length
+        ? state.raw.dates[state.raw.dates.length - 1]
+        : allRows.reduce((m, r) => (r.date > m ? r.date : m), "")) || "";
+    const cutoff30 = maxDate
+      ? new Date(Date.parse(`${maxDate}T00:00:00Z`) - 30 * 86400000).toISOString().slice(0, 10)
+      : "";
+
+    const firstDateByIssuer = new Map();
+    const prints30dByIssuer = new Map();
+    const vol30dByIssuer = new Map();
+    const lastSpreadByIssuer = new Map();
+    const lastTsByIssuer = new Map();
+    const dm5ByIssuer = new Map();
+    const tenorDateByIssuer = new Map();
+    const allIssSet = new Set();
+
+    for (const r of allRows) {
+      const iss = r.issuer;
+      allIssSet.add(iss);
+      const prevFirst = firstDateByIssuer.get(iss);
+      if (!prevFirst || r.date < prevFirst) firstDateByIssuer.set(iss, r.date);
+      if (cutoff30 && r.date >= cutoff30) {
+        prints30dByIssuer.set(iss, (prints30dByIssuer.get(iss) || 0) + 1);
+        if (r.notionalM > 0) vol30dByIssuer.set(iss, (vol30dByIssuer.get(iss) || 0) + r.notionalM);
+      }
+      if (r.ts >= (lastTsByIssuer.get(iss) ?? -Infinity)) {
+        lastTsByIssuer.set(iss, r.ts);
+        lastSpreadByIssuer.set(iss, r.spread);
+      }
+      let tm = tenorDateByIssuer.get(iss);
+      if (!tm) {
+        tm = new Map();
+        tenorDateByIssuer.set(iss, tm);
+      }
+      let dm = tm.get(r.tenor);
+      if (!dm) {
+        dm = new Map();
+        tm.set(r.tenor, dm);
+      }
+      if (!dm.has(r.date)) dm.set(r.date, []);
+      dm.get(r.date).push(r.spread);
+      if (r.tenor === "5Y") {
+        let dm5 = dm5ByIssuer.get(iss);
+        if (!dm5) {
+          dm5 = new Map();
+          dm5ByIssuer.set(iss, dm5);
+        }
+        if (!dm5.has(r.date)) dm5.set(r.date, []);
+        dm5.get(r.date).push(r.spread);
+      }
+    }
+
+    const coreAiSet = new Set();
+    const new30Set = new Set();
+    for (const qDef of QUALITY_GROUPING_DEFS) gSets.set(qDef.key, new Set());
+    for (const tDef of [...THEME_DEFS, THEME_DEFAULT]) gSets.set(`theme:${tDef.key}`, new Set());
+
+    const worstAnyScores = [];
+    for (const iss of allIssSet) {
+      if (isCoreAiIssuer(iss)) coreAiSet.add(iss);
+      if (cutoff30 && (firstDateByIssuer.get(iss) || "") >= cutoff30) new30Set.add(iss);
+
+      let refSpread = lastSpreadByIssuer.get(iss);
+      const dm5 = dm5ByIssuer.get(iss);
+      if (dm5 && dm5.size) {
+        const sortedD = [...dm5.keys()].sort();
+        const m5 = median(dm5.get(sortedD[sortedD.length - 1]));
+        if (Number.isFinite(m5)) refSpread = m5;
+      }
+      const tierKey = classifyTier(refSpread).tierKey;
+      const qSet = gSets.get(`quality:${tierKey}`);
+      if (qSet) qSet.add(iss);
+
+      const themeKey = classifyIssuerTheme(iss).themeKey;
+      const tSet = gSets.get(`theme:${themeKey}`);
+      if (tSet) tSet.add(iss);
+
+      const tm = tenorDateByIssuer.get(iss);
+      if (tm) {
+        let maxVal = -Infinity;
+        for (const dm of tm.values()) {
+          const sortedD = [...dm.keys()].sort();
+          const m = median(dm.get(sortedD[sortedD.length - 1]));
+          if (Number.isFinite(m) && m > maxVal) maxVal = m;
+        }
+        if (Number.isFinite(maxVal)) worstAnyScores.push({ issuer: iss, spread: maxVal });
+      }
+    }
+
+    worstAnyScores.sort((a, b) => b.spread - a.spread || a.issuer.localeCompare(b.issuer));
+    const activeScores = [...prints30dByIssuer.entries()]
+      .filter(([, cnt]) => cnt > 0)
+      .map(([issuer, cnt]) => ({ issuer, cnt, vol: vol30dByIssuer.get(issuer) || 0 }))
+      .sort((a, b) => b.cnt - a.cnt || b.vol - a.vol || a.issuer.localeCompare(b.issuer));
+
+    gSets.set("smart:core_ai", coreAiSet);
+    gSets.set("smart:bottom_barrel", new Set(worstAnyScores.slice(0, 25).map((x) => x.issuer)));
+    gSets.set("smart:most_active", new Set(activeScores.slice(0, 25).map((x) => x.issuer)));
+    gSets.set("smart:new_30d", new30Set);
+    state.dbGroupingSets = gSets;
+  }
+
+  function setDbMultiOpen(keyOrNull) {
+    state.dbOpenMenu = keyOrNull || null;
+    for (const [key, meta] of Object.entries(DB_MULTI_META)) {
+      const open = state.dbOpenMenu === key;
+      el(meta.menu)?.classList.toggle("hidden", !open);
+      el(meta.trigger)?.setAttribute("aria-expanded", String(open));
+    }
+  }
+
+  function getDbMultiItemLabel(key, val) {
+    if (key === "groupings") return getGroupingLabel(val);
+    if (key === "quality") return DB_QUALITY_OPTS.find((d) => d.key === val)?.label || val;
+    if (key === "ufroFlags") return DB_UFRO_FLAG_OPTS.find((d) => d.key === val)?.label || val;
+    return val;
+  }
+
+  function renderDbMultiDropdown(key) {
+    const meta = DB_MULTI_META[key];
+    if (!meta) return;
+    const selSet = state.dbMulti[key];
+    const sumEl = el(meta.summary);
+    const trigEl = el(meta.trigger);
+    const listEl = el(meta.list);
+
+    if (sumEl) {
+      if (!selSet.size) {
+        sumEl.textContent = meta.allLabel;
+      } else if (selSet.size <= 2) {
+        sumEl.textContent = [...selSet].map((v) => getDbMultiItemLabel(key, v)).join(", ");
+      } else {
+        sumEl.textContent = `${selSet.size} selected`;
+      }
+    }
+    if (trigEl) trigEl.classList.toggle("has-selection", selSet.size > 0);
+    if (!listEl) return;
+
+    const prevScroll = listEl.scrollTop;
+    if (key === "groupings") {
+      const renderOpt = (gKey, label, desc) => {
+        const count = state.dbGroupingSets.get(gKey)?.size || 0;
+        const checked = selSet.has(gKey) ? "checked" : "";
+        return `<label class="groupings-option" title="${escapeHtml(desc || label)}">
+          <span class="groupings-opt-main">
+            <input type="checkbox" value="${escapeHtml(gKey)}" ${checked} />
+            <span class="groupings-opt-label">${escapeHtml(label)}</span>
+          </span>
+          <span class="groupings-opt-count">${count.toLocaleString()}</span>
+        </label>`;
+      };
+      const parts = [
+        `<div class="groupings-category">Smart Groupings</div>`,
+        ...SMART_GROUPING_DEFS.map((d) => renderOpt(d.key, d.label, d.desc)),
+        `<div class="groupings-category">Quality</div>`,
+        ...QUALITY_GROUPING_DEFS.map((d) => renderOpt(d.key, d.label, d.desc)),
+        `<div class="groupings-category">Theme</div>`,
+        ...[...THEME_DEFS, THEME_DEFAULT].map((d) => {
+          const gKey = `theme:${d.key}`;
+          const count = state.dbGroupingSets.get(gKey)?.size || 0;
+          const checked = selSet.has(gKey) ? "checked" : "";
+          return `<label class="groupings-option" title="${escapeHtml(`${d.label} (${Math.round(d.recovery * 100)}% recovery)`)}">
+            <span class="groupings-opt-main">
+              <input type="checkbox" value="${escapeHtml(gKey)}" ${checked} />
+              <span class="groupings-theme-icon ${d.cls}">${themeIconSvg(d.key)}</span>
+              <span class="groupings-opt-label">${escapeHtml(d.label)}</span>
+            </span>
+            <span class="groupings-opt-count">${count.toLocaleString()}</span>
+          </label>`;
+        }),
+      ];
+      listEl.innerHTML = parts.join("");
+    } else if (key === "quality") {
+      listEl.innerHTML = DB_QUALITY_OPTS.map(
+        (d) => `<label class="groupings-option">
+          <span class="groupings-opt-main">
+            <input type="checkbox" value="${escapeHtml(d.key)}" ${selSet.has(d.key) ? "checked" : ""} />
+            <span class="groupings-opt-label">${escapeHtml(d.label)}</span>
+          </span>
+        </label>`
+      ).join("");
+    } else if (key === "tenor") {
+      listEl.innerHTML = DB_TENOR_OPTS.map(
+        (t) => `<label class="groupings-option">
+          <span class="groupings-opt-main">
+            <input type="checkbox" value="${escapeHtml(t)}" ${selSet.has(t) ? "checked" : ""} />
+            <span class="groupings-opt-label">${escapeHtml(t)}</span>
+          </span>
+        </label>`
+      ).join("");
+    } else if (key === "source") {
+      listEl.innerHTML = DB_SOURCE_OPTS.map(
+        (s) => `<label class="groupings-option">
+          <span class="groupings-opt-main">
+            <input type="checkbox" value="${escapeHtml(s)}" ${selSet.has(s) ? "checked" : ""} />
+            <span class="groupings-opt-label">${escapeHtml(s)}</span>
+          </span>
+        </label>`
+      ).join("");
+    } else if (key === "ufroFlags") {
+      listEl.innerHTML = DB_UFRO_FLAG_OPTS.map(
+        (d) => `<label class="groupings-option">
+          <span class="groupings-opt-main">
+            <input type="checkbox" value="${escapeHtml(d.key)}" ${selSet.has(d.key) ? "checked" : ""} />
+            <span class="db-ufro-dot ${d.dotCls}" aria-hidden="true"></span>
+            <span class="groupings-opt-label">${escapeHtml(d.label)}</span>
+          </span>
+        </label>`
+      ).join("");
+    }
+    listEl.scrollTop = prevScroll;
+  }
+
+  function renderAllDbMultiDropdowns() {
+    for (const key of Object.keys(DB_MULTI_META)) {
+      renderDbMultiDropdown(key);
+    }
+  }
+
   function getDbFilters() {
     const maxRaw = (el("dbMaxSpread")?.value || "").trim();
     const maxParsed = maxRaw !== "" ? Number(maxRaw) : 0;
     return {
       searchQ: (el("dbSearch")?.value || "").trim().toLowerCase(),
-      themeFilter: el("dbThemeFilter")?.value || "all",
-      groupFilter: el("dbGroupFilter")?.value || "all",
-      tenor: el("dbRawTenor")?.value || "all",
-      source: el("dbRawSource")?.value || "all",
-      flagFilter: el("dbRawFlagFilter")?.value || "all",
+      groupings: state.dbMulti.groupings,
+      qualities: state.dbMulti.quality,
+      tenors: state.dbMulti.tenor,
+      sources: state.dbMulti.source,
+      ufroFlags: state.dbMulti.ufroFlags,
       maxSpread: Number.isFinite(maxParsed) && maxParsed > 0 ? maxParsed : 0,
       actionFilter: el("dbRawAction")?.value || "all",
       minPrints: Math.max(1, Number(el("dbMinPrints")?.value) || 1),
@@ -2774,17 +3027,34 @@
   }
 
   function matchesDbPrintFilter(tenor, source, isCapped, spread, dbf) {
-    if (dbf.tenor !== "all" && tenor !== dbf.tenor) return false;
-    if (dbf.source !== "all" && source !== dbf.source) return false;
+    if (dbf.tenors.size && !dbf.tenors.has(tenor)) return false;
+    if (dbf.sources.size && !dbf.sources.has(source)) return false;
     if (dbf.maxSpread > 0 && (!Number.isFinite(spread) || spread < 0.5 || spread > dbf.maxSpread)) return false;
-    const isAmb = source === "ufro_ambiguous";
-    const isCapU = Boolean(isCapped && source.startsWith("ufro_"));
-    if (dbf.flagFilter === "clean" && (isAmb || isCapU)) return false;
-    if (dbf.flagFilter === "no_ambig" && isAmb) return false;
-    if (dbf.flagFilter === "no_capped" && isCapU) return false;
-    if (dbf.flagFilter === "ambig" && !isAmb) return false;
-    if (dbf.flagFilter === "capped" && !isCapU) return false;
-    if (dbf.flagFilter === "any_flag" && !isAmb && !isCapU) return false;
+    if (dbf.ufroFlags.size) {
+      const isAmb = source === "ufro_ambiguous";
+      const isCapU = Boolean(isCapped && source.startsWith("ufro_"));
+      const isClean = !isAmb && !isCapU;
+      const ok =
+        (dbf.ufroFlags.has("clean") && isClean) ||
+        (dbf.ufroFlags.has("ambig") && isAmb) ||
+        (dbf.ufroFlags.has("capped") && isCapU);
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  function matchesDbIssuerFilters(issuer, tierKey, dbf) {
+    if (dbf.groupings.size) {
+      let hit = false;
+      for (const gk of dbf.groupings) {
+        if (state.dbGroupingSets.get(gk)?.has(issuer)) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) return false;
+    }
+    if (dbf.qualities.size && !dbf.qualities.has(tierKey)) return false;
     return true;
   }
 
@@ -3181,14 +3451,8 @@
 
     const filtered = state.dbAllRows.filter((r) => {
       if (dbf.searchQ && !r.issuer.toLowerCase().includes(dbf.searchQ)) return false;
-      if (dbf.themeFilter !== "all" && r.themeKey !== dbf.themeFilter) return false;
       if (r.total_prints < dbf.minPrints) return false;
-      if (dbf.groupFilter === "watched" && !state.selectedIssuers.has(r.issuer)) return false;
-      if (dbf.groupFilter === "core" && !isCoreAiIssuer(r.issuer)) return false;
-      if (dbf.groupFilter === "top10" && !state.top10Worst.has(r.issuer)) return false;
-      if ((dbf.groupFilter === "ig" || dbf.groupFilter === "xo" || dbf.groupFilter === "hy" || dbf.groupFilter === "dist") && r.tierKey !== dbf.groupFilter) {
-        return false;
-      }
+      if (!matchesDbIssuerFilters(r.issuer, r.tierKey, dbf)) return false;
       return true;
     });
 
@@ -3229,8 +3493,6 @@
     buildDatabaseRows(dbf);
 
     const searchQ = dbf.searchQ;
-    const themeFilter = dbf.themeFilter;
-    const groupFilter = dbf.groupFilter;
     const actionFilter = dbf.actionFilter;
 
     const dIss = dicts.issuer;
@@ -3256,20 +3518,13 @@
     const cRep = cols.report_date;
     const cDis = cols.dissem_id;
 
-    // Precompute per-issuer theme & quality maps for fast filtering over 130k+ prints
-    const issThemeOk = new Uint8Array(dIss.length);
-    const issGroupOk = new Uint8Array(dIss.length);
+    // Precompute per-issuer grouping & quality mask for fast filtering over 130k+ prints
+    const issOk = new Uint8Array(dIss.length);
     for (let i = 0; i < dIss.length; i++) {
       const iss = dIss[i];
-      issThemeOk[i] = themeFilter === "all" || classifyIssuerTheme(iss).themeKey === themeFilter ? 1 : 0;
-      if (groupFilter === "all") issGroupOk[i] = 1;
-      else if (groupFilter === "watched") issGroupOk[i] = state.selectedIssuers.has(iss) ? 1 : 0;
-      else if (groupFilter === "core") issGroupOk[i] = isCoreAiIssuer(iss) ? 1 : 0;
-      else if (groupFilter === "top10") issGroupOk[i] = state.top10Worst.has(iss) ? 1 : 0;
-      else {
-        const dbRow = state.dbRowByIssuer.get(iss);
-        issGroupOk[i] = dbRow && dbRow.tierKey === groupFilter ? 1 : 0;
-      }
+      const dbRow = state.dbRowByIssuer.get(iss);
+      const tierKey = dbRow ? dbRow.tierKey : "na";
+      issOk[i] = matchesDbIssuerFilters(iss, tierKey, dbf) ? 1 : 0;
     }
 
     const indices = [];
@@ -3277,7 +3532,7 @@
     const spr5y = [];
     for (let idx = 0; idx < count; idx++) {
       const iIdx = cIss[idx];
-      if (!issThemeOk[iIdx] || !issGroupOk[iIdx]) continue;
+      if (!issOk[iIdx]) continue;
 
       const ten = dTen[cTen[idx]];
       const src = dSrc[cSrc[idx]];
@@ -3500,22 +3755,15 @@
 
   function renderDatabaseTable() {
     const { dbFilteredRows, dbTenors, dbSort } = state;
-    const metricMode = el("dbMetricMode")?.value || "both";
     const cols = [
       { key: "watched", label: "Watchlist", num: false, cls: "watch-col" },
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
       { key: "theme", label: "Theme", num: false },
       { key: "ufroFlagRank", label: "UFRO Flags", num: false, cls: "ufro-flags-col", title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
       { key: "tierRank", label: "Quality", num: false },
-      ...(metricMode !== "pd"
-        ? dbTenors.map((t) => ({ key: t, label: metricMode === "both" ? `${t} bps` : t, num: true, kind: "spread" }))
-        : []),
-      ...(metricMode !== "spread"
-        ? [
-            { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
-            ...dbTenors.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, cls: "pd-col", kind: "pd" })),
-          ]
-        : []),
+      ...dbTenors.map((t) => ({ key: t, label: `${t} bps`, num: true, kind: "spread" })),
+      { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
+      ...dbTenors.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, cls: "pd-col", kind: "pd" })),
       { key: "chg5y", label: "5Y 1D Chg", num: true },
       { key: "volumeM", label: "Volume ($M)", num: true },
       { key: "total_prints", label: "Prints", num: true },
@@ -3595,18 +3843,13 @@
 
         const volTxt = r.volumeM > 0 ? `$${fmtNum(r.volumeM, 1)}M${r.hasCapped ? "+" : ""}` : "—";
 
-        const spreadCells =
-          metricMode !== "pd"
-            ? dbTenors
-                .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
-                .join("")
-            : "";
+        const spreadCells = dbTenors
+          .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
+          .join("");
 
         const pdCells =
-          metricMode !== "spread"
-            ? `<td class="num rec-col">${r.recoveryPct}%</td>` +
-              dbTenors.map((t) => `<td class="num pd-col">${fmtPdCell(r[`pd_${t}`], r[t])}</td>`).join("")
-            : "";
+          `<td class="num rec-col">${r.recoveryPct}%</td>` +
+          dbTenors.map((t) => `<td class="num pd-col">${fmtPdCell(r[`pd_${t}`], r[t])}</td>`).join("");
 
         const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)}bp` : "5Y: —";
         const pdVal = r["pd_5Y"] !== null && r["pd_5Y"] !== undefined ? ` · Def: ${fmtNum(r["pd_5Y"], 1)}%` : "";
@@ -4106,6 +4349,9 @@
       if (state.wlColsOpen && !ev.target.closest("#wlColsWrap")) {
         setWlColsOpen(false);
       }
+      if (state.dbOpenMenu && !ev.target.closest(".db-ms-wrap")) {
+        setDbMultiOpen(null);
+      }
     });
 
     for (const id of ["primaryTenor", "priceMode", "sortGrid", "cardsPerRow"]) {
@@ -4254,15 +4500,38 @@
       state.dbPage = 1;
       renderDatabaseView();
     });
-    for (const id of ["dbThemeFilter", "dbGroupFilter", "dbMinPrints", "dbPageSize", "dbRawTenor", "dbRawSource", "dbRawFlagFilter", "dbMaxSpread", "dbRawAction"]) {
+    for (const [key, meta] of Object.entries(DB_MULTI_META)) {
+      el(meta.trigger)?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        setDbMultiOpen(state.dbOpenMenu === key ? null : key);
+      });
+      el(meta.list)?.addEventListener("change", (ev) => {
+        const cb = ev.target.closest('input[type="checkbox"]');
+        if (!cb) return;
+        const val = cb.value;
+        if (cb.checked) state.dbMulti[key].add(val);
+        else state.dbMulti[key].delete(val);
+        renderDbMultiDropdown(key);
+        state.dbPage = 1;
+        renderDatabaseView();
+      });
+    }
+    document.querySelectorAll(".db-ms-clear").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-db-ms-clear");
+        if (!key || !state.dbMulti[key]) return;
+        state.dbMulti[key].clear();
+        renderDbMultiDropdown(key);
+        state.dbPage = 1;
+        renderDatabaseView();
+      });
+    });
+    for (const id of ["dbMinPrints", "dbPageSize", "dbMaxSpread", "dbRawAction"]) {
       el(id)?.addEventListener("change", () => {
         state.dbPage = 1;
         renderDatabaseView();
       });
     }
-    el("dbMetricMode").addEventListener("change", () => {
-      if (state.dbMode === "summary") renderDatabaseTable();
-    });
     el("dbPrevPage").addEventListener("click", () => {
       if (state.dbPage > 1) {
         state.dbPage -= 1;
@@ -4316,7 +4585,7 @@
       if (state.dbMode === "summary") {
         el("dbKpiWatched").textContent = `${state.selectedIssuers.size.toLocaleString()} selected`;
       }
-      if (el("dbGroupFilter").value === "watched" || state.dbSort.col === "watched") {
+      if (state.dbSort.col === "watched") {
         renderDatabaseView();
       }
     });
@@ -4337,6 +4606,8 @@
         closeFilterModal();
       } else if (!el("refreshModal").classList.contains("hidden")) {
         closeRefreshModal();
+      } else if (state.dbOpenMenu) {
+        setDbMultiOpen(null);
       } else if (state.wlColsOpen) {
         setWlColsOpen(false);
       } else if (state.groupingsOpen) {
@@ -4527,7 +4798,7 @@
   }
 
   async function init() {
-    populateThemeFilter();
+    renderAllDbMultiDropdowns();
     applyTheme(state.theme);
     applySidebarCollapsed(state.sidebarCollapsed);
     bindEvents();

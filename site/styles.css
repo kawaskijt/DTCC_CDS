@@ -1892,7 +1892,64 @@ tbody tr.is-watched:hover {
 }
 
 .db-controls {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 1180px) {
+  .db-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.db-ms-wrap {
+  width: 100%;
+}
+
+.db-ms-wrap .groupings-trigger {
+  min-height: 36px;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.84rem;
+  background: var(--bg);
+}
+
+.db-ms-wrap .groupings-trigger.has-selection {
+  border-color: var(--accent);
+}
+
+.db-ms-wrap .groupings-menu {
+  z-index: 65;
+  min-width: 240px;
+}
+
+.db-pagesize-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.db-pagesize-inline .compact-select {
+  padding: 0.3rem 0.48rem;
+  font-size: 0.78rem;
+}
+
+.db-ufro-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.db-ufro-dot.is-clean {
+  background: #10b981;
+}
+
+.db-ufro-dot.is-flag {
+  background: #ef4444;
 }
 
 .compact-select {
@@ -2414,8 +2471,7 @@ td.pd-col {
     min-height: 40px;
   }
 
-  .db-controls .field:nth-child(1),
-  .db-controls .field:nth-child(4) {
+  .db-controls .field:nth-child(1) {
     grid-column: 1 / -1;
   }
 

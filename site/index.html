@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv16" />
+  <link rel="stylesheet" href="styles.css?v=tv17" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv16" defer></script>
+  <script src="app.js?v=tv17" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -336,81 +336,40 @@
             <input id="dbSearch" type="search" placeholder="Filter by issuer name…" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="dbThemeFilter">Theme</label>
-            <select id="dbThemeFilter">
-              <option value="all" selected>All Themes</option>
-            </select>
+            <label for="dbMsGroupingsTrigger">Groupings</label>
+            <div class="groupings-wrap db-ms-wrap" data-db-ms="groupings">
+              <button id="dbMsGroupingsTrigger" class="groupings-trigger" type="button" aria-haspopup="true" aria-expanded="false">
+                <span id="dbMsGroupingsSummary" class="groupings-summary">All Groupings</span>
+                <span class="groupings-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="dbMsGroupingsMenu" class="groupings-menu hidden" role="group" aria-label="Database Groupings">
+                <div class="groupings-menu-actions">
+                  <span class="wl-cols-hint">Filter by group</span>
+                  <button type="button" class="text-btn db-ms-clear" data-db-ms-clear="groupings">Clear</button>
+                </div>
+                <div id="dbMsGroupingsList" class="groupings-list"></div>
+              </div>
+            </div>
           </div>
           <div class="field">
-            <label for="dbGroupFilter">Quality / Watchlist</label>
-            <select id="dbGroupFilter">
-              <option value="all" selected>All Qualities</option>
-              <optgroup label="Credit Quality">
-                <option value="ig">IG (&lt; 100 bps)</option>
-                <option value="xo">Crossover (100–350 bps)</option>
-                <option value="hy">High Yield (350–1,000 bps)</option>
-                <option value="dist">Distressed (&gt; 1,000 bps)</option>
-              </optgroup>
-              <optgroup label="Watchlist Groups">
-                <option value="watched">Watchlist Selected Only</option>
-                <option value="core">Core AI</option>
-                <option value="top10">Top 10 Worst</option>
-              </optgroup>
-            </select>
-          </div>
-          <div class="field db-summary-only">
-            <label for="dbMetricMode">Duration Columns</label>
-            <select id="dbMetricMode">
-              <option value="both" selected>Spreads + Default %</option>
-              <option value="pd">Inferred Default % Only</option>
-              <option value="spread">Spreads (bps) Only</option>
-            </select>
+            <label for="dbMsQualityTrigger">Credit Quality</label>
+            <div class="groupings-wrap db-ms-wrap" data-db-ms="quality">
+              <button id="dbMsQualityTrigger" class="groupings-trigger" type="button" aria-haspopup="true" aria-expanded="false">
+                <span id="dbMsQualitySummary" class="groupings-summary">All Qualities</span>
+                <span class="groupings-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="dbMsQualityMenu" class="groupings-menu hidden" role="group" aria-label="Credit Quality">
+                <div class="groupings-menu-actions">
+                  <span class="wl-cols-hint">Select tiers</span>
+                  <button type="button" class="text-btn db-ms-clear" data-db-ms-clear="quality">Clear</button>
+                </div>
+                <div id="dbMsQualityList" class="groupings-list"></div>
+              </div>
+            </div>
           </div>
           <div class="field db-summary-only">
             <label for="dbMinPrints">Min Prints</label>
             <input id="dbMinPrints" type="number" min="1" max="500" step="1" value="1" />
-          </div>
-          <div class="field">
-            <label for="dbRawTenor">Tenor</label>
-            <select id="dbRawTenor">
-              <option value="all" selected>All Tenors</option>
-              <option value="1Y">1Y</option>
-              <option value="3Y">3Y</option>
-              <option value="5Y">5Y</option>
-              <option value="7Y">7Y</option>
-              <option value="10Y">10Y</option>
-              <option value="Other">Other</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="dbRawSource">Pricing Source</label>
-            <select id="dbRawSource">
-              <option value="all" selected>All Sources</option>
-              <option value="direct_spread">direct_spread</option>
-              <option value="direct_bps">direct_bps</option>
-              <option value="clean_price">clean_price</option>
-              <option value="ufro_signed">ufro_signed</option>
-              <option value="ufro_unambiguous">ufro_unambiguous</option>
-              <option value="ufro_anchored">ufro_anchored</option>
-              <option value="ufro_prior">ufro_prior</option>
-              <option value="ufro_ambiguous">ufro_ambiguous</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="dbRawFlagFilter">UFRO Flags Filter</label>
-            <select id="dbRawFlagFilter">
-              <option value="all" selected>All Prints (Unfiltered)</option>
-              <option value="clean">Clean Only (No Ambiguous / Capped UFRO)</option>
-              <option value="no_ambig">Hide Ambiguous UFRO</option>
-              <option value="no_capped">Hide Capped-Notional UFRO</option>
-              <option value="ambig">Ambiguous UFRO Only</option>
-              <option value="capped">Capped-Notional UFRO Only</option>
-              <option value="any_flag">Any UFRO Flag</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="dbMaxSpread">Max Spread (bps)</label>
-            <input id="dbMaxSpread" type="number" min="10" max="50000" step="250" placeholder="No cap" />
           </div>
           <div class="field db-raw-only hidden">
             <label for="dbRawAction">Action Type</label>
@@ -421,13 +380,56 @@
             </select>
           </div>
           <div class="field">
-            <label for="dbPageSize">Rows / Page</label>
-            <select id="dbPageSize">
-              <option value="100" selected>100</option>
-              <option value="250">250</option>
-              <option value="500">500</option>
-              <option value="0">All</option>
-            </select>
+            <label for="dbMsTenorTrigger">Tenor</label>
+            <div class="groupings-wrap db-ms-wrap" data-db-ms="tenor">
+              <button id="dbMsTenorTrigger" class="groupings-trigger" type="button" aria-haspopup="true" aria-expanded="false">
+                <span id="dbMsTenorSummary" class="groupings-summary">All Tenors</span>
+                <span class="groupings-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="dbMsTenorMenu" class="groupings-menu hidden" role="group" aria-label="Tenor">
+                <div class="groupings-menu-actions">
+                  <span class="wl-cols-hint">Select tenors</span>
+                  <button type="button" class="text-btn db-ms-clear" data-db-ms-clear="tenor">Clear</button>
+                </div>
+                <div id="dbMsTenorList" class="groupings-list"></div>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="dbMsSourceTrigger">Pricing Source</label>
+            <div class="groupings-wrap db-ms-wrap" data-db-ms="source">
+              <button id="dbMsSourceTrigger" class="groupings-trigger" type="button" aria-haspopup="true" aria-expanded="false">
+                <span id="dbMsSourceSummary" class="groupings-summary">All Sources</span>
+                <span class="groupings-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="dbMsSourceMenu" class="groupings-menu hidden" role="group" aria-label="Pricing Source">
+                <div class="groupings-menu-actions">
+                  <span class="wl-cols-hint">Select sources</span>
+                  <button type="button" class="text-btn db-ms-clear" data-db-ms-clear="source">Clear</button>
+                </div>
+                <div id="dbMsSourceList" class="groupings-list"></div>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="dbMsUfroFlagsTrigger">UFRO Flags Filter</label>
+            <div class="groupings-wrap db-ms-wrap" data-db-ms="ufroFlags">
+              <button id="dbMsUfroFlagsTrigger" class="groupings-trigger" type="button" aria-haspopup="true" aria-expanded="false">
+                <span id="dbMsUfroFlagsSummary" class="groupings-summary">All Prints (Unfiltered)</span>
+                <span class="groupings-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="dbMsUfroFlagsMenu" class="groupings-menu hidden" role="group" aria-label="UFRO Flags Filter">
+                <div class="groupings-menu-actions">
+                  <span class="wl-cols-hint">Include flags</span>
+                  <button type="button" class="text-btn db-ms-clear" data-db-ms-clear="ufroFlags">Clear</button>
+                </div>
+                <div id="dbMsUfroFlagsList" class="groupings-list"></div>
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="dbMaxSpread">Max Spread (bps)</label>
+            <input id="dbMaxSpread" type="number" min="10" max="50000" step="250" placeholder="No cap" />
           </div>
         </div>
 
@@ -435,6 +437,15 @@
           <div class="table-header">
             <h3 id="dbResultMeta">All Issuers</h3>
             <div class="db-table-actions">
+              <label class="db-pagesize-inline" for="dbPageSize">
+                <span>Rows</span>
+                <select id="dbPageSize" class="compact-select" aria-label="Rows per page">
+                  <option value="100" selected>100</option>
+                  <option value="250">250</option>
+                  <option value="500">500</option>
+                  <option value="0">All</option>
+                </select>
+              </label>
               <button id="dbPrevPage" class="btn-secondary" type="button">← Prev</button>
               <span id="dbPageInfo" class="page-info">Page 1 of 1</span>
               <button id="dbNextPage" class="btn-secondary" type="button">Next →</button>

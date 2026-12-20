@@ -1359,3 +1359,90 @@ def test_tier2_cross_coupon_dedup_and_close_pair_constellation(tmp_path: Path):
 
     assert by_id["CON_1Y"] < 25.0
     assert 45.0 <= by_id["CON_5Y"] <= 75.0
+
+
+def test_report_date_tracking_and_legacy_backdated_prints(tmp_path: Path):
+    """Track DTCC report_date separately from back-dated trade timestamps and upgrade legacy archives."""
+    csv_day1 = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_11_10.csv"
+    csv_day2 = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_11_12.csv"
+    out_json = tmp_path / "cds_data.json"
+
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "Acme Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "R1",
+                "Original Dissemination Identifier": "",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Event timestamp": "2026-11-10T14:00:00Z",
+                "Execution Timestamp": "2026-11-10T14:00:00Z",
+                "Expiration Date": "2031-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "2,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.012",
+                "Spread notation-Leg 1": "3",
+            },
+            {
+                "Underlying Asset Name": "Legacy Corp",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "R_OLD",
+                "Original Dissemination Identifier": "",
+                "Action type": "CORR",
+                "Event type": "TRAD",
+                "Event timestamp": "2012-01-13T15:00:00Z",
+                "Execution Timestamp": "2012-01-13T15:00:00Z",
+                "Expiration Date": "2027-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "1,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.025",
+                "Spread notation-Leg 1": "3",
+            },
+        ]
+    ).to_csv(csv_day1, index=False)
+
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "Beta LLC",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "R2",
+                "Original Dissemination Identifier": "",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Event timestamp": "2026-11-12T16:00:00Z",
+                "Execution Timestamp": "2026-11-12T16:00:00Z",
+                "Expiration Date": "2031-12-20T00:00:00Z",
+                "Notional amount-Leg 1": "3,000,000",
+                "Fixed rate-Leg 1": "0.01",
+                "Spread-Leg 1": "0.009",
+                "Spread notation-Leg 1": "3",
+            },
+        ]
+    ).to_csv(csv_day2, index=False)
+
+    df = parse_all_cds_csvs([csv_day1, csv_day2])
+    assert len(df) == 3
+    payload = export_dashboard_json(df, out_json=out_json, days_back=14, files_processed=2)
+    meta = payload["meta"]
+    assert meta["total_prints"] == 3
+    assert meta["min_date"] == "2012-01-13"
+    assert meta["max_date"] == "2026-11-12"
+    assert meta["report_min_date"] == "2026-11-10"
+    assert meta["report_max_date"] == "2026-11-12"
+
+    # Legacy archive upgrade: drop report_date, re-ingest day1 CSV (covers R1 & R_OLD, not R2)
+    legacy_arch = df.drop(columns=["report_date"]).copy()
+    upgraded = parse_all_cds_csvs([csv_day1], existing_archive=legacy_arch)
+    by_id = upgraded.set_index("dissem_id")["report_date"].to_dict()
+    assert by_id["R1"] == "2026-11-10"
+    assert by_id["R_OLD"] == "2026-11-10"
+    assert pd.isna(by_id["R2"])
+
+    # Partial coverage (< 90%) leaves report_min_date None while still populating report_max_date
+    partial_payload = export_dashboard_json(
+        upgraded, out_json=tmp_path / "partial.json", days_back=14, files_processed=1
+    )
+    assert partial_payload["meta"]["report_min_date"] is None
+    assert partial_payload["meta"]["report_max_date"] == "2026-11-10"

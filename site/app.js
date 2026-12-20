@@ -506,7 +506,12 @@
     state.rows = rows;
 
     const gen = meta.generated_at ? fmtLocalIso(meta.generated_at, { withYear: true, withSeconds: true, withTz: true }) : "";
-    const baseTxt = `Updated ${gen} · ${meta.total_prints.toLocaleString()} prints · ${meta.total_issuers.toLocaleString()} issuers · ${meta.min_date} to ${meta.max_date}`;
+    const rangeStart = meta.report_min_date || meta.min_date;
+    const rangeEnd = meta.report_max_date || meta.max_date;
+    const rangeTxt = meta.report_min_date
+      ? `Reports ${rangeStart} to ${rangeEnd}`
+      : `${rangeStart} to ${rangeEnd}`;
+    const baseTxt = `Updated ${gen} · ${meta.total_prints.toLocaleString()} prints · ${meta.total_issuers.toLocaleString()} issuers · ${rangeTxt}`;
     if (meta.slice_count > 0 && meta.slice_date) {
       el("freshnessBadge").innerHTML = `<span class="live-slice-tag">LIVE ${escapeHtml(meta.slice_date)} (${meta.slice_count.toLocaleString()} slices)</span>${escapeHtml(baseTxt)}`;
     } else {

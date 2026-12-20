@@ -88,7 +88,13 @@ jobs:
             if [ -n "${INPUT_DAYS_BACK}" ]; then
               DAYS_BACK="${INPUT_DAYS_BACK}"
             elif [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
-              DAYS_BACK="14"
+              HAS_RDATE=$(python -c "import pandas as pd; df = pd.read_parquet('cache/archive/dtcc_cds_archive.parquet'); print('1' if ('report_date' in df.columns and len(df) > 0 and df['report_date'].notna().mean() >= 0.8) else '0')")
+              if [ "${HAS_RDATE}" = "1" ]; then
+                DAYS_BACK="14"
+              else
+                echo "Archive lacks report_date metadata; running one-time 366d backfill to populate report dates..."
+                DAYS_BACK="366"
+              fi
             else
               DAYS_BACK="366"
             fi
@@ -104,7 +110,7 @@ jobs:
 
       - name: Verify generated dashboard dataset
         run: |
-          python -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'], 'slices:', d['meta'].get('slice_count', 0))"
+          python -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'], 'report_range:', d['meta'].get('report_min_date'), '..', d['meta'].get('report_max_date'), 'slices:', d['meta'].get('slice_count', 0))"
 
       - name: Publish updated rolling archive to GitHub Release data-archive
         if: env.SHOULD_UPLOAD_ARCHIVE == 'true'

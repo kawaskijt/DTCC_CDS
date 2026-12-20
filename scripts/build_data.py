@@ -93,6 +93,7 @@ ARCHIVE_RAW_COLS = [
     "other_pmt_type",
     "other_pmt_ccy",
     "upi",
+    "report_date",
 ]
 
 TENOR_ORDER = ["1Y", "3Y", "5Y", "7Y", "10Y"]
@@ -199,6 +200,40 @@ def _download_single_zip(session: requests.Session, url: str, zip_path: Path) ->
 
     os.replace(tmp_zip, zip_path)
     return True, 200
+
+
+def _extract_report_date(path: Path) -> str | None:
+    """Extract YYYY-MM-DD report date from a DTCC CSV filename or parent directory."""
+    for candidate in (path.name, path.parent.name):
+        m = DATE_RE.search(candidate)
+        if m:
+            try:
+                return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+            except ValueError:
+                continue
+    return None
+
+
+def _normalize_report_date(val: object) -> str | float:
+    """Normalize report_date values to ISO YYYY-MM-DD strings or NaN."""
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return np.nan
+    if isinstance(val, pd.Timestamp):
+        if pd.isna(val):
+            return np.nan
+        return val.strftime("%Y-%m-%d")
+    if isinstance(val, date):
+        return val.isoformat()
+    s = str(val).strip()
+    if not s or s.lower() in {"nan", "none", "nat"}:
+        return np.nan
+    m = DATE_RE.search(s)
+    if not m:
+        return np.nan
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+    except ValueError:
+        return np.nan
 
 
 def _filter_csvs_by_window(csv_paths: list[Path], days_back: int, today_et: date) -> list[Path]:
@@ -1124,6 +1159,9 @@ def _load_raw_cds_frames(paths: list[Path]) -> pd.DataFrame:
         if not mask.any():
             continue
 
+        report_dt = _extract_report_date(path)
+        n_rows = int(mask.sum())
+
         sub = pd.DataFrame(
             {
                 "asset_name": _get_col(raw, cols_map, "Underlying Asset Name")[mask].astype("object").values,
@@ -1209,6 +1247,7 @@ def _load_raw_cds_frames(paths: list[Path]) -> pd.DataFrame:
                     .values
                 ),
                 "upi": _get_col(raw, cols_map, "Unique Product Identifier")[mask].values,
+                "report_date": np.full(n_rows, report_dt, dtype="object"),
             }
         )
         frames.append(sub)
@@ -1252,19 +1291,26 @@ def process_cds_dataframe(
     df["exec_ts"] = pd.to_datetime(df["exec_ts"], utc=True, errors="coerce")
     df["event_ts"] = pd.to_datetime(df["event_ts"], utc=True, errors="coerce")
     df["exp_dt"] = pd.to_datetime(df["exp_dt"], utc=True, errors="coerce")
+    df["report_date"] = df["report_date"].map(_normalize_report_date)
 
     for id_col in ("dissem_id", "orig_id"):
         df[id_col] = df[id_col].map(lambda v: v.strip() if isinstance(v, str) else v)
         df[id_col] = df[id_col].replace({"": np.nan, "nan": np.nan, "NaN": np.nan, "None": np.nan})
 
-    # Sort chronologically by event_ts (fallback exec_ts) and deduplicate dissem_id
+    # Sort chronologically by event_ts (fallback exec_ts); prefer populated report_date on ties
     df["_sort_ts"] = df["event_ts"].fillna(df["exec_ts"])
-    df = df.sort_values("_sort_ts", ascending=True, na_position="first")
+    df["_has_rdate"] = df["report_date"].notna().astype("int8")
+    df = df.sort_values(
+        ["_sort_ts", "_has_rdate"],
+        ascending=[True, True],
+        na_position="first",
+        kind="mergesort",
+    )
 
     has_id = df["dissem_id"].notna()
     df_with_id = df[has_id].drop_duplicates(subset=["dissem_id"], keep="last")
     df_no_id = df[~has_id]
-    df = pd.concat([df_with_id, df_no_id], ignore_index=True).drop(columns=["_sort_ts"])
+    df = pd.concat([df_with_id, df_no_id], ignore_index=True).drop(columns=["_sort_ts", "_has_rdate"])
 
     # Lifecycle filtering: EROR/CANC/CANCEL/MODI/CORR supersede their orig_id.
     # TERM/COMP/ETRM/NOVA are excluded as non-price-forming without wiping prior NEWT prints.
@@ -1495,12 +1541,26 @@ def export_dashboard_json(
     src_counts = {s: int((valid["pricing_source"] == s).sum()) for s in SOURCE_ORDER}
     s_meta = slice_meta or {}
 
+    report_min_date: str | None = None
+    report_max_date: str | None = None
+    if "report_date" in valid.columns:
+        r_dates_norm = valid["report_date"].map(_normalize_report_date).dropna().tolist()
+        if r_dates_norm:
+            report_max_date = max(r_dates_norm)
+            slice_dt_norm = _normalize_report_date(s_meta.get("slice_date"))
+            if isinstance(slice_dt_norm, str) and slice_dt_norm > report_max_date:
+                report_max_date = slice_dt_norm
+            if len(r_dates_norm) / len(valid) >= 0.90:
+                report_min_date = min(r_dates_norm)
+
     payload = {
         "meta": {
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "days_back": int(days_back),
             "min_date": dates[0],
             "max_date": dates[-1],
+            "report_min_date": report_min_date,
+            "report_max_date": report_max_date,
             "total_prints": int(len(valid)),
             "total_issuers": int(len(issuers)),
             "files_processed": int(files_processed),
@@ -1654,9 +1714,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     meta = payload["meta"]
     size_kb = args.out_json.stat().st_size / 1024.0
+    rep_info = (
+        f", reports={meta['report_min_date']}..{meta['report_max_date']}"
+        if meta.get("report_min_date") and meta.get("report_max_date")
+        else ""
+    )
     print(
         f"Exported {meta['total_prints']:,} prints across {meta['total_issuers']:,} issuers "
-        f"({meta['min_date']}..{meta['max_date']}, slices={meta['slice_count']}) -> {args.out_json} ({size_kb:,.1f} KB)"
+        f"({meta['min_date']}..{meta['max_date']}{rep_info}, slices={meta['slice_count']}) -> {args.out_json} ({size_kb:,.1f} KB)"
     )
     return 0
 

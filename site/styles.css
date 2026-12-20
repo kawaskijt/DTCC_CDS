@@ -1655,6 +1655,51 @@ tbody tr:hover {
   text-align: center !important;
 }
 
+.ufro-flags-col {
+  width: 78px;
+  text-align: center !important;
+  white-space: nowrap;
+}
+
+.ufro-flags-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  vertical-align: middle;
+}
+
+.ufro-flag-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  opacity: 0.28;
+  cursor: help;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.ufro-flag-icon .ufro-flag-cloth {
+  fill: transparent;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.ufro-flag-icon.is-active {
+  color: #ef4444;
+  opacity: 1;
+}
+
+.ufro-flag-icon.is-active .ufro-flag-cloth {
+  fill: #ef4444;
+  stroke: #ef4444;
+}
+
+.ufro-flag-icon:hover {
+  opacity: 0.9;
+  transform: scale(1.12);
+}
+
 .db-watch-cb {
   width: 16px;
   height: 16px;

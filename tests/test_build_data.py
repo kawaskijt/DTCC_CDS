@@ -1446,3 +1446,152 @@ def test_report_date_tracking_and_legacy_backdated_prints(tmp_path: Path):
     )
     assert partial_payload["meta"]["report_min_date"] is None
     assert partial_payload["meta"]["report_max_date"] == "2026-11-10"
+
+
+def test_stellantis_corr_poison_and_same_regime_bracketing(tmp_path: Path):
+    """Poisoned CORR ufro_unambiguous rows must not flip Tier-1A exact-anchored UFRO prints."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_10_22.csv"
+    rows = [
+        # Tier-1A exact anchor (Feb 10 2026)
+        {
+            "Underlying Asset Name": "STELLANTIS N.V",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ST_EX1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-02-10T14:00:00Z",
+            "Expiration Date": "2030-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "1,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "0.017",
+            "Spread notation-Leg 1": "3",
+        },
+        # Tier-1A exact anchor (Mar 16 2026)
+        {
+            "Underlying Asset Name": "STELLANTIS N.V",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ST_EX2",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-03-16T14:00:00Z",
+            "Expiration Date": "2030-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "0.01904",
+            "Spread notation-Leg 1": "3",
+        },
+        # Poisoned CORR ufro_unambiguous (~2,233 bps) from reduced notional
+        {
+            "Underlying Asset Name": "STELLANTIS N.V",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ST_POISON",
+            "Action type": "CORR",
+            "Event type": "",
+            "Execution Timestamp": "2026-03-16T16:00:00Z",
+            "Expiration Date": "2030-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "700,000",
+            "Fixed rate-Leg 1": "500",
+            "Other payment amount": "234275.14",
+            "Other payment type": "UFRO",
+            "Other payment currency": "EUR",
+            "Notional currency-Leg 1": "EUR",
+        },
+        # Apr 10 dual-feasible 500bp UFRO (tight ~175 bps vs wide ~1,020 bps)
+        {
+            "Underlying Asset Name": "STELLANTIS N.V",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ST_APR",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-04-10T14:00:00Z",
+            "Expiration Date": "2031-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Other payment amount": "314740.90",
+            "Other payment type": "UFRO",
+            "Other payment currency": "EUR",
+            "Notional currency-Leg 1": "EUR",
+        },
+        # May 15 dual-feasible 500bp UFRO (within ±60d of Mar 16 Tier-1A)
+        {
+            "Underlying Asset Name": "STELLANTIS N.V",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ST_MAY",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-05-15T14:00:00Z",
+            "Expiration Date": "2031-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Other payment amount": "314740.90",
+            "Other payment type": "UFRO",
+            "Other payment currency": "EUR",
+            "Notional currency-Leg 1": "EUR",
+        },
+        # Jun 25 dual-feasible 500bp UFRO (>90d from both Mar 16 and Oct 22 -> bracketed by Tier-1A)
+        {
+            "Underlying Asset Name": "STELLANTIS N.V",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ST_JUN",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-06-25T14:00:00Z",
+            "Expiration Date": "2031-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "4,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Other payment amount": "588303.80",
+            "Other payment type": "UFRO",
+            "Other payment currency": "EUR",
+            "Notional currency-Leg 1": "EUR",
+        },
+        # Tier-1A exact anchor (Oct 22 2026)
+        {
+            "Underlying Asset Name": "STELLANTIS N.V",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ST_EX3",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-10-22T14:00:00Z",
+            "Expiration Date": "2031-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "4,000,000",
+            "Fixed rate-Leg 1": "500",
+            "Spread-Leg 1": "0.0229",
+            "Spread notation-Leg 1": "3",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+    by_id = df.set_index("dissem_id")
+
+    assert by_id.loc["ST_POISON", "pricing_source"] == "ufro_ambiguous"
+    for did in ("ST_APR", "ST_MAY", "ST_JUN"):
+        assert by_id.loc[did, "pricing_source"] == "ufro_anchored"
+        assert 120.0 <= by_id.loc[did, "par_spread_bps"] <= 250.0
+
+
+def test_hertz_blank_coupon_high_upfront_spread_guard(tmp_path: Path):
+    """Blank-coupon Spread-Leg 1 with huge upfront ratio (>12%) must not be accepted as 49 bps."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_04_20.csv"
+    pd.DataFrame(
+        [
+            {
+                "Underlying Asset Name": "THE HERTZ CORPORATION",
+                "UPI FISN": "NA/CDS Corp SN Sr",
+                "Dissemination Identifier": "HTZ_BAD_SPR",
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Execution Timestamp": "2026-04-20T14:00:00Z",
+                "Expiration Date": "2031-06-20T00:00:00Z",
+                "Notional amount-Leg 1": "3,000,000",
+                "Fixed rate-Leg 1": "",
+                "Spread-Leg 1": "0.0049",
+                "Spread notation-Leg 1": "3",
+                "Other payment amount": "645902.00",
+                "Other payment type": "UFRO",
+                "Other payment currency": "USD",
+                "Notional currency-Leg 1": "USD",
+            }
+        ]
+    ).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path])
+    assert df.loc[0, "pricing_source"] != "direct_spread"

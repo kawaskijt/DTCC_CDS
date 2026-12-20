@@ -861,10 +861,11 @@ def _resolve_ufro_spreads(
     if not both_ok.any():
         return
 
-    # Tier 1 anchors: median of direct / signed / uncapped unambiguous prints (>= $50k notional, >= 1.5Y).
-    # Time-localized (+-45 days around each UFRO print) so multi-year credit regime shifts resolve cleanly.
+    # Tier 1A anchors: exact pricing (direct_bps/direct_spread/clean_price/ufro_signed), >= $50k notional.
+    # Tier 1B anchors: corroborated NEWT ufro_unambiguous (>= 2 uncapped prints in window; never CORR/MODI/REVI).
     anchor_sources = {"direct_bps", "direct_spread", "clean_price", "ufro_signed"}
     is_capped = df["is_capped"].values
+    action_arr = df["action"].fillna("").astype(str).str.strip().str.upper().values
     ts_sec = (
         (df["exec_ts"] - pd.Timestamp("1970-01-01", tz="UTC"))
         .dt.total_seconds()
@@ -872,9 +873,8 @@ def _resolve_ufro_spreads(
         .values
     )
     valid_ts = df["exec_ts"].notna().values
-    tier1_base = (
-        (np.isin(src, list(anchor_sources)) | ((src == "ufro_unambiguous") & (~is_capped)))
-        & (notional >= 50_000.0)
+    base_ok = (
+        (notional >= 50_000.0)
         & valid_ts
         & np.isfinite(tenor_arr)
         & (tenor_arr > 0.25)
@@ -882,36 +882,50 @@ def _resolve_ufro_spreads(
         & (par_bps >= 0.5)
         & (par_bps <= 5_000.0)
     )
+    tier1a_mask = np.isin(src, list(anchor_sources)) & base_ok
+    tier1b_mask = (src == "ufro_unambiguous") & (~is_capped) & (action_arr == "NEWT") & base_ok
 
-    t1_by_issuer_tenor: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-    t1_by_issuer_long: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-    if tier1_base.any():
-        t1_df = pd.DataFrame(
-            {
-                "issuer": df["issuer"].values[tier1_base],
-                "tenor_bucket": df["tenor_bucket"].values[tier1_base],
-                "ts": ts_sec[tier1_base],
-                "s": par_bps[tier1_base],
-                "t": tenor_arr[tier1_base],
-            }
-        ).sort_values("ts")
-        for (iss, tb), grp in t1_df.groupby(["issuer", "tenor_bucket"], sort=False):
-            t1_by_issuer_tenor[(str(iss), str(tb))] = (
-                grp["ts"].to_numpy(dtype=float),
-                grp["s"].to_numpy(dtype=float),
-                grp["t"].to_numpy(dtype=float),
-            )
-        t1_long_df = t1_df[t1_df["t"] >= 1.5]
-        for iss, grp in t1_long_df.groupby("issuer", sort=False):
-            t1_by_issuer_long[str(iss)] = (
-                grp["ts"].to_numpy(dtype=float),
-                grp["s"].to_numpy(dtype=float),
-                grp["t"].to_numpy(dtype=float),
-            )
+    def _build_anchor_maps(
+        mask: np.ndarray,
+    ) -> tuple[
+        dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]],
+        dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
+    ]:
+        by_iss_ten: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        by_iss_long: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        if mask.any():
+            t_df = pd.DataFrame(
+                {
+                    "issuer": df["issuer"].values[mask],
+                    "tenor_bucket": df["tenor_bucket"].values[mask],
+                    "ts": ts_sec[mask],
+                    "s": par_bps[mask],
+                    "t": tenor_arr[mask],
+                }
+            ).sort_values("ts")
+            for (iss, tb), grp in t_df.groupby(["issuer", "tenor_bucket"], sort=False):
+                by_iss_ten[(str(iss), str(tb))] = (
+                    grp["ts"].to_numpy(dtype=float),
+                    grp["s"].to_numpy(dtype=float),
+                    grp["t"].to_numpy(dtype=float),
+                )
+            t_long_df = t_df[t_df["t"] >= 1.5]
+            for iss, grp in t_long_df.groupby("issuer", sort=False):
+                by_iss_long[str(iss)] = (
+                    grp["ts"].to_numpy(dtype=float),
+                    grp["s"].to_numpy(dtype=float),
+                    grp["t"].to_numpy(dtype=float),
+                )
+        return by_iss_ten, by_iss_long
 
+    t1a_by_issuer_tenor, t1a_by_issuer_long = _build_anchor_maps(tier1a_mask)
+    t1b_by_issuer_tenor, t1b_by_issuer_long = _build_anchor_maps(tier1b_mask)
+
+    window_30d = 30.0 * 86_400.0
     window_45d = 45.0 * 86_400.0
     window_60d = 60.0 * 86_400.0
     window_90d = 90.0 * 86_400.0
+    window_210d = 210.0 * 86_400.0
 
     def _window_anchor(
         entry: tuple[np.ndarray, np.ndarray, np.ndarray] | None, t_i: float
@@ -937,20 +951,129 @@ def _resolve_ufro_spreads(
             return float(np.median(sub_s[nearest])), float(np.median(sub_ten[nearest]))
         return None
 
+    def _window_anchor_corroborated(
+        entry: tuple[np.ndarray, np.ndarray, np.ndarray] | None, t_i: float
+    ) -> tuple[float, float] | None:
+        if entry is None:
+            return None
+        t_arr, s_arr, ten_arr = entry
+        for win in (window_45d, window_60d, window_90d):
+            lo = int(np.searchsorted(t_arr, t_i - win, side="left"))
+            hi = int(np.searchsorted(t_arr, t_i + win, side="right"))
+            if (hi - lo) >= 2:
+                sub_t = t_arr[lo:hi]
+                sub_s = s_arr[lo:hi]
+                sub_ten = ten_arr[lo:hi]
+                if len(sub_t) > 5 and win == window_90d:
+                    nearest = np.argsort(np.abs(sub_t - t_i))[:5]
+                    return float(np.median(sub_s[nearest])), float(np.median(sub_ten[nearest]))
+                return float(np.median(sub_s)), float(np.median(sub_ten))
+        return None
+
+    def _bracket_anchor(
+        entry: tuple[np.ndarray, np.ndarray, np.ndarray] | None, t_i: float
+    ) -> tuple[float, float] | None:
+        if entry is None:
+            return None
+        t_arr, s_arr, ten_arr = entry
+        pos = int(np.searchsorted(t_arr, t_i, side="right"))
+        if pos <= 0 or pos >= len(t_arr):
+            return None
+        idx_lo = pos - 1
+        idx_hi = pos
+        t_lo = float(t_arr[idx_lo])
+        t_hi = float(t_arr[idx_hi])
+        if (t_i - t_lo) > window_210d or (t_hi - t_i) > window_210d:
+            return None
+        s_lo = float(s_arr[idx_lo])
+        s_hi = float(s_arr[idx_hi])
+        if s_lo <= 0 or s_hi <= 0:
+            return None
+        if max(s_lo, s_hi) / min(s_lo, s_hi) > 2.2:
+            return None
+        w = (t_i - t_lo) / max(t_hi - t_lo, 1.0)
+        interp_s = float(np.exp(np.log(s_lo) + w * (np.log(s_hi) - np.log(s_lo))))
+        interp_ten = float(ten_arr[idx_lo] + w * (ten_arr[idx_hi] - ten_arr[idx_lo]))
+        return interp_s, interp_ten
+
     def _scale_for_tenor(anc_s: float, anc_t: float, target_t: float, same_bucket: bool) -> float:
         if anc_s < 350.0 and np.isfinite(target_t) and target_t > 0 and np.isfinite(anc_t) and anc_t > 0:
             if (same_bucket and target_t < anc_t * 0.85) or ((not same_bucket) and target_t < anc_t):
                 return anc_s * max(0.25, (target_t / anc_t) ** 0.75)
         return anc_s
 
-    def _lookup_tier1_anchor(issuer: str, t_i: float, tenor_bucket: str, tenor_yrs: float) -> float | None:
-        same = _window_anchor(t1_by_issuer_tenor.get((issuer, tenor_bucket)), t_i)
+    def _lookup_tier1a_anchor(issuer: str, t_i: float, tenor_bucket: str, tenor_yrs: float) -> float | None:
+        same = _window_anchor(t1a_by_issuer_tenor.get((issuer, tenor_bucket)), t_i)
         if same is not None:
             return _scale_for_tenor(same[0], same[1], tenor_yrs, same_bucket=True)
-        cross = _window_anchor(t1_by_issuer_long.get(issuer), t_i)
+        cross = _window_anchor(t1a_by_issuer_long.get(issuer), t_i)
         if cross is not None:
             return _scale_for_tenor(cross[0], cross[1], tenor_yrs, same_bucket=False)
+        same_br = _bracket_anchor(t1a_by_issuer_tenor.get((issuer, tenor_bucket)), t_i)
+        if same_br is not None:
+            return _scale_for_tenor(same_br[0], same_br[1], tenor_yrs, same_bucket=True)
+        cross_br = _bracket_anchor(t1a_by_issuer_long.get(issuer), t_i)
+        if cross_br is not None:
+            return _scale_for_tenor(cross_br[0], cross_br[1], tenor_yrs, same_bucket=False)
         return None
+
+    def _lookup_tier1_anchor(issuer: str, t_i: float, tenor_bucket: str, tenor_yrs: float) -> float | None:
+        exact = _lookup_tier1a_anchor(issuer, t_i, tenor_bucket, tenor_yrs)
+        if exact is not None:
+            return exact
+        same_b = _window_anchor_corroborated(t1b_by_issuer_tenor.get((issuer, tenor_bucket)), t_i)
+        if same_b is not None:
+            return _scale_for_tenor(same_b[0], same_b[1], tenor_yrs, same_bucket=True)
+        cross_b = _window_anchor_corroborated(t1b_by_issuer_long.get(issuer), t_i)
+        if cross_b is not None:
+            return _scale_for_tenor(cross_b[0], cross_b[1], tenor_yrs, same_bucket=False)
+        return None
+
+    # Downgrade corrupted ufro_unambiguous outlier prints (e.g. CORR/MODI reduced-notional blocks
+    # or lone uncorroborated NEWT spikes contradicting exact Tier-1A anchors).
+    newt_unamb_by_issuer: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    if tier1b_mask.any():
+        u_df = pd.DataFrame(
+            {
+                "issuer": df["issuer"].values[tier1b_mask],
+                "ts": ts_sec[tier1b_mask],
+                "s": par_bps[tier1b_mask],
+            }
+        ).sort_values("ts")
+        for iss, grp in u_df.groupby("issuer", sort=False):
+            newt_unamb_by_issuer[str(iss)] = (
+                grp["ts"].to_numpy(dtype=float),
+                grp["s"].to_numpy(dtype=float),
+            )
+
+    unamb_indices = np.where((src == "ufro_unambiguous") & valid_ts & np.isfinite(par_bps) & (par_bps > 0))[0]
+    for u_idx in unamb_indices:
+        p = float(par_bps[u_idx])
+        issuer = str(df["issuer"].iloc[u_idx])
+        t_i = float(ts_sec[u_idx])
+        tb = str(df["tenor_bucket"].iloc[u_idx])
+        t_y = float(tenor_arr[u_idx])
+        act = action_arr[u_idx]
+        if act != "NEWT":
+            ref_anc = _lookup_tier1_anchor(issuer, t_i, tb, t_y)
+            if ref_anc is not None and ref_anc > 0 and max(p, ref_anc) / min(p, ref_anc) >= 2.5:
+                src[u_idx] = "ufro_ambiguous"
+        else:
+            ref_1a = _lookup_tier1a_anchor(issuer, t_i, tb, t_y)
+            if ref_1a is not None and ref_1a > 0 and max(p, ref_1a) / min(p, ref_1a) >= 3.0:
+                corrob = 0
+                entry_u = newt_unamb_by_issuer.get(issuer)
+                if entry_u is not None:
+                    ut_arr, us_arr = entry_u
+                    lo = int(np.searchsorted(ut_arr, t_i - window_30d, side="left"))
+                    hi = int(np.searchsorted(ut_arr, t_i + window_30d, side="right"))
+                    for s_other in us_arr[lo:hi]:
+                        if s_other > 0 and max(p, float(s_other)) / min(p, float(s_other)) <= 1.6:
+                            corrob += 1
+                            if corrob >= 2:
+                                break
+                if corrob < 2:
+                    src[u_idx] = "ufro_ambiguous"
 
     # Tier 2 cross-coupon data per issuer (prefer +-60d local window, fallback to issuer-wide)
     dual_i = pos_i[both_ok]
@@ -997,8 +1120,6 @@ def _resolve_ufro_spreads(
                 grp["s_plus"].to_numpy(dtype=float),
                 grp["ten"].to_numpy(dtype=float),
             )
-
-    window_30d = 30.0 * 86_400.0
 
     def _solve_cross_coupon(
         t_arr: np.ndarray,
@@ -1409,8 +1530,10 @@ def process_cds_dataframe(
         )
         high_upf_guard = (
             np.isnan(cpn_s)
-            & (upf_ratio > 0.015)
-            & (resolved_spr <= (upf_ratio * 100.0 + 3.0))
+            & (
+                ((upf_ratio > 0.015) & (resolved_spr <= (upf_ratio * 100.0 + 3.0)))
+                | ((upf_ratio > 0.12) & (resolved_spr <= 100.0))
+            )
         )
         pts = resolved_spr / 100.0
         spr_dates = df["trade_date"].iloc[spr_idx]

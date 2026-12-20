@@ -2567,6 +2567,7 @@
     const cols = [
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
       { key: "theme", label: "Theme", num: false },
+      { key: "ufroFlagRank", label: "UFRO Flags", num: false, cls: "ufro-flags-col", title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
       { key: "tierRank", label: "Quality", num: false },
       ...(metricMode !== "pd"
         ? tableTenors.map((t) => ({ key: t, label: metricMode === "both" ? `${t} bps` : t, num: true, kind: "spread" }))
@@ -2640,6 +2641,7 @@
     const headers = [
       "Issuer",
       "Theme",
+      "UFRO Flags",
       "Quality",
       "Watchlist Group",
       "Assumed Recovery (%)",
@@ -2654,6 +2656,7 @@
       const vals = [
         `"${String(r.issuer).replace(/"/g, '""')}"`,
         `"${String(r.theme).replace(/"/g, '""')}"`,
+        `"${r.hasAmbigUfro && r.hasCappedUfro ? "Ambiguous + Capped" : r.hasAmbigUfro ? "Ambiguous" : r.hasCappedUfro ? "Capped" : ""}"`,
         `"${String(r.tier).replace(/"/g, '""')}"`,
         `"${String(r.group).replace(/"/g, '""')}"`,
         r.recoveryPct,
@@ -2684,7 +2687,44 @@
     return { tier: "Distressed", tierCls: "tier-dist", tierKey: "dist", tierRank: 4 };
   }
 
+  function ufroFlagsCellHtml(r) {
+    const total = Math.max(0, r.total_prints || 0);
+    const fmtTip = (label, inView, rawTotal) => {
+      if (inView > 0) {
+        const pct = total > 0 ? Math.round((inView / total) * 100) : 0;
+        return `${label}: ${inView.toLocaleString()} of ${total.toLocaleString()} prints in view (${pct}%)`;
+      }
+      if (rawTotal > 0) {
+        return `${label}: 0 in view (${rawTotal.toLocaleString()} hidden by filter)`;
+      }
+      return `${label}: None in view`;
+    };
+    const ambTip = fmtTip("Ambiguous UFRO", r.ambigUfroCount || 0, r.rawAmbigUfroCount || 0);
+    const capTip = fmtTip("Capped-Notional UFRO", r.cappedUfroCount || 0, r.rawCappedUfroCount || 0);
+    const flagSvg = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="ufro-flag-pole" d="M3.25 1.75v12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="ufro-flag-cloth" d="M3.5 2.5h8.25l-1.9 3 1.9 3H3.5z" stroke-linejoin="round"/></svg>`;
+    return `<span class="ufro-flags-wrap">
+      <span class="ufro-flag-icon${r.hasAmbigUfro ? " is-active" : ""}" title="${escapeHtml(ambTip)}" aria-label="${escapeHtml(ambTip)}">${flagSvg}</span>
+      <span class="ufro-flag-icon${r.hasCappedUfro ? " is-active" : ""}" title="${escapeHtml(capTip)}" aria-label="${escapeHtml(capTip)}">${flagSvg}</span>
+    </span>`;
+  }
+
   function buildDatabaseRows(cleanRows) {
+    const f = getFilters();
+    const rawFlagsByIssuer = new Map();
+    for (const r of state.rows) {
+      if (r.spread < 0.5 || r.spread > f.outlierCap) continue;
+      const isAmb = r.source === "ufro_ambiguous";
+      const isCapU = Boolean(r.isCapped && r.source.startsWith("ufro_"));
+      if (!isAmb && !isCapU) continue;
+      let rf = rawFlagsByIssuer.get(r.issuer);
+      if (!rf) {
+        rf = { rawAmbig: 0, rawCapU: 0 };
+        rawFlagsByIssuer.set(r.issuer, rf);
+      }
+      if (isAmb) rf.rawAmbig += 1;
+      if (isCapU) rf.rawCapU += 1;
+    }
+
     const byIssuer = new Map();
     const availTenorSet = new Set();
 
@@ -2701,6 +2741,8 @@
           count: 0,
           volumeM: 0,
           hasCapped: false,
+          ambigUfroCount: 0,
+          cappedUfroCount: 0,
           srcCounts: new Map(),
         };
         byIssuer.set(r.issuer, acc);
@@ -2708,6 +2750,8 @@
       acc.count += 1;
       if (r.notionalM && r.notionalM > 0) acc.volumeM += r.notionalM;
       if (r.isCapped) acc.hasCapped = true;
+      if (r.source === "ufro_ambiguous") acc.ambigUfroCount += 1;
+      if (r.isCapped && r.source.startsWith("ufro_")) acc.cappedUfroCount += 1;
       acc.srcCounts.set(r.source, (acc.srcCounts.get(r.source) || 0) + 1);
       if (r.ts >= acc.lastTs) {
         acc.lastTs = r.ts;
@@ -2731,6 +2775,11 @@
 
     for (const [issuer, acc] of byIssuer.entries()) {
       const themeInfo = classifyIssuerTheme(issuer);
+      const rf = rawFlagsByIssuer.get(issuer);
+      const ambigUfroCount = acc.ambigUfroCount;
+      const cappedUfroCount = acc.cappedUfroCount;
+      const hasAmbigUfro = ambigUfroCount > 0;
+      const hasCappedUfro = cappedUfroCount > 0;
       const row = {
         issuer,
         group: badgeText(issuer),
@@ -2738,6 +2787,13 @@
         chg5y: null,
         volumeM: Number(acc.volumeM.toFixed(2)),
         hasCapped: acc.hasCapped,
+        ambigUfroCount,
+        cappedUfroCount,
+        rawAmbigUfroCount: rf ? rf.rawAmbig : 0,
+        rawCappedUfroCount: rf ? rf.rawCapU : 0,
+        hasAmbigUfro,
+        hasCappedUfro,
+        ufroFlagRank: (hasAmbigUfro ? 2 : 0) + (hasCappedUfro ? 1 : 0),
         total_prints: acc.count,
         primary_source: "",
         last_trade_ts: acc.lastTs,
@@ -2847,6 +2903,7 @@
       { key: "watched", label: "Watchlist", num: false, cls: "watch-col" },
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
       { key: "theme", label: "Theme", num: false },
+      { key: "ufroFlagRank", label: "UFRO Flags", num: false, cls: "ufro-flags-col", title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
       { key: "tierRank", label: "Quality", num: false },
       ...(metricMode !== "pd"
         ? dbTenors.map((t) => ({ key: t, label: metricMode === "both" ? `${t} bps` : t, num: true, kind: "spread" }))
@@ -2919,7 +2976,7 @@
           c.key === "watched"
             ? `<span class="desktop-inline">Watchlist</span><span class="mobile-inline" title="Watchlist">✓</span>${arrow}`
             : `${escapeHtml(c.label)}${arrow}`;
-        return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}">${lblHtml}</th>`;
+        return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}"${c.title ? ` title="${escapeHtml(c.title)}"` : ""}>${lblHtml}</th>`;
       })
       .join("")}</tr>`;
 
@@ -2956,6 +3013,7 @@
           <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
           <td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>
           <td>${themeBadgeHtml(r)}</td>
+          <td class="ufro-flags-col">${ufroFlagsCellHtml(r)}</td>
           <td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>
           ${spreadCells}
           ${pdCells}
@@ -2975,6 +3033,7 @@
       "Watchlist",
       "Issuer",
       "Theme",
+      "UFRO Flags",
       "Quality",
       "Watchlist Group",
       "Assumed Recovery (%)",
@@ -2992,6 +3051,7 @@
         state.selectedIssuers.has(r.issuer) ? "Yes" : "No",
         `"${String(r.issuer).replace(/"/g, '""')}"`,
         `"${String(r.theme).replace(/"/g, '""')}"`,
+        `"${r.hasAmbigUfro && r.hasCappedUfro ? "Ambiguous + Capped" : r.hasAmbigUfro ? "Ambiguous" : r.hasCappedUfro ? "Capped" : ""}"`,
         `"${String(r.tier).replace(/"/g, '""')}"`,
         `"${String(r.group).replace(/"/g, '""')}"`,
         r.recoveryPct,

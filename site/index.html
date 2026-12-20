@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv15" />
+  <link rel="stylesheet" href="styles.css?v=tv16" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv15" defer></script>
+  <script src="app.js?v=tv16" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -317,7 +317,7 @@
             <span class="kpi-value" id="dbKpiIssuers">—</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label" id="dbKpiLabel2">Filtered Prints</span>
+            <span class="kpi-label" id="dbKpiLabel2">Prints in View</span>
             <span class="kpi-value" id="dbKpiPrints">—</span>
           </div>
           <div class="kpi-card">
@@ -370,7 +370,7 @@
             <label for="dbMinPrints">Min Prints</label>
             <input id="dbMinPrints" type="number" min="1" max="500" step="1" value="1" />
           </div>
-          <div class="field db-raw-only hidden">
+          <div class="field">
             <label for="dbRawTenor">Tenor</label>
             <select id="dbRawTenor">
               <option value="all" selected>All Tenors</option>
@@ -382,7 +382,7 @@
               <option value="Other">Other</option>
             </select>
           </div>
-          <div class="field db-raw-only hidden">
+          <div class="field">
             <label for="dbRawSource">Pricing Source</label>
             <select id="dbRawSource">
               <option value="all" selected>All Sources</option>
@@ -396,14 +396,26 @@
               <option value="ufro_ambiguous">ufro_ambiguous</option>
             </select>
           </div>
-          <div class="field db-raw-only hidden">
-            <label for="dbRawFlagFilter">Print Filter / Flags</label>
+          <div class="field">
+            <label for="dbRawFlagFilter">UFRO Flags Filter</label>
             <select id="dbRawFlagFilter">
-              <option value="all" selected>All Prints (Cumulative)</option>
-              <option value="clean">Clean Only (Apply Sidebar Filters)</option>
+              <option value="all" selected>All Prints (Unfiltered)</option>
+              <option value="clean">Clean Only (No Ambiguous / Capped UFRO)</option>
+              <option value="no_ambig">Hide Ambiguous UFRO</option>
+              <option value="no_capped">Hide Capped-Notional UFRO</option>
               <option value="ambig">Ambiguous UFRO Only</option>
               <option value="capped">Capped-Notional UFRO Only</option>
               <option value="any_flag">Any UFRO Flag</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="dbMaxSpread">Max Spread (bps)</label>
+            <input id="dbMaxSpread" type="number" min="10" max="50000" step="250" placeholder="No cap" />
+          </div>
+          <div class="field db-raw-only hidden">
+            <label for="dbRawAction">Action Type</label>
+            <select id="dbRawAction">
+              <option value="all" selected>All Actions</option>
               <option value="newt">NEWT Only</option>
               <option value="amended">MODI / CORR / REVI Only</option>
             </select>
@@ -487,6 +499,7 @@
         <h3 id="filterSettingsModalTitle">Data Filter Settings</h3>
         <button id="filterSettingsClose" class="icon-btn" type="button" aria-label="Close data filter settings">✕</button>
       </div>
+      <p class="modal-desc">Filter overlay for <strong>Watchlist</strong>, <strong>Spread Trends</strong>, and <strong>Latest Grid</strong> only. Does not affect the Database page.</p>
 
       <div class="filter-modal-body">
         <div class="field">

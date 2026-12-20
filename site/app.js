@@ -276,6 +276,7 @@
     tableTenors: [],
     dbAllRows: [],
     dbRowByIssuer: new Map(),
+    wlRowByIssuer: new Map(),
     dbFilteredRows: [],
     dbTenors: [],
     dbSort: { col: "5Y", asc: false },
@@ -532,6 +533,9 @@
 
     state.raw = raw;
     state.rows = rows;
+    state.dbAllRows = [];
+    state.dbRowByIssuer = new Map();
+    state.wlRowByIssuer = new Map();
 
     const gen = meta.generated_at ? fmtLocalIso(meta.generated_at, { withYear: true, withSeconds: true, withTz: true }) : "";
     const rangeStart = meta.report_min_date || meta.min_date;
@@ -749,14 +753,15 @@
         if (availSet.has(iss)) resolved.add(iss);
       }
     }
+    const rawIssuerSet = new Set(state.raw?.issuers || []);
     for (const iss of state.manualAdded) {
-      if (availSet.has(iss)) resolved.add(iss);
+      if (availSet.has(iss) || rawIssuerSet.has(iss)) resolved.add(iss);
     }
     for (const iss of state.manualRemoved) {
       resolved.delete(iss);
     }
     state.selectedIssuers = resolved;
-    buildDatabaseRows(cleanRows);
+    state.wlRowByIssuer = aggregateIssuerRows(cleanRows).rowByIssuer;
 
     renderWatchlistControls();
     return cleanRows.filter((r) => state.selectedIssuers.has(r.issuer));
@@ -866,8 +871,24 @@
 
     const wlRows = [];
     for (const iss of state.selectedIssuers) {
-      const r = state.dbRowByIssuer.get(iss);
-      if (r) wlRows.push(r);
+      const r = state.wlRowByIssuer.get(iss);
+      if (r) {
+        wlRows.push(r);
+      } else {
+        wlRows.push({
+          issuer: iss,
+          group: badgeText(iss),
+          ...classifyIssuerTheme(iss),
+          tier: "Filtered",
+          tierCls: "tier-na",
+          tierRank: 0,
+          chg5y: null,
+          volumeM: 0,
+          hasCapped: false,
+          total_prints: 0,
+          last_trade: "Filtered by sidebar settings",
+        });
+      }
     }
 
     if (!wlRows.length) {
@@ -2736,11 +2757,40 @@
     </span>`;
   }
 
-  function buildDatabaseRows(cleanRows) {
-    const f = getFilters();
+  function getDbFilters() {
+    const maxRaw = (el("dbMaxSpread")?.value || "").trim();
+    const maxParsed = maxRaw !== "" ? Number(maxRaw) : 0;
+    return {
+      searchQ: (el("dbSearch")?.value || "").trim().toLowerCase(),
+      themeFilter: el("dbThemeFilter")?.value || "all",
+      groupFilter: el("dbGroupFilter")?.value || "all",
+      tenor: el("dbRawTenor")?.value || "all",
+      source: el("dbRawSource")?.value || "all",
+      flagFilter: el("dbRawFlagFilter")?.value || "all",
+      maxSpread: Number.isFinite(maxParsed) && maxParsed > 0 ? maxParsed : 0,
+      actionFilter: el("dbRawAction")?.value || "all",
+      minPrints: Math.max(1, Number(el("dbMinPrints")?.value) || 1),
+    };
+  }
+
+  function matchesDbPrintFilter(tenor, source, isCapped, spread, dbf) {
+    if (dbf.tenor !== "all" && tenor !== dbf.tenor) return false;
+    if (dbf.source !== "all" && source !== dbf.source) return false;
+    if (dbf.maxSpread > 0 && (!Number.isFinite(spread) || spread < 0.5 || spread > dbf.maxSpread)) return false;
+    const isAmb = source === "ufro_ambiguous";
+    const isCapU = Boolean(isCapped && source.startsWith("ufro_"));
+    if (dbf.flagFilter === "clean" && (isAmb || isCapU)) return false;
+    if (dbf.flagFilter === "no_ambig" && isAmb) return false;
+    if (dbf.flagFilter === "no_capped" && isCapU) return false;
+    if (dbf.flagFilter === "ambig" && !isAmb) return false;
+    if (dbf.flagFilter === "capped" && !isCapU) return false;
+    if (dbf.flagFilter === "any_flag" && !isAmb && !isCapU) return false;
+    return true;
+  }
+
+  function computeRawFlagCounts(allRows = state.rows) {
     const rawFlagsByIssuer = new Map();
-    for (const r of state.rows) {
-      if (r.spread < 0.5 || r.spread > f.outlierCap) continue;
+    for (const r of allRows) {
       const isAmb = r.source === "ufro_ambiguous";
       const isCapU = Boolean(r.isCapped && r.source.startsWith("ufro_"));
       if (!isAmb && !isCapU) continue;
@@ -2752,11 +2802,15 @@
       if (isAmb) rf.rawAmbig += 1;
       if (isCapU) rf.rawCapU += 1;
     }
+    return rawFlagsByIssuer;
+  }
 
+  function aggregateIssuerRows(sourceRows, rawFlagLookup = null) {
+    const rawFlagsByIssuer = rawFlagLookup || computeRawFlagCounts(state.rows);
     const byIssuer = new Map();
     const availTenorSet = new Set();
 
-    for (const r of cleanRows) {
+    for (const r of sourceRows) {
       if (TENOR_ORDER.includes(r.tenor)) availTenorSet.add(r.tenor);
       let acc = byIssuer.get(r.issuer);
       if (!acc) {
@@ -2880,11 +2934,19 @@
       rows.push(row);
     }
 
-    state.dbAllRows = rows;
-    state.dbRowByIssuer = new Map(rows.map((r) => [r.issuer, r]));
-    state.dbTenors = availTenors;
-    if (state.dbSort.col === "5Y" && !availTenors.includes("5Y") && availTenors.length) {
-      state.dbSort.col = availTenors[0];
+    return { rows, rowByIssuer: new Map(rows.map((r) => [r.issuer, r])), availTenors };
+  }
+
+  function buildDatabaseRows(dbf = getDbFilters()) {
+    const dbPrintRows = state.rows.filter((r) =>
+      matchesDbPrintFilter(r.tenor, r.source, r.isCapped, r.spread, dbf)
+    );
+    const agg = aggregateIssuerRows(dbPrintRows);
+    state.dbAllRows = agg.rows;
+    state.dbRowByIssuer = agg.rowByIssuer;
+    state.dbTenors = agg.availTenors;
+    if (state.dbSort.col === "5Y" && !agg.availTenors.includes("5Y") && agg.availTenors.length) {
+      state.dbSort.col = agg.availTenors[0];
     }
   }
 
@@ -3100,7 +3162,7 @@
       if (l4) l4.textContent = "Total Raw Dataset";
     } else {
       if (l1) l1.textContent = "Issuers in View";
-      if (l2) l2.textContent = "Filtered Prints";
+      if (l2) l2.textContent = "Prints in View";
       if (l3) l3.textContent = "Market 5Y Median";
       if (l4) l4.textContent = "On Watchlist";
     }
@@ -3114,24 +3176,17 @@
       return;
     }
 
-    const cleanRows = state.cleanRows || [];
-    if (!state.dbAllRows.length && cleanRows.length) {
-      buildDatabaseRows(cleanRows);
-    }
-
-    const searchQ = (el("dbSearch")?.value || "").trim().toLowerCase();
-    const themeFilter = el("dbThemeFilter")?.value || "all";
-    const groupFilter = el("dbGroupFilter")?.value || "all";
-    const minPrints = Math.max(1, Number(el("dbMinPrints")?.value) || 1);
+    const dbf = getDbFilters();
+    buildDatabaseRows(dbf);
 
     const filtered = state.dbAllRows.filter((r) => {
-      if (searchQ && !r.issuer.toLowerCase().includes(searchQ)) return false;
-      if (themeFilter !== "all" && r.themeKey !== themeFilter) return false;
-      if (r.total_prints < minPrints) return false;
-      if (groupFilter === "watched" && !state.selectedIssuers.has(r.issuer)) return false;
-      if (groupFilter === "core" && !isCoreAiIssuer(r.issuer)) return false;
-      if (groupFilter === "top10" && !state.top10Worst.has(r.issuer)) return false;
-      if ((groupFilter === "ig" || groupFilter === "xo" || groupFilter === "hy" || groupFilter === "dist") && r.tierKey !== groupFilter) {
+      if (dbf.searchQ && !r.issuer.toLowerCase().includes(dbf.searchQ)) return false;
+      if (dbf.themeFilter !== "all" && r.themeKey !== dbf.themeFilter) return false;
+      if (r.total_prints < dbf.minPrints) return false;
+      if (dbf.groupFilter === "watched" && !state.selectedIssuers.has(r.issuer)) return false;
+      if (dbf.groupFilter === "core" && !isCoreAiIssuer(r.issuer)) return false;
+      if (dbf.groupFilter === "top10" && !state.top10Worst.has(r.issuer)) return false;
+      if ((dbf.groupFilter === "ig" || dbf.groupFilter === "xo" || dbf.groupFilter === "hy" || dbf.groupFilter === "dist") && r.tierKey !== dbf.groupFilter) {
         return false;
       }
       return true;
@@ -3170,17 +3225,13 @@
       }
     }
 
-    if (!state.dbAllRows.length && state.cleanRows?.length) {
-      buildDatabaseRows(state.cleanRows);
-    }
+    const dbf = getDbFilters();
+    buildDatabaseRows(dbf);
 
-    const f = getFilters();
-    const searchQ = (el("dbSearch")?.value || "").trim().toLowerCase();
-    const themeFilter = el("dbThemeFilter")?.value || "all";
-    const groupFilter = el("dbGroupFilter")?.value || "all";
-    const tenorFilter = el("dbRawTenor")?.value || "all";
-    const sourceFilter = el("dbRawSource")?.value || "all";
-    const flagFilter = el("dbRawFlagFilter")?.value || "all";
+    const searchQ = dbf.searchQ;
+    const themeFilter = dbf.themeFilter;
+    const groupFilter = dbf.groupFilter;
+    const actionFilter = dbf.actionFilter;
 
     const dIss = dicts.issuer;
     const dTen = dicts.tenor_bucket;
@@ -3229,23 +3280,12 @@
       if (!issThemeOk[iIdx] || !issGroupOk[iIdx]) continue;
 
       const ten = dTen[cTen[idx]];
-      if (tenorFilter !== "all" && ten !== tenorFilter) continue;
-
       const src = dSrc[cSrc[idx]];
-      if (sourceFilter !== "all" && src !== sourceFilter) continue;
-
-      const isAmb = src === "ufro_ambiguous";
-      const isCapU = cCap[idx] === 1 && src.startsWith("ufro_");
       const spr = cSpr[idx];
-      if (flagFilter === "clean") {
-        if (spr < 0.5 || spr > f.outlierCap) continue;
-        if (f.hideAmbiguous && isAmb) continue;
-        if (f.hideCappedUfro && isCapU) continue;
-      } else if (flagFilter === "ambig" && !isAmb) continue;
-      else if (flagFilter === "capped" && !isCapU) continue;
-      else if (flagFilter === "any_flag" && !isAmb && !isCapU) continue;
-      else if (flagFilter === "newt" && dAct[cAct[idx]] !== "NEWT") continue;
-      else if (flagFilter === "amended") {
+      if (!matchesDbPrintFilter(ten, src, cCap[idx] === 1, spr, dbf)) continue;
+
+      if (actionFilter === "newt" && dAct[cAct[idx]] !== "NEWT") continue;
+      else if (actionFilter === "amended") {
         const a = dAct[cAct[idx]];
         if (!a || a === "NEWT") continue;
       }
@@ -3996,7 +4036,7 @@
     const showWlTooltip = (target) => {
       const iss = target.getAttribute("data-wl-issuer");
       const tenor = target.getAttribute("data-wl-tenor");
-      const row = state.dbRowByIssuer.get(iss);
+      const row = state.wlRowByIssuer.get(iss);
       if (!row || !tenor) return;
       const spreadVal = tenor === row.cds_tenor && row[tenor] == null ? row.cds_spread : row[tenor];
       const pdVal = tenor === row.cds_tenor && row[`pd_${tenor}`] == null ? row.cds_pd : row[`pd_${tenor}`];
@@ -4016,7 +4056,7 @@
     };
     const showWlThemeTooltip = (target) => {
       const iss = target.getAttribute("data-wl-theme-issuer");
-      const row = state.dbRowByIssuer.get(iss);
+      const row = state.wlRowByIssuer.get(iss);
       if (!row) return;
       wlTooltip.innerHTML = `<div class="wl-tooltip-theme-head">
           <span class="groupings-theme-icon ${row.themeCls}">${themeIconSvg(row.themeKey)}</span>
@@ -4210,7 +4250,11 @@
       state.dbPage = 1;
       renderDatabaseView();
     });
-    for (const id of ["dbThemeFilter", "dbGroupFilter", "dbMinPrints", "dbPageSize", "dbRawTenor", "dbRawSource", "dbRawFlagFilter"]) {
+    el("dbMaxSpread")?.addEventListener("input", () => {
+      state.dbPage = 1;
+      renderDatabaseView();
+    });
+    for (const id of ["dbThemeFilter", "dbGroupFilter", "dbMinPrints", "dbPageSize", "dbRawTenor", "dbRawSource", "dbRawFlagFilter", "dbMaxSpread", "dbRawAction"]) {
       el(id)?.addEventListener("change", () => {
         state.dbPage = 1;
         renderDatabaseView();
@@ -4266,9 +4310,12 @@
         removeManualIssuer(iss);
         state.selectedIssuers.delete(iss);
       }
-      renderWatchlistControls();
+      computeFilteredData();
       const tr = cb.closest("tr");
       if (tr) tr.classList.toggle("is-watched", cb.checked);
+      if (state.dbMode === "summary") {
+        el("dbKpiWatched").textContent = `${state.selectedIssuers.size.toLocaleString()} selected`;
+      }
       if (el("dbGroupFilter").value === "watched" || state.dbSort.col === "watched") {
         renderDatabaseView();
       }

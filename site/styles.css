@@ -2027,11 +2027,20 @@ tbody tr.is-watched:hover {
   font-size: 0.78rem;
 }
 
-.db-raw-group-checks {
+.db-raw-group-control {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.db-raw-group-select {
+  padding: 0.3rem 0.5rem;
+  font-size: 0.78rem;
+}
+
+.db-raw-group-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .db-group-check {

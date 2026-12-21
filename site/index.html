@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv19" />
+  <link rel="stylesheet" href="styles.css?v=tv20" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv19" defer></script>
+  <script src="app.js?v=tv20" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -441,15 +441,15 @@
                 <input id="dbGroupByEntityCb" type="checkbox" />
                 <span>Group by Entity</span>
               </label>
-              <div class="db-raw-group-checks db-raw-only hidden">
-                <label class="db-group-check" for="dbRawGroupEntityCb" title="Group prints from all spelling variants of an entity under one banner">
-                  <input id="dbRawGroupEntityCb" type="checkbox" />
-                  <span>Group by Entity</span>
+              <div class="db-raw-group-control db-raw-only hidden" id="dbRawGroupControl">
+                <label class="db-group-check" for="dbRawGroupCb" title="Group prints under collapsible banners">
+                  <input id="dbRawGroupCb" type="checkbox" />
+                  <span>Group by</span>
                 </label>
-                <label class="db-group-check" for="dbRawGroupIssuerCb" title="Group prints under each literal Issuer name">
-                  <input id="dbRawGroupIssuerCb" type="checkbox" />
-                  <span>Group by Issuer</span>
-                </label>
+                <select id="dbRawGroupBySelect" class="compact-select db-raw-group-select" aria-label="Group prints by" disabled>
+                  <option value="entity" selected>Entity</option>
+                  <option value="issuer">Issuer</option>
+                </select>
               </div>
               <label class="db-pagesize-inline" for="dbPageSize">
                 <span>Rows</span>

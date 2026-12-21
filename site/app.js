@@ -3628,8 +3628,8 @@
 
   function syncDbGroupCheckboxes() {
     const sumCb = el("dbGroupByEntityCb");
-    const rawEntCb = el("dbRawGroupEntityCb");
-    const rawIssCb = el("dbRawGroupIssuerCb");
+    const rawCb = el("dbRawGroupCb");
+    const rawSel = el("dbRawGroupBySelect");
     if (state.dbMode === "summary" && state.dbGroupMode === "issuer") {
       state.dbGroupMode = "none";
     }
@@ -3637,13 +3637,16 @@
       sumCb.checked = state.dbGroupMode === "entity";
       sumCb.closest(".db-group-check")?.classList.toggle("is-checked", sumCb.checked);
     }
-    if (rawEntCb) {
-      rawEntCb.checked = state.dbGroupMode === "entity";
-      rawEntCb.closest(".db-group-check")?.classList.toggle("is-checked", rawEntCb.checked);
-    }
-    if (rawIssCb) {
-      rawIssCb.checked = state.dbGroupMode === "issuer";
-      rawIssCb.closest(".db-group-check")?.classList.toggle("is-checked", rawIssCb.checked);
+    if (rawCb) {
+      const isGrouped = state.dbGroupMode === "entity" || state.dbGroupMode === "issuer";
+      rawCb.checked = isGrouped;
+      rawCb.closest(".db-group-check")?.classList.toggle("is-checked", isGrouped);
+      if (rawSel) {
+        rawSel.disabled = !isGrouped;
+        if (isGrouped) rawSel.value = state.dbGroupMode;
+      }
+    } else if (rawSel) {
+      rawSel.disabled = true;
     }
   }
 
@@ -4278,6 +4281,10 @@
       const colspan = cols.length;
       const parts = [];
       for (const cl of pageClusters) {
+        if (cl.rows.length === 1) {
+          parts.push(renderSummaryRow(cl.rows[0], false));
+          continue;
+        }
         const isCollapsed = state.dbCollapsedGroups.has(cl.key);
         const caret = isCollapsed ? "▸" : "▾";
         const vCount = cl.rows.length;
@@ -4286,7 +4293,7 @@
           <td colspan="${colspan}"><div class="db-banner-sticky">
             <span class="db-banner-caret" aria-hidden="true">${caret}</span>
             <span class="db-banner-title">${escapeHtml(cl.label)}</span>
-            <span class="db-banner-pill${vCount > 1 ? " is-multi" : ""}">${vCount} ${vCount === 1 ? "variant" : "variants"}</span>
+            <span class="db-banner-pill is-multi">${vCount} variants</span>
             <span class="db-banner-meta">${cl.totalPrints.toLocaleString()} ${cl.totalPrints === 1 ? "print" : "prints"}${escapeHtml(volStr)}</span>
           </div></td>
         </tr>`);
@@ -5048,15 +5055,16 @@
       syncDbGroupCheckboxes();
       renderDatabaseTable();
     });
-    el("dbRawGroupEntityCb")?.addEventListener("change", (ev) => {
-      state.dbGroupMode = ev.target.checked ? "entity" : "none";
+    el("dbRawGroupCb")?.addEventListener("change", (ev) => {
+      state.dbGroupMode = ev.target.checked ? (el("dbRawGroupBySelect")?.value || "entity") : "none";
       state.dbCollapsedGroups.clear();
       state.dbPage = 1;
       syncDbGroupCheckboxes();
       renderRawDatabaseTable();
     });
-    el("dbRawGroupIssuerCb")?.addEventListener("change", (ev) => {
-      state.dbGroupMode = ev.target.checked ? "issuer" : "none";
+    el("dbRawGroupBySelect")?.addEventListener("change", (ev) => {
+      if (!el("dbRawGroupCb")?.checked) return;
+      state.dbGroupMode = ev.target.value;
       state.dbCollapsedGroups.clear();
       state.dbPage = 1;
       syncDbGroupCheckboxes();

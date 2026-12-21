@@ -1431,6 +1431,11 @@ def test_report_date_tracking_and_legacy_backdated_prints(tmp_path: Path):
     assert meta["max_date"] == "2026-11-12"
     assert meta["report_min_date"] == "2026-11-10"
     assert meta["report_max_date"] == "2026-11-12"
+    assert payload["report_dates"] == ["2026-11-10", "2026-11-12"]
+    decoded_rd = [payload["report_dates"][i] for i in payload["cols"]["rd"]]
+    assert decoded_rd.count("2026-11-10") == 2
+    assert decoded_rd.count("2026-11-12") == 1
+    assert decoded_rd[0] == "2026-11-10"  # 2012-01-13 backdated print sorted first
 
     # Legacy archive upgrade: drop report_date, re-ingest day1 CSV (covers R1 & R_OLD, not R2)
     legacy_arch = df.drop(columns=["report_date"]).copy()
@@ -1446,6 +1451,8 @@ def test_report_date_tracking_and_legacy_backdated_prints(tmp_path: Path):
     )
     assert partial_payload["meta"]["report_min_date"] is None
     assert partial_payload["meta"]["report_max_date"] == "2026-11-10"
+    assert partial_payload["report_dates"] == ["2026-11-10"]
+    assert -1 in partial_payload["cols"]["rd"]
 
 
 def test_stellantis_corr_poison_and_same_regime_bracketing(tmp_path: Path):

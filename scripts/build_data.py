@@ -1708,17 +1708,25 @@ def export_dashboard_json(
     src_counts = {s: int((valid["pricing_source"] == s).sum()) for s in SOURCE_ORDER}
     s_meta = slice_meta or {}
 
+    rdate_norm = (
+        valid["report_date"].map(_normalize_report_date)
+        if "report_date" in valid.columns
+        else pd.Series([np.nan] * len(valid), index=valid.index)
+    )
+    rdate_strs = [v if isinstance(v, str) and v else "" for v in rdate_norm.tolist()]
+    report_dates = sorted({v for v in rdate_strs if v})
+    rdate_idx_map = {d: idx for idx, d in enumerate(report_dates)}
+
     report_min_date: str | None = None
     report_max_date: str | None = None
-    if "report_date" in valid.columns:
-        r_dates_norm = valid["report_date"].map(_normalize_report_date).dropna().tolist()
-        if r_dates_norm:
-            report_max_date = max(r_dates_norm)
-            slice_dt_norm = _normalize_report_date(s_meta.get("slice_date"))
-            if isinstance(slice_dt_norm, str) and slice_dt_norm > report_max_date:
-                report_max_date = slice_dt_norm
-            if len(r_dates_norm) / len(valid) >= 0.90:
-                report_min_date = min(r_dates_norm)
+    r_dates_norm = [v for v in rdate_strs if v]
+    if r_dates_norm:
+        report_max_date = max(r_dates_norm)
+        slice_dt_norm = _normalize_report_date(s_meta.get("slice_date"))
+        if isinstance(slice_dt_norm, str) and slice_dt_norm > report_max_date:
+            report_max_date = slice_dt_norm
+        if len(r_dates_norm) / len(valid) >= 0.90:
+            report_min_date = min(r_dates_norm)
 
     payload = {
         "meta": {
@@ -1740,9 +1748,11 @@ def export_dashboard_json(
         },
         "issuers": issuers,
         "dates": dates,
+        "report_dates": report_dates,
         "cols": {
             "i": [issuer_idx_map[x] for x in valid["issuer"].tolist()],
             "d": [date_idx_map[x] for x in date_strs.tolist()],
+            "rd": [rdate_idx_map.get(x, -1) for x in rdate_strs],
             "ts": ts_epoch,
             "t": [tenor_idx_map.get(x, -1) for x in valid["tenor_bucket"].tolist()],
             "s": [round(float(x), 2) for x in valid["par_spread_bps"].tolist()],

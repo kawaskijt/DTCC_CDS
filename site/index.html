@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv20" />
+  <link rel="stylesheet" href="styles.css?v=tv21" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv20" defer></script>
+  <script src="app.js?v=tv21" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -430,6 +430,13 @@
           <div class="field">
             <label for="dbMaxSpread">Max Spread (bps)</label>
             <input id="dbMaxSpread" type="number" min="10" max="50000" step="250" placeholder="No cap" />
+          </div>
+          <div class="field">
+            <div class="field-label-row">
+              <label for="dbReportedSince">Reported Since</label>
+              <button id="dbReportedSinceClear" class="text-btn hidden" type="button">Clear</button>
+            </div>
+            <input id="dbReportedSince" type="date" aria-label="Reported Since date" />
           </div>
         </div>
 

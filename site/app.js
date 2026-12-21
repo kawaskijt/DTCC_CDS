@@ -513,6 +513,8 @@
 
   function unpackDataset(raw) {
     const { issuers, dates, cols, meta } = raw;
+    const reportDates = Array.isArray(raw.report_dates) ? raw.report_dates : [];
+    const rdCol = cols.rd;
     const tenors = meta.tenors || TENOR_ORDER;
     const sources = meta.sources || [];
     const n = cols.s.length;
@@ -520,9 +522,15 @@
 
     for (let k = 0; k < n; k++) {
       const tIdx = cols.t[k];
+      const dStr = dates[cols.d[k]];
+      const rDate =
+        rdCol && rdCol[k] >= 0 && rdCol[k] < reportDates.length
+          ? reportDates[rdCol[k]]
+          : dStr;
       rows[k] = {
         issuer: issuers[cols.i[k]],
-        date: dates[cols.d[k]],
+        date: dStr,
+        reportDate: rDate,
         ts: cols.ts[k],
         tenor: tIdx >= 0 && tIdx < tenors.length ? tenors[tIdx] : "Other",
         spread: cols.s[k],
@@ -544,6 +552,12 @@
     const gen = meta.generated_at ? fmtLocalIso(meta.generated_at, { withYear: true, withSeconds: true, withTz: true }) : "";
     const rangeStart = meta.report_min_date || meta.min_date;
     const rangeEnd = meta.report_max_date || meta.max_date;
+    const sinceInput = el("dbReportedSince");
+    if (sinceInput) {
+      if (rangeStart) sinceInput.min = rangeStart;
+      if (rangeEnd) sinceInput.max = rangeEnd;
+    }
+    syncReportedSinceUi();
     const rangeTxt = meta.report_min_date
       ? `Reports ${rangeStart} to ${rangeEnd}`
       : `${rangeStart} to ${rangeEnd}`;
@@ -3014,9 +3028,19 @@
     }
   }
 
+  function syncReportedSinceUi() {
+    const input = el("dbReportedSince");
+    const clearBtn = el("dbReportedSinceClear");
+    const hasVal = Boolean((input?.value || "").trim());
+    input?.classList.toggle("has-selection", hasVal);
+    clearBtn?.classList.toggle("hidden", !hasVal);
+  }
+
   function getDbFilters() {
     const maxRaw = (el("dbMaxSpread")?.value || "").trim();
     const maxParsed = maxRaw !== "" ? Number(maxRaw) : 0;
+    const sinceRaw = (el("dbReportedSince")?.value || "").trim();
+    const reportedSince = /^\d{4}-\d{2}-\d{2}$/.test(sinceRaw) ? sinceRaw : "";
     return {
       searchQ: (el("dbSearch")?.value || "").trim().toLowerCase(),
       groupings: state.dbMulti.groupings,
@@ -3025,12 +3049,14 @@
       sources: state.dbMulti.source,
       ufroFlags: state.dbMulti.ufroFlags,
       maxSpread: Number.isFinite(maxParsed) && maxParsed > 0 ? maxParsed : 0,
+      reportedSince,
       actionFilter: el("dbRawAction")?.value || "all",
       minPrints: Math.max(1, Number(el("dbMinPrints")?.value) || 1),
     };
   }
 
-  function matchesDbPrintFilter(tenor, source, isCapped, spread, dbf) {
+  function matchesDbPrintFilter(tenor, source, isCapped, spread, reportDate, dbf) {
+    if (dbf.reportedSince && (!reportDate || reportDate < dbf.reportedSince)) return false;
     if (dbf.tenors.size && !dbf.tenors.has(tenor)) return false;
     if (dbf.sources.size && !dbf.sources.has(source)) return false;
     if (dbf.maxSpread > 0 && (!Number.isFinite(spread) || spread < 0.5 || spread > dbf.maxSpread)) return false;
@@ -3213,7 +3239,7 @@
 
   function buildDatabaseRows(dbf = getDbFilters()) {
     const dbPrintRows = state.rows.filter((r) =>
-      matchesDbPrintFilter(r.tenor, r.source, r.isCapped, r.spread, dbf)
+      matchesDbPrintFilter(r.tenor, r.source, r.isCapped, r.spread, r.reportDate || r.date, dbf)
     );
     const agg = aggregateIssuerRows(dbPrintRows);
     state.dbAllRows = agg.rows;
@@ -3344,6 +3370,69 @@
 
   const RAW_EXACT_SOURCES = new Set(["direct_bps", "direct_spread", "clean_price", "ufro_signed"]);
   const RAW_FLAG_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="ufro-flag-pole" d="M3.25 1.75v12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="ufro-flag-cloth" d="M3.5 2.5h8.25l-1.9 3 1.9 3H3.5z" stroke-linejoin="round"/></svg>`;
+  const RAW_COPY_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.4"/><path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6"/></svg>`;
+  const RAW_CHECK_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4 6.6 11.8 12.8 4.4"/></svg>`;
+
+  function buildRawPrintJson(idx) {
+    if (!state.rawPrints) return "{}";
+    const { dicts, cols } = state.rawPrints;
+    const src = dicts.pricing_source[cols.pricing_source[idx]] || "";
+    const isAmb = src === "ufro_ambiguous";
+    const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
+    const obj = {};
+    for (const c of getAllRawColSpecs()) {
+      const k = Object.prototype.hasOwnProperty.call(obj, c.label) ? c.key : c.label;
+      if (c.key === "exec_ts" || c.key === "event_ts") {
+        const v = cols[c.key]?.[idx];
+        obj[k] = v !== null && v !== undefined && Number.isFinite(v)
+          ? new Date(v * 1000).toISOString().replace(".000Z", "Z")
+          : null;
+      } else if (c.key === "ufro_flags") {
+        obj[k] = { ambiguous: isAmb, capped_notional: isCapU };
+      } else if (c.key === "is_sub") {
+        obj[k] = Boolean(cols.is_sub?.[idx]);
+      } else if (c.kind === "num") {
+        const v = cols[c.key]?.[idx];
+        obj[k] = v !== null && v !== undefined && Number.isFinite(v) ? v : null;
+      } else if (c.kind === "str") {
+        const v = cols[c.key]?.[idx];
+        obj[k] = v ? String(v) : null;
+      } else {
+        const v = dicts[c.key] && cols[c.key] ? dicts[c.key][cols[c.key][idx]] : "";
+        obj[k] = v ? String(v) : null;
+      }
+    }
+    obj["Is Capped Notional"] = cols.is_capped?.[idx] === 1;
+    return JSON.stringify(obj, null, 2);
+  }
+
+  function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopyText(text));
+    }
+    return fallbackCopyText(text);
+  }
+
+  function fallbackCopyText(text) {
+    return new Promise((resolve, reject) => {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        ta.style.top = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (ok) resolve();
+        else reject(new Error("execCommand copy failed"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
 
   function buildFallbackRawPrints() {
     const srcRows = state.rows || [];
@@ -3385,6 +3474,7 @@
       return idx;
     };
     const issMap = mkMap(dicts.issuer);
+    const repMap = mkMap(dicts.report_date);
     const tenMap = mkMap(dicts.tenor_bucket);
     const srcMap = mkMap(dicts.pricing_source);
     const notMap = mkMap(dicts.notional_raw);
@@ -3431,6 +3521,7 @@
     for (let i = 0; i < n; i++) {
       const r = sortedRows[i];
       cols.issuer[i] = intern(dicts.issuer, issMap, r.issuer);
+      cols.report_date[i] = intern(dicts.report_date, repMap, r.reportDate || r.date || "");
       cols.tenor_bucket[i] = intern(dicts.tenor_bucket, tenMap, r.tenor);
       cols.pricing_source[i] = intern(dicts.pricing_source, srcMap, r.source);
       const notStr = r.notionalM && r.notionalM > 0 ? `$${r.notionalM.toFixed(2)}M${r.isCapped ? "+" : ""}` : "";
@@ -3778,6 +3869,9 @@
     const cUpi = cols.upi;
     const cRep = cols.report_date;
     const cDis = cols.dissem_id;
+    const cExecTs = cols.exec_ts;
+    const cEvTs = cols.event_ts;
+    const needRepDate = Boolean(dbf.reportedSince);
 
     // Precompute per-issuer grouping & quality mask for fast filtering over 130k+ prints
     const issOk = new Uint8Array(dIss.length);
@@ -3798,7 +3892,17 @@
       const ten = dTen[cTen[idx]];
       const src = dSrc[cSrc[idx]];
       const spr = cSpr[idx];
-      if (!matchesDbPrintFilter(ten, src, cCap[idx] === 1, spr, dbf)) continue;
+      let repDate = "";
+      if (needRepDate) {
+        repDate = dRep[cRep[idx]];
+        if (!repDate) {
+          const tsFallback = cEvTs?.[idx] ?? cExecTs?.[idx];
+          if (tsFallback !== null && tsFallback !== undefined && Number.isFinite(tsFallback)) {
+            repDate = new Date(tsFallback * 1000).toISOString().slice(0, 10);
+          }
+        }
+      }
+      if (!matchesDbPrintFilter(ten, src, cCap[idx] === 1, spr, repDate, dbf)) continue;
 
       if (actionFilter === "newt" && dAct[cAct[idx]] !== "NEWT") continue;
       else if (actionFilter === "amended") {
@@ -3917,7 +4021,7 @@
 
     emptyEl.classList.add("hidden");
     renderRawColsMenu();
-    thead.innerHTML = `<tr>${visibleSpecs.map((c) => {
+    thead.innerHTML = `<tr><th class="raw-copy-col" title="Copy print attributes as JSON" aria-label="Copy JSON"></th>${visibleSpecs.map((c) => {
       const arrow = dbRawSort.col === c.key ? (dbRawSort.asc ? " ▲" : " ▼") : "";
       const thCls = [c.num ? "num" : "", c.cls || "", c.derived ? "raw-derived-col" : ""].filter(Boolean).join(" ");
       const tipText = c.derived
@@ -3931,6 +4035,7 @@
       const iss = dicts.issuer[cols.issuer[idx]];
       const isAmb = src === "ufro_ambiguous";
       const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
+      const copyCell = `<td class="raw-copy-col"><button type="button" class="raw-copy-btn" data-raw-idx="${idx}" title="Copy all print attributes as JSON" aria-label="Copy print as JSON">${RAW_COPY_SVG}</button></td>`;
       const cells = visibleSpecs.map((c) => {
         const dCls = c.derived ? " raw-derived-col" : "";
         if (c.key === "exec_ts" || c.key === "event_ts") {
@@ -3967,7 +4072,7 @@
         const tdCls = [c.num ? "num" : "", c.derived ? "raw-derived-col" : ""].filter(Boolean).join(" ");
         return `<td${tdCls ? ` class="${tdCls}"` : ""}>${v ? escapeHtml(v) : "—"}</td>`;
       }).join("");
-      return `<tr${isMember ? ' class="db-entity-member-row"' : ""}>${cells}</tr>`;
+      return `<tr${isMember ? ' class="db-entity-member-row"' : ""}>${copyCell}${cells}</tr>`;
     };
 
     if (state.dbGroupMode === "entity" || state.dbGroupMode === "issuer") {
@@ -4023,7 +4128,7 @@
       el("dbPrevPage").disabled = state.dbPage <= 1;
       el("dbNextPage").disabled = state.dbPage >= totalPages;
 
-      const colspan = visibleSpecs.length;
+      const colspan = visibleSpecs.length + 1;
       const htmlParts = [];
       let lastGroupKey = null;
       const emitBanner = (grp, isCont, isCollapsed) => {
@@ -4954,6 +5059,20 @@
       state.dbPage = 1;
       renderDatabaseView();
     });
+    const onReportedSinceChange = () => {
+      syncReportedSinceUi();
+      state.dbPage = 1;
+      renderDatabaseView();
+    };
+    el("dbReportedSince")?.addEventListener("change", onReportedSinceChange);
+    el("dbReportedSince")?.addEventListener("input", onReportedSinceChange);
+    el("dbReportedSinceClear")?.addEventListener("click", () => {
+      const inp = el("dbReportedSince");
+      if (inp) inp.value = "";
+      syncReportedSinceUi();
+      state.dbPage = 1;
+      renderDatabaseView();
+    });
     for (const [key, meta] of Object.entries(DB_MULTI_META)) {
       el(meta.trigger)?.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -5071,6 +5190,29 @@
       renderRawDatabaseTable();
     });
     el("dbTableBody").addEventListener("click", (ev) => {
+      const copyBtn = ev.target.closest("button.raw-copy-btn[data-raw-idx]");
+      if (copyBtn) {
+        const idx = Number(copyBtn.getAttribute("data-raw-idx"));
+        if (!Number.isInteger(idx) || idx < 0) return;
+        const json = buildRawPrintJson(idx);
+        copyTextToClipboard(json)
+          .then(() => {
+            if (copyBtn._copyTimer) clearTimeout(copyBtn._copyTimer);
+            copyBtn.innerHTML = RAW_CHECK_SVG;
+            copyBtn.classList.add("is-copied");
+            copyBtn.title = "Copied JSON!";
+            copyBtn._copyTimer = setTimeout(() => {
+              copyBtn.innerHTML = RAW_COPY_SVG;
+              copyBtn.classList.remove("is-copied");
+              copyBtn.title = "Copy all print attributes as JSON";
+              copyBtn._copyTimer = null;
+            }, 1400);
+          })
+          .catch(() => {
+            copyBtn.title = "Copy failed — clipboard blocked";
+          });
+        return;
+      }
       const banner = ev.target.closest("tr.db-entity-banner-row[data-group-toggle]");
       if (!banner) return;
       const gKey = banner.getAttribute("data-group-toggle");

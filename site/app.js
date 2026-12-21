@@ -3379,30 +3379,55 @@
     const src = dicts.pricing_source[cols.pricing_source[idx]] || "";
     const isAmb = src === "ufro_ambiguous";
     const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
-    const obj = {};
-    for (const c of getAllRawColSpecs()) {
-      const k = Object.prototype.hasOwnProperty.call(obj, c.label) ? c.key : c.label;
+
+    const readVal = (c) => {
       if (c.key === "exec_ts" || c.key === "event_ts") {
         const v = cols[c.key]?.[idx];
-        obj[k] = v !== null && v !== undefined && Number.isFinite(v)
+        return v !== null && v !== undefined && Number.isFinite(v)
           ? new Date(v * 1000).toISOString().replace(".000Z", "Z")
           : null;
-      } else if (c.key === "ufro_flags") {
-        obj[k] = { ambiguous: isAmb, capped_notional: isCapU };
-      } else if (c.key === "is_sub") {
-        obj[k] = Boolean(cols.is_sub?.[idx]);
-      } else if (c.kind === "num") {
-        const v = cols[c.key]?.[idx];
-        obj[k] = v !== null && v !== undefined && Number.isFinite(v) ? v : null;
-      } else if (c.kind === "str") {
-        const v = cols[c.key]?.[idx];
-        obj[k] = v ? String(v) : null;
-      } else {
-        const v = dicts[c.key] && cols[c.key] ? dicts[c.key][cols[c.key][idx]] : "";
-        obj[k] = v ? String(v) : null;
       }
+      if (c.key === "ufro_flags") {
+        return { ambiguous: isAmb, capped_notional: isCapU };
+      }
+      if (c.key === "is_sub") {
+        return Boolean(cols.is_sub?.[idx]);
+      }
+      if (c.kind === "num") {
+        const v = cols[c.key]?.[idx];
+        return v !== null && v !== undefined && Number.isFinite(v) ? v : null;
+      }
+      if (c.kind === "str") {
+        const v = cols[c.key]?.[idx];
+        return v ? String(v) : null;
+      }
+      const v = dicts[c.key] && cols[c.key] ? dicts[c.key][cols[c.key][idx]] : "";
+      return v ? String(v) : null;
+    };
+
+    const TOP_LEAD_KEYS = new Set(["exec_ts", "event_ts", "report_date", "issuer"]);
+    const allSpecs = getAllRawColSpecs();
+    const setUnique = (target, c) => {
+      const k = Object.prototype.hasOwnProperty.call(target, c.label) ? c.key : c.label;
+      target[k] = readVal(c);
+    };
+
+    const obj = {};
+    for (const c of allSpecs) {
+      if (TOP_LEAD_KEYS.has(c.key)) setUnique(obj, c);
     }
-    obj["Is Capped Notional"] = cols.is_capped?.[idx] === 1;
+
+    const derivedObj = {};
+    for (const c of allSpecs) {
+      if (c.derived && !TOP_LEAD_KEYS.has(c.key)) setUnique(derivedObj, c);
+    }
+    derivedObj["Is Capped Notional"] = cols.is_capped?.[idx] === 1;
+    obj["Tool Derived Attributes"] = derivedObj;
+
+    for (const c of allSpecs) {
+      if (!c.derived && !TOP_LEAD_KEYS.has(c.key)) setUnique(obj, c);
+    }
+
     return JSON.stringify(obj, null, 2);
   }
 

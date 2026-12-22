@@ -283,14 +283,16 @@ def test_parse_all_cds_csvs_lifecycle_and_columns(tmp_path: Path):
     pd.DataFrame(rows).to_csv(csv_path, index=False)
 
     df = parse_all_cds_csvs([csv_path])
-    assert set(df["dissem_id"]) == {"D1", "D3", "D6"}
+    # D7 (TERM) kept as bilateral_action, D8 (COMP) kept as chum_bucket; D4/D5 (CANC) & superseded D2 dropped
+    assert set(df["dissem_id"]) == {"D1", "D3", "D6", "D7", "D8"}
 
-    d1 = df.loc[df["dissem_id"] == "D1"].iloc[0]
+    by_id = df.set_index("dissem_id")
+    d1 = by_id.loc["D1"]
     assert d1["issuer"] == "Oracle"
     assert np.isclose(d1["par_spread_bps"], 122.0)
 
-    d3 = df.loc[df["dissem_id"] == "D3"].iloc[0]
-    d6 = df.loc[df["dissem_id"] == "D6"].iloc[0]
+    d3 = by_id.loc["D3"]
+    d6 = by_id.loc["D6"]
     # Case unification merges "Acme Corp" and "ACME CORP"
     assert d3["issuer"] == d6["issuer"]
     assert bool(d3["is_capped"]) is True
@@ -298,12 +300,17 @@ def test_parse_all_cds_csvs_lifecycle_and_columns(tmp_path: Path):
     assert d6["tenor_bucket"] == ">10Y"
     assert "nan" not in set(df["tenor_bucket"])
 
+    assert by_id.loc["D7", "pricing_source"] == "bilateral_action"
+    assert by_id.loc["D8", "pricing_source"] == "chum_bucket"
+    assert pd.isna(by_id.loc["D8", "par_spread_bps"])
+
     out_json = tmp_path / "cds_data.json"
     payload = export_dashboard_json(df, out_json=out_json, days_back=45, files_processed=1)
     loaded = json.loads(out_json.read_text(encoding="utf-8"))
-    assert loaded["meta"]["total_prints"] == 3
-    assert len(loaded["cols"]["s"]) == 3
-    assert payload["meta"]["total_issuers"] == 2
+    assert loaded["meta"]["total_prints"] == 5
+    assert len(loaded["cols"]["s"]) == 5
+    assert None in loaded["cols"]["s"]  # chum_bucket row preserves null spread
+    assert payload["meta"]["total_issuers"] == 3
 
 
 def test_sec_numeric_spread_notations_and_commas(tmp_path: Path):
@@ -365,7 +372,7 @@ def test_sec_numeric_spread_notations_and_commas(tmp_path: Path):
     pd.DataFrame(rows).to_csv(csv_path, index=False)
     df = parse_all_cds_csvs([csv_path])
     by_id = df.set_index("dissem_id")
-    assert by_id.loc["N1", "pricing_source"] == "missing"
+    assert by_id.loc["N1", "pricing_source"] == "chum_bucket"
     assert np.isnan(by_id.loc["N1", "par_spread_bps"])
     assert np.isclose(by_id.loc["N2", "par_spread_bps"], 125.0)
     assert np.isclose(by_id.loc["N3", "par_spread_bps"], 295.0)
@@ -1873,13 +1880,61 @@ def test_lifecycle_hygiene_corr_null_event_and_modi_term_exer_excluded(tmp_path:
             "Spread-Leg 1": "0.050",
             "Spread notation-Leg 1": "3",
         },
+        # COMP event -> chum_bucket
+        {
+            "Underlying Asset Name": "Hygiene Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "H5_COMP",
+            "Original Dissemination Identifier": "",
+            "Action type": "NEWT",
+            "Event type": "COMP",
+            "Event timestamp": "2026-12-12T12:00:00Z",
+            "Execution Timestamp": "2026-12-12T12:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.050",
+            "Spread notation-Leg 1": "3",
+        },
+        # Corrupted blank-coupon guarded print with no solvable spread -> chum_bucket
+        {
+            "Underlying Asset Name": "Hygiene Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "H6_CHUM_CORRUPT",
+            "Original Dissemination Identifier": "",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Event timestamp": "2026-12-12T13:00:00Z",
+            "Execution Timestamp": "2026-12-12T13:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000+",
+            "Fixed rate-Leg 1": "",
+            "Spread-Leg 1": "0.004",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "1050000",
+            "Other payment type": "UFRO",
+        },
     ]
     pd.DataFrame(rows).to_csv(csv_path, index=False)
     df = parse_all_cds_csvs([csv_path], ice_priors={})
-    assert set(df["dissem_id"]) == {"H1_CORR", "H2"}
-    assert np.isclose(df.set_index("dissem_id").loc["H1_CORR", "par_spread_bps"], 125.0)
-    assert np.isclose(df.set_index("dissem_id").loc["H2", "par_spread_bps"], 130.0)
-    assert df.attrs["excluded_lifecycle_count"] == 4
+    assert set(df["dissem_id"]) == {"H1_CORR", "H2", "H2_MODI", "H3_TERM", "H4_EXER", "H5_COMP", "H6_CHUM_CORRUPT"}
+    by_id = df.set_index("dissem_id")
+    assert np.isclose(by_id.loc["H1_CORR", "par_spread_bps"], 125.0)
+    assert np.isclose(by_id.loc["H2", "par_spread_bps"], 130.0)
+    for bid in ("H2_MODI", "H3_TERM", "H4_EXER"):
+        assert by_id.loc[bid, "pricing_source"] == "bilateral_action"
+    for cid in ("H5_COMP", "H6_CHUM_CORRUPT"):
+        assert by_id.loc[cid, "pricing_source"] == "chum_bucket"
+        assert pd.isna(by_id.loc[cid, "par_spread_bps"])
+    assert df.attrs["excluded_lifecycle_count"] == 1  # only H1 superseded by H1_CORR
+    assert df.attrs["bilateral_action_count"] == 3
+    assert df.attrs["chum_bucket_count"] == 2
+
+    dash = export_dashboard_json(df, tmp_path / "dash.json", days_back=14, files_processed=1)
+    assert dash["meta"]["total_prints"] == 7
+    assert dash["cols"]["s"].count(None) == 2
+    raw_out = export_raw_prints_json(df, tmp_path / "raw.json")
+    assert raw_out["meta"]["total_prints"] == 7
 
 
 def test_capped_ufro_tiered_classification_and_eur_clip(tmp_path: Path):

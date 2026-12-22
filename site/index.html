@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv23" />
+  <link rel="stylesheet" href="styles.css?v=tv24" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv23" defer></script>
+  <script src="app.js?v=tv24" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -380,6 +380,7 @@
               <option value="all" selected>All Actions</option>
               <option value="newt">NEWT Only</option>
               <option value="amended">CORR Only</option>
+              <option value="bilateral">Bilateral (MODI / TERM / EXER / REVI)</option>
             </select>
           </div>
           <div class="field">
@@ -415,13 +416,13 @@
             </div>
           </div>
           <div class="field">
-            <label for="dbMsUfroFlagsTrigger">UFRO Flags Filter</label>
+            <label for="dbMsUfroFlagsTrigger">Data Flags Filter</label>
             <div class="groupings-wrap db-ms-wrap" data-db-ms="ufroFlags">
               <button id="dbMsUfroFlagsTrigger" class="groupings-trigger" type="button" aria-haspopup="true" aria-expanded="false">
                 <span id="dbMsUfroFlagsSummary" class="groupings-summary">All Prints (Unfiltered)</span>
                 <span class="groupings-caret" aria-hidden="true">▾</span>
               </button>
-              <div id="dbMsUfroFlagsMenu" class="groupings-menu hidden" role="group" aria-label="UFRO Flags Filter">
+              <div id="dbMsUfroFlagsMenu" class="groupings-menu hidden" role="group" aria-label="Data Flags Filter">
                 <div class="groupings-menu-actions">
                   <span class="wl-cols-hint">Include flags</span>
                   <button type="button" class="text-btn db-ms-clear" data-db-ms-clear="ufroFlags">Clear</button>
@@ -564,6 +565,16 @@
         <label class="checkbox-row" title="Hides unverified capped-notional UFRO prints (multi-clip outliers, low-confidence short-tenor near-coupon prints, and unanchored capped prints). Exact $5M/€5M clips verified against an anchor (ufro_capped_verified) remain promoted.">
           <input id="hideCappedUfro" type="checkbox" checked />
           <span>Hide unverified capped UFRO prints <span class="info-pill" title="Promotes verified exact-clip ($5M/€5M) capped UFRO prints inside the anchor band while hiding multi-clip block outliers, short-tenor near-coupon prints, and unanchored capped prints.">?</span></span>
+        </label>
+
+        <label class="checkbox-row" title="Hides bilateral lifecycle actions (MODI, TERM, EXER, REVI) which can carry multi-week reporting lags and non-market cash flows.">
+          <input id="hideBilateral" type="checkbox" checked />
+          <span>Hide Bilateral Action Type prints <span class="info-pill" title="Flags MODI, TERM, EXER, and REVI action types. Kept in Database for audit while excluded from spread charts.">?</span></span>
+        </label>
+
+        <label class="checkbox-row" title="Hides Chum Bucket prints — corrupted, broken, compression/novation, or uncalculable rows kept in Database for auditing.">
+          <input id="hideChumBucket" type="checkbox" checked />
+          <span>Hide Chum Bucket prints <span class="info-pill" title="Catch-all flag for unusable/uncalculable prints (e.g. blank-coupon guarded rows, COMP/ETRM/NOVA, non-IMM unquoted trades).">?</span></span>
         </label>
 
         <div class="field">

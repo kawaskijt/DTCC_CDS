@@ -140,7 +140,10 @@ SOURCE_ORDER = [
     "low_confidence_capped",
     "ufro_capped_block_outlier",
     "ufro_capped_unanchored",
+    "bilateral_action",
+    "chum_bucket",
 ]
+FLAGGED_NULL_SPREAD_SOURCES = {"bilateral_action", "chum_bucket"}
 DEFAULT_ICE_DIR = Path("data/ice_settlements")
 
 UNDERLIER_COLS = [
@@ -1811,18 +1814,17 @@ def process_cds_dataframe(
     df = pd.concat([df_with_id, df_no_id], ignore_index=True).drop(columns=["_sort_ts", "_has_rdate", "_has_extra"])
 
     # Lifecycle hygiene:
-    # - Price ONLY Action Type in {"NEWT", "CORR"} (keep CORR even when Event Type is null/blank).
-    # - EROR/CANC/CANCEL/CORR supersede their orig_id so pre-correction prints aren't double-counted.
-    # - Exclude MODI, TERM, EXER (and EROR/CANC/CANCEL/REVI) without letting MODI wipe valid NEWT rows.
+    # - Hard-drop only EROR/CANC/CANCEL and rows superseded by EROR/CANC/CANCEL/CORR.
+    # - Retain MODI, TERM, EXER, REVI as flagged `bilateral_action` rows (never superseding prior NEWT prints).
+    # - Retain COMP/ETRM/NOVA and non-IMM blank-coupon rows as flagged `chum_bucket` rows.
+    # - Price ONLY clean single-name NEWT/CORR executions (keep CORR even when Event Type is null/blank).
     supersede_actions = {"EROR", "CANC", "CANCEL", "CORR"}
-    allowed_actions = {"NEWT", "CORR"}
-    drop_events = {"COMP", "ETRM", "NOVA", "TERM", "EXER"}
+    hard_drop_actions = {"EROR", "CANC", "CANCEL"}
     superseded_ids = set(df.loc[df["action"].isin(supersede_actions), "orig_id"].dropna())
 
     is_superseded = df["dissem_id"].isin(superseded_ids)
-    is_allowed_action = df["action"].isin(allowed_actions)
-    is_drop_event = df["event_type"].isin(drop_events)
-    keep_mask = (~is_superseded) & is_allowed_action & (~is_drop_event)
+    is_hard_drop_action = df["action"].isin(hard_drop_actions)
+    keep_mask = (~is_superseded) & (~is_hard_drop_action)
 
     excluded_mask = ~keep_mask
     excluded_lifecycle_count = int(excluded_mask.sum())
@@ -1834,21 +1836,26 @@ def process_cds_dataframe(
     excluded_by_action["SUPERSEDED"] = int(is_superseded.sum())
 
     df = df[keep_mask].copy()
-    df.attrs["excluded_lifecycle_count"] = excluded_lifecycle_count
-    df.attrs["excluded_lifecycle_by_action"] = {str(k): int(v) for k, v in excluded_by_action.items()}
     if df.empty:
+        df.attrs["excluded_lifecycle_count"] = excluded_lifecycle_count
+        df.attrs["excluded_lifecycle_by_action"] = {str(k): int(v) for k, v in excluded_by_action.items()}
         return df
 
     df = _resolve_issuers_two_pass(df)
     if df.empty:
         return df
+    df = df.reset_index(drop=True)
 
-    # Require standard IMM expiration date (20th of Mar/Jun/Sep/Dec) OR explicit fixed coupon
-    # to filter out misclassified non-IMM Term Loan swaps (e.g. exp 2032-12-03, coupon NaN).
+    bilateral_actions = {"MODI", "TERM", "EXER", "REVI"}
+    bilateral_events = {"TERM", "EXER"}
+    chum_events = {"COMP", "ETRM", "NOVA"}
+    is_bilateral = (df["action"].isin(bilateral_actions) | df["event_type"].isin(bilateral_events)).to_numpy(dtype=bool)
     is_imm_exp = df["exp_dt"].dt.day.eq(20) & df["exp_dt"].dt.month.isin([3, 6, 9, 12])
-    df = df[is_imm_exp | df["coupon_bps"].notna()].copy()
-    if df.empty:
-        return df
+    is_chum_pre = (
+        (~is_bilateral)
+        & (df["event_type"].isin(chum_events) | (~(is_imm_exp | df["coupon_bps"].notna()))).to_numpy(dtype=bool)
+    )
+    eligible_mask = (~is_bilateral) & (~is_chum_pre)
 
     df["is_capped"] = df["notional_raw"].astype(str).str.contains(r"\+", na=False)
     df["notional"] = pd.to_numeric(
@@ -1859,17 +1866,24 @@ def process_cds_dataframe(
     df["tenor_bucket"] = bucket_tenor(df["tenor_yrs"])
     df["trade_date"] = df["exec_ts"].dt.date
 
-    df = _filter_portfolio_bursts(df)
+    # Run portfolio burst neutralization ONLY on eligible prints so bilateral/chum rows cannot trigger false bursts
+    if eligible_mask.any():
+        elig_filtered = _filter_portfolio_bursts(df.loc[eligible_mask].copy())
+        df.loc[eligible_mask, "other_pmt"] = elig_filtered["other_pmt"].values
+        df.loc[eligible_mask, "spread_raw"] = elig_filtered["spread_raw"].values
 
     # Vectorized spread resolution
     n = len(df)
     par_bps = np.full(n, np.nan, dtype=float)
     src = np.full(n, "missing", dtype=object)
 
+    # Allow audit-only direct quotes on bilateral rows, while strictly isolating them from anchors/UFRO pricing
+    direct_scope = eligible_mask | is_bilateral
     price_vals = df["price"].values
     price_unit = df["price_unit"]
     m_bps = (
-        price_unit.str.contains(BPS_UNIT_RE, na=False).values
+        direct_scope
+        & price_unit.str.contains(BPS_UNIT_RE, na=False).values
         & np.isfinite(price_vals)
         & (price_vals > 0)
     )
@@ -1879,7 +1893,7 @@ def process_cds_dataframe(
     spread_vals = df["spread_raw"].values
     spread_unit = df["spread_unit"]
     is_monetary_spread = spread_unit.str.contains(MONETARY_UNIT_RE, na=False).values
-    m_spr = (~m_bps) & (~is_monetary_spread) & np.isfinite(spread_vals) & (spread_vals > 0)
+    m_spr = direct_scope & (~m_bps) & (~is_monetary_spread) & np.isfinite(spread_vals) & (spread_vals > 0)
     if m_spr.any():
         spr_idx = np.where(m_spr)[0]
         sr = spread_vals[spr_idx]
@@ -1941,7 +1955,8 @@ def process_cds_dataframe(
     is_monetary_unit = price_unit.str.contains(MONETARY_UNIT_RE, na=False).values
     is_pct_or_blank = (price_unit == "").values | price_unit.str.contains(PCT_UNIT_RE, na=False).values
     m_px = (
-        (~m_bps)
+        eligible_mask
+        & (~m_bps)
         & (~m_spr)
         & (~is_monetary_unit)
         & is_pct_or_blank
@@ -1961,7 +1976,11 @@ def process_cds_dataframe(
         par_bps[px_idx[ok_px]] = solved_px[ok_px]
         src[px_idx[ok_px]] = "clean_price"
 
-    m_already_priced = np.isfinite(par_bps)
+    # Stamp bilateral rows BEFORE _resolve_ufro_spreads so they can never enter any anchor pool
+    if is_bilateral.any():
+        src[is_bilateral] = "bilateral_action"
+
+    m_already_priced = np.isfinite(par_bps) | (~eligible_mask)
     exact_5m_fp, cap_basis = _resolve_ufro_spreads(
         df=df,
         par_bps=par_bps,
@@ -1972,12 +1991,22 @@ def process_cds_dataframe(
         ice_priors=ice_priors,
     )
 
+    # Catch-all Chum Bucket flag for any uncalculable/corrupted non-bilateral print
+    is_chum_final = is_chum_pre | (
+        eligible_mask & ((src == "missing") | (~np.isfinite(par_bps)) | (par_bps <= 0))
+    )
+    if is_chum_final.any():
+        par_bps[is_chum_final] = np.nan
+        src[is_chum_final] = "chum_bucket"
+
     df["par_spread_bps"] = par_bps
     df["pricing_source"] = src
     df["exact_5m_fingerprint"] = exact_5m_fp
     df["capped_notional_basis"] = cap_basis
     df.attrs["excluded_lifecycle_count"] = excluded_lifecycle_count
     df.attrs["excluded_lifecycle_by_action"] = {str(k): int(v) for k, v in excluded_by_action.items()}
+    df.attrs["bilateral_action_count"] = int(is_bilateral.sum())
+    df.attrs["chum_bucket_count"] = int(is_chum_final.sum())
     return df
 
 
@@ -2019,6 +2048,23 @@ def parse_all_cds_csvs(
     )
 
 
+def _valid_export_mask(df: pd.DataFrame) -> pd.Series:
+    """Return mask of rows valid for dashboard JSON, raw export, and rolling archive storage.
+
+    Allows null/NaN par_spread_bps for flagged non-chartable rows (bilateral_action, chum_bucket).
+    """
+    base = (
+        df["issuer"].notna()
+        & df["trade_date"].notna()
+        & df["exec_ts"].notna()
+        & df["pricing_source"].isin(SOURCE_ORDER)
+    )
+    spr = pd.to_numeric(df["par_spread_bps"], errors="coerce")
+    has_spread = np.isfinite(spr) & (spr > 0)
+    is_flagged_null_ok = df["pricing_source"].isin(FLAGGED_NULL_SPREAD_SOURCES)
+    return base & (has_spread | is_flagged_null_ok)
+
+
 def export_dashboard_json(
     df: pd.DataFrame,
     out_json: Path,
@@ -2027,9 +2073,7 @@ def export_dashboard_json(
     slice_meta: dict | None = None,
 ) -> dict:
     """Export parsed CDS prints as compact columnar JSON for the static web dashboard."""
-    valid = df.dropna(subset=["issuer", "trade_date", "exec_ts", "par_spread_bps"]).copy()
-    valid = valid[np.isfinite(valid["par_spread_bps"]) & (valid["par_spread_bps"] > 0)]
-    valid = valid[valid["pricing_source"].isin(SOURCE_ORDER)]
+    valid = df[_valid_export_mask(df)].copy()
 
     if valid.empty:
         if out_json.exists():
@@ -2110,7 +2154,10 @@ def export_dashboard_json(
             "rd": [rdate_idx_map.get(x, -1) for x in rdate_strs],
             "ts": ts_epoch,
             "t": [tenor_idx_map.get(x, -1) for x in valid["tenor_bucket"].tolist()],
-            "s": [round(float(x), 2) for x in valid["par_spread_bps"].tolist()],
+            "s": [
+                round(float(x), 2) if pd.notna(x) and np.isfinite(float(x)) and float(x) > 0 else None
+                for x in pd.to_numeric(valid["par_spread_bps"], errors="coerce").tolist()
+            ],
             "n": notional_m,
             "c": coupons,
             "src": [src_idx_map[x] for x in valid["pricing_source"].tolist()],
@@ -2127,9 +2174,7 @@ def export_dashboard_json(
 
 def export_raw_prints_json(df: pd.DataFrame, out_json: Path) -> dict:
     """Export all valid CDS prints with original DTCC CSV columns as compact dictionary-encoded JSON."""
-    valid = df.dropna(subset=["issuer", "trade_date", "exec_ts", "par_spread_bps"]).copy()
-    valid = valid[np.isfinite(valid["par_spread_bps"]) & (valid["par_spread_bps"] > 0)]
-    valid = valid[valid["pricing_source"].isin(SOURCE_ORDER)]
+    valid = df[_valid_export_mask(df)].copy()
 
     if valid.empty:
         if out_json.exists():
@@ -2334,12 +2379,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         if args.archive_parquet is not None and not base_df.empty:
-            arch_valid = base_df.dropna(subset=["issuer", "trade_date", "exec_ts", "par_spread_bps"]).copy()
-            arch_valid = arch_valid[
-                np.isfinite(arch_valid["par_spread_bps"])
-                & (arch_valid["par_spread_bps"] > 0)
-                & arch_valid["pricing_source"].isin(SOURCE_ORDER)
-            ]
+            arch_valid = base_df[_valid_export_mask(base_df)].copy()
             if arch_valid.empty:
                 print("Error: 0 valid prints after merge; refusing to overwrite rolling archive.", file=sys.stderr)
                 return 1

@@ -170,6 +170,8 @@
     low_confidence_capped: "#f97316",
     ufro_capped_block_outlier: "#ef4444",
     ufro_capped_unanchored: "#64748b",
+    bilateral_action: "#a855f7",
+    chum_bucket: "#ec4899",
   };
   const SOURCE_LABELS = {
     direct_bps: "Direct BPS",
@@ -184,6 +186,8 @@
     low_confidence_capped: "Capped (Low Conf <1.5Y)",
     ufro_capped_block_outlier: "Capped (Block Outlier)",
     ufro_capped_unanchored: "Capped (Unanchored)",
+    bilateral_action: "Bilateral Action",
+    chum_bucket: "Chum Bucket",
   };
   const UNVERIFIED_CAPPED_UFRO_SOURCES = new Set([
     "low_confidence_capped",
@@ -191,9 +195,25 @@
     "ufro_capped_unanchored",
   ]);
   function isFlaggedCappedUfro(source, isCapped) {
-    if (source === "ufro_capped_verified") return false;
+    if (source === "ufro_capped_verified" || source === "bilateral_action" || source === "chum_bucket") return false;
     if (UNVERIFIED_CAPPED_UFRO_SOURCES.has(source)) return true;
     return Boolean(isCapped && String(source || "").startsWith("ufro_"));
+  }
+  function isBilateralAction(source) {
+    return source === "bilateral_action";
+  }
+  function isChumBucket(source) {
+    return source === "chum_bucket";
+  }
+  function isSpreadChartable(source, spread) {
+    return (
+      spread !== null &&
+      spread !== undefined &&
+      Number.isFinite(spread) &&
+      spread > 0 &&
+      !isBilateralAction(source) &&
+      !isChumBucket(source)
+    );
   }
 
   function sourceLabel(srcName) {
@@ -473,6 +493,8 @@
       outlierCap: Math.max(200, Number(el("outlierCap").value) || 5000),
       hideAmbiguous: el("hideAmbiguous").checked,
       hideCappedUfro: el("hideCappedUfro").checked,
+      hideBilateral: el("hideBilateral") ? el("hideBilateral").checked : true,
+      hideChumBucket: el("hideChumBucket") ? el("hideChumBucket").checked : true,
       minPrintsTop10: Math.max(1, Number(el("minPrintsTop10").value) || 2),
     };
   }
@@ -482,6 +504,8 @@
       f.outlierCap !== 5000 ||
       !f.hideAmbiguous ||
       !f.hideCappedUfro ||
+      !f.hideBilateral ||
+      !f.hideChumBucket ||
       f.minPrintsTop10 !== 2;
     for (const id of ["filterSettingsBtn", "sidebarRailSettingsBtn"]) {
       const btn = el(id);
@@ -598,7 +622,9 @@
 
     const cleanRows = [];
     for (const r of state.rows) {
-      if (r.spread < 0.5 || r.spread > f.outlierCap) continue;
+      if (f.hideBilateral && isBilateralAction(r.source)) continue;
+      if (f.hideChumBucket && isChumBucket(r.source)) continue;
+      if (r.spread === null || r.spread === undefined || !Number.isFinite(r.spread) || r.spread < 0.5 || r.spread > f.outlierCap) continue;
       if (f.hideAmbiguous && r.source === "ufro_ambiguous") continue;
       if (f.hideCappedUfro && isFlaggedCappedUfro(r.source, r.isCapped)) continue;
       cleanRows.push(r);
@@ -650,7 +676,7 @@
         dm.get(r.date).push(r.spread);
       }
 
-      if (r.source !== "ufro_ambiguous" && !UNVERIFIED_CAPPED_UFRO_SOURCES.has(r.source)) {
+      if (r.source !== "ufro_ambiguous" && !UNVERIFIED_CAPPED_UFRO_SOURCES.has(r.source) && !isBilateralAction(r.source) && !isChumBucket(r.source)) {
         trustedCountByIssuer.set(iss, (trustedCountByIssuer.get(iss) || 0) + 1);
         let tm = trustedTenorDateByIssuer.get(iss);
         if (!tm) {
@@ -2657,7 +2683,7 @@
     const cols = [
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
       { key: "theme", label: "Theme", num: false },
-      { key: "ufroFlagRank", label: "UFRO Flags", num: false, cls: "ufro-flags-col", title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
+      { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
       { key: "tierRank", label: "Quality", num: false },
       ...(metricMode !== "pd"
         ? tableTenors.map((t) => ({ key: t, label: metricMode === "both" ? `${t} bps` : t, num: true, kind: "spread" }))
@@ -2731,7 +2757,7 @@
     const headers = [
       "Issuer",
       "Theme",
-      "UFRO Flags",
+      "Data Flags",
       "Quality",
       "Watchlist Group",
       "Assumed Recovery (%)",
@@ -2746,7 +2772,7 @@
       const vals = [
         `"${String(r.issuer).replace(/"/g, '""')}"`,
         `"${String(r.theme).replace(/"/g, '""')}"`,
-        `"${r.hasAmbigUfro && r.hasCappedUfro ? "Ambiguous + Capped" : r.hasAmbigUfro ? "Ambiguous" : r.hasCappedUfro ? "Capped" : ""}"`,
+        `"${[r.hasAmbigUfro ? "Ambiguous UFRO" : "", r.hasCappedUfro ? "Capped UFRO" : "", r.hasBilateral ? "Bilateral" : "", r.hasChum ? "Chum Bucket" : ""].filter(Boolean).join(" + ")}"`,
         `"${String(r.tier).replace(/"/g, '""')}"`,
         `"${String(r.group).replace(/"/g, '""')}"`,
         r.recoveryPct,
@@ -2790,11 +2816,15 @@
       return `${label}: None in view`;
     };
     const ambTip = fmtTip("Ambiguous UFRO", r.ambigUfroCount || 0, r.rawAmbigUfroCount || 0);
-    const capTip = fmtTip("Capped-Notional UFRO", r.cappedUfroCount || 0, r.rawCappedUfroCount || 0);
+    const capTip = fmtTip("Unverified Capped UFRO", r.cappedUfroCount || 0, r.rawCappedUfroCount || 0);
+    const bilatTip = fmtTip("Bilateral Action Type (MODI/TERM/EXER/REVI)", r.bilateralCount || 0, r.rawBilateralCount || 0);
+    const chumTip = fmtTip("Chum Bucket (Corrupt / Uncalculable)", r.chumCount || 0, r.rawChumCount || 0);
     const flagSvg = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="ufro-flag-pole" d="M3.25 1.75v12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="ufro-flag-cloth" d="M3.5 2.5h8.25l-1.9 3 1.9 3H3.5z" stroke-linejoin="round"/></svg>`;
     return `<span class="ufro-flags-wrap">
       <span class="ufro-flag-icon${r.hasAmbigUfro ? " is-active" : ""}" title="${escapeHtml(ambTip)}" aria-label="${escapeHtml(ambTip)}">${flagSvg}</span>
-      <span class="ufro-flag-icon${r.hasCappedUfro ? " is-active" : ""}" title="${escapeHtml(capTip)}" aria-label="${escapeHtml(capTip)}">${flagSvg}</span>
+      <span class="ufro-flag-icon${r.hasCappedUfro ? " is-active is-flag-capped" : ""}" title="${escapeHtml(capTip)}" aria-label="${escapeHtml(capTip)}">${flagSvg}</span>
+      <span class="ufro-flag-icon${r.hasBilateral ? " is-active is-flag-bilateral" : ""}" title="${escapeHtml(bilatTip)}" aria-label="${escapeHtml(bilatTip)}">${flagSvg}</span>
+      <span class="ufro-flag-icon${r.hasChum ? " is-active is-flag-chum" : ""}" title="${escapeHtml(chumTip)}" aria-label="${escapeHtml(chumTip)}">${flagSvg}</span>
     </span>`;
   }
 
@@ -2818,11 +2848,15 @@
     "low_confidence_capped",
     "ufro_capped_block_outlier",
     "ufro_capped_unanchored",
+    "bilateral_action",
+    "chum_bucket",
   ];
   const DB_UFRO_FLAG_OPTS = [
-    { key: "clean", label: "Clean (No UFRO Flags)", dotCls: "is-clean" },
+    { key: "clean", label: "Clean (No Data Flags)", dotCls: "is-clean" },
     { key: "ambig", label: "Ambiguous UFRO", dotCls: "is-flag" },
-    { key: "capped", label: "Capped-Notional UFRO", dotCls: "is-flag" },
+    { key: "capped", label: "Unverified Capped UFRO", dotCls: "is-capped" },
+    { key: "bilateral", label: "Bilateral Action Type", dotCls: "is-bilateral" },
+    { key: "chum", label: "Chum Bucket", dotCls: "is-chum" },
   ];
   const DB_MULTI_META = {
     groupings: { trigger: "dbMsGroupingsTrigger", summary: "dbMsGroupingsSummary", menu: "dbMsGroupingsMenu", list: "dbMsGroupingsList", allLabel: "All Groupings" },
@@ -2861,30 +2895,32 @@
         prints30dByIssuer.set(iss, (prints30dByIssuer.get(iss) || 0) + 1);
         if (r.notionalM > 0) vol30dByIssuer.set(iss, (vol30dByIssuer.get(iss) || 0) + r.notionalM);
       }
-      if (r.ts >= (lastTsByIssuer.get(iss) ?? -Infinity)) {
-        lastTsByIssuer.set(iss, r.ts);
-        lastSpreadByIssuer.set(iss, r.spread);
-      }
-      let tm = tenorDateByIssuer.get(iss);
-      if (!tm) {
-        tm = new Map();
-        tenorDateByIssuer.set(iss, tm);
-      }
-      let dm = tm.get(r.tenor);
-      if (!dm) {
-        dm = new Map();
-        tm.set(r.tenor, dm);
-      }
-      if (!dm.has(r.date)) dm.set(r.date, []);
-      dm.get(r.date).push(r.spread);
-      if (r.tenor === "5Y") {
-        let dm5 = dm5ByIssuer.get(iss);
-        if (!dm5) {
-          dm5 = new Map();
-          dm5ByIssuer.set(iss, dm5);
+      if (isSpreadChartable(r.source, r.spread)) {
+        if (r.ts >= (lastTsByIssuer.get(iss) ?? -Infinity)) {
+          lastTsByIssuer.set(iss, r.ts);
+          lastSpreadByIssuer.set(iss, r.spread);
         }
-        if (!dm5.has(r.date)) dm5.set(r.date, []);
-        dm5.get(r.date).push(r.spread);
+        let tm = tenorDateByIssuer.get(iss);
+        if (!tm) {
+          tm = new Map();
+          tenorDateByIssuer.set(iss, tm);
+        }
+        let dm = tm.get(r.tenor);
+        if (!dm) {
+          dm = new Map();
+          tm.set(r.tenor, dm);
+        }
+        if (!dm.has(r.date)) dm.set(r.date, []);
+        dm.get(r.date).push(r.spread);
+        if (r.tenor === "5Y") {
+          let dm5 = dm5ByIssuer.get(iss);
+          if (!dm5) {
+            dm5 = new Map();
+            dm5ByIssuer.set(iss, dm5);
+          }
+          if (!dm5.has(r.date)) dm5.set(r.date, []);
+          dm5.get(r.date).push(r.spread);
+        }
       }
     }
 
@@ -3086,15 +3122,19 @@
     if (dbf.reportedSince && (!reportDate || reportDate < dbf.reportedSince)) return false;
     if (dbf.tenors.size && !dbf.tenors.has(tenor)) return false;
     if (dbf.sources.size && !dbf.sources.has(source)) return false;
-    if (dbf.maxSpread > 0 && (!Number.isFinite(spread) || spread < 0.5 || spread > dbf.maxSpread)) return false;
+    if (dbf.maxSpread > 0 && (spread === null || spread === undefined || !Number.isFinite(spread) || spread < 0.5 || spread > dbf.maxSpread)) return false;
     if (dbf.ufroFlags.size) {
       const isAmb = source === "ufro_ambiguous";
       const isCapU = isFlaggedCappedUfro(source, isCapped);
-      const isClean = !isAmb && !isCapU;
+      const isBilat = isBilateralAction(source);
+      const isChum = isChumBucket(source);
+      const isClean = !isAmb && !isCapU && !isBilat && !isChum;
       const ok =
         (dbf.ufroFlags.has("clean") && isClean) ||
         (dbf.ufroFlags.has("ambig") && isAmb) ||
-        (dbf.ufroFlags.has("capped") && isCapU);
+        (dbf.ufroFlags.has("capped") && isCapU) ||
+        (dbf.ufroFlags.has("bilateral") && isBilat) ||
+        (dbf.ufroFlags.has("chum") && isChum);
       if (!ok) return false;
     }
     return true;
@@ -3120,14 +3160,18 @@
     for (const r of allRows) {
       const isAmb = r.source === "ufro_ambiguous";
       const isCapU = isFlaggedCappedUfro(r.source, r.isCapped);
-      if (!isAmb && !isCapU) continue;
+      const isBilat = isBilateralAction(r.source);
+      const isChum = isChumBucket(r.source);
+      if (!isAmb && !isCapU && !isBilat && !isChum) continue;
       let rf = rawFlagsByIssuer.get(r.issuer);
       if (!rf) {
-        rf = { rawAmbig: 0, rawCapU: 0 };
+        rf = { rawAmbig: 0, rawCapU: 0, rawBilat: 0, rawChum: 0 };
         rawFlagsByIssuer.set(r.issuer, rf);
       }
       if (isAmb) rf.rawAmbig += 1;
       if (isCapU) rf.rawCapU += 1;
+      if (isBilat) rf.rawBilat += 1;
+      if (isChum) rf.rawChum += 1;
     }
     return rawFlagsByIssuer;
   }
@@ -3152,6 +3196,8 @@
           hasCapped: false,
           ambigUfroCount: 0,
           cappedUfroCount: 0,
+          bilateralCount: 0,
+          chumCount: 0,
           srcCounts: new Map(),
         };
         byIssuer.set(r.issuer, acc);
@@ -3161,20 +3207,27 @@
       if (r.isCapped) acc.hasCapped = true;
       if (r.source === "ufro_ambiguous") acc.ambigUfroCount += 1;
       if (isFlaggedCappedUfro(r.source, r.isCapped)) acc.cappedUfroCount += 1;
+      if (isBilateralAction(r.source)) acc.bilateralCount += 1;
+      if (isChumBucket(r.source)) acc.chumCount += 1;
       acc.srcCounts.set(r.source, (acc.srcCounts.get(r.source) || 0) + 1);
       if (r.ts >= acc.lastTs) {
         acc.lastTs = r.ts;
-        acc.lastSpread = r.spread;
-        acc.lastTenor = r.tenor;
       }
 
-      if (TENOR_ORDER.includes(r.tenor)) {
-        if (!acc.byTenorDate.has(r.tenor)) acc.byTenorDate.set(r.tenor, new Map());
-        const dm = acc.byTenorDate.get(r.tenor);
-        if (!dm.has(r.date)) dm.set(r.date, []);
-        dm.get(r.date).push(r.spread);
-        if (r.ts >= (acc.byTenorLastTs.get(r.tenor) ?? -Infinity)) {
-          acc.byTenorLastTs.set(r.tenor, r.ts);
+      if (isSpreadChartable(r.source, r.spread)) {
+        if (acc.lastSpreadTs === undefined || r.ts >= acc.lastSpreadTs) {
+          acc.lastSpreadTs = r.ts;
+          acc.lastSpread = r.spread;
+          acc.lastTenor = r.tenor;
+        }
+        if (TENOR_ORDER.includes(r.tenor)) {
+          if (!acc.byTenorDate.has(r.tenor)) acc.byTenorDate.set(r.tenor, new Map());
+          const dm = acc.byTenorDate.get(r.tenor);
+          if (!dm.has(r.date)) dm.set(r.date, []);
+          dm.get(r.date).push(r.spread);
+          if (r.ts >= (acc.byTenorLastTs.get(r.tenor) ?? -Infinity)) {
+            acc.byTenorLastTs.set(r.tenor, r.ts);
+          }
         }
       }
     }
@@ -3187,8 +3240,12 @@
       const rf = rawFlagsByIssuer.get(issuer);
       const ambigUfroCount = acc.ambigUfroCount;
       const cappedUfroCount = acc.cappedUfroCount;
+      const bilateralCount = acc.bilateralCount;
+      const chumCount = acc.chumCount;
       const hasAmbigUfro = ambigUfroCount > 0;
       const hasCappedUfro = cappedUfroCount > 0;
+      const hasBilateral = bilateralCount > 0;
+      const hasChum = chumCount > 0;
       const row = {
         issuer,
         group: badgeText(issuer),
@@ -3198,11 +3255,21 @@
         hasCapped: acc.hasCapped,
         ambigUfroCount,
         cappedUfroCount,
+        bilateralCount,
+        chumCount,
         rawAmbigUfroCount: rf ? rf.rawAmbig : 0,
         rawCappedUfroCount: rf ? rf.rawCapU : 0,
+        rawBilateralCount: rf ? rf.rawBilat : 0,
+        rawChumCount: rf ? rf.rawChum : 0,
         hasAmbigUfro,
         hasCappedUfro,
-        ufroFlagRank: (hasAmbigUfro ? 2 : 0) + (hasCappedUfro ? 1 : 0),
+        hasBilateral,
+        hasChum,
+        ufroFlagRank:
+          (hasAmbigUfro ? 8 : 0) +
+          (hasCappedUfro ? 4 : 0) +
+          (hasBilateral ? 2 : 0) +
+          (hasChum ? 1 : 0),
         total_prints: acc.count,
         primary_source: "",
         last_trade_ts: acc.lastTs,
@@ -3283,7 +3350,7 @@
     { key: "event_ts", label: "Event Timestamp", kind: "ts" },
     { key: "report_date", label: "Report Date", kind: "dict", derived: true },
     { key: "issuer", label: "Issuer", kind: "dict", cls: "raw-sticky-col", derived: true },
-    { key: "ufro_flags", label: "UFRO Flags", kind: "flags", cls: "ufro-flags-col", derived: true, title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
+    { key: "ufro_flags", label: "Data Flags", kind: "flags", cls: "ufro-flags-col", derived: true, title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
     { key: "par_spread_bps", label: "Solved Spread (bps)", kind: "num", num: true, dec: 2, derived: true },
     { key: "pricing_source", label: "Pricing Source", kind: "src", derived: true },
     { key: "exact_5m_fingerprint", label: "Exact 5M Fingerprint", kind: "bool", derived: true },
@@ -3408,6 +3475,8 @@
     const src = dicts.pricing_source[cols.pricing_source[idx]] || "";
     const isAmb = src === "ufro_ambiguous";
     const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
+    const isBilat = isBilateralAction(src);
+    const isChum = isChumBucket(src);
 
     const readVal = (c) => {
       if (c.key === "exec_ts" || c.key === "event_ts") {
@@ -3417,7 +3486,12 @@
           : null;
       }
       if (c.key === "ufro_flags") {
-        return { ambiguous: isAmb, capped_notional: isCapU };
+        return {
+          ambiguous_ufro: isAmb,
+          capped_ufro: isCapU,
+          bilateral_action: isBilat,
+          chum_bucket: isChum,
+        };
       }
       if (c.key === "is_sub" || c.key === "exact_5m_fingerprint") {
         return Boolean(cols[c.key]?.[idx]);
@@ -3824,7 +3898,7 @@
     const sub = el("dbSubtitle");
     if (sub) {
       sub.textContent = isRaw
-        ? "Cumulative spreadsheet of every DTCC SEC print and original CSV column alongside solved spread & UFRO flags."
+        ? "Cumulative spreadsheet of every DTCC SEC print and original CSV column alongside solved spread & Data Flags."
         : "Check the Watchlist box on any row to include that issuer in Spread Trends and Latest Grid.";
     }
     const notice = el("dbRawNotice");
@@ -3962,9 +4036,10 @@
       if (!matchesDbPrintFilter(ten, src, cCap[idx] === 1, spr, repDate, dbf)) continue;
 
       if (actionFilter === "newt" && dAct[cAct[idx]] !== "NEWT") continue;
-      else if (actionFilter === "amended") {
+      else if (actionFilter === "amended" && dAct[cAct[idx]] !== "CORR") continue;
+      else if (actionFilter === "bilateral") {
         const a = dAct[cAct[idx]];
-        if (!a || a === "NEWT") continue;
+        if (!["MODI", "TERM", "EXER", "REVI"].includes(a)) continue;
       }
 
       if (searchQ) {
@@ -3981,7 +4056,7 @@
 
       indices.push(idx);
       uniqIss.add(iIdx);
-      if (ten === "5Y" && spr > 0 && spr <= 5000 && spr5y.length < 25000) spr5y.push(spr);
+      if (ten === "5Y" && spr !== null && Number.isFinite(spr) && spr > 0 && spr <= 5000 && !isBilateralAction(src) && !isChumBucket(src) && spr5y.length < 25000) spr5y.push(spr);
     }
 
     state.dbRawIndices = indices;
@@ -3998,7 +4073,12 @@
     const { dicts, cols } = state.rawPrints;
     if (colKey === "ufro_flags") {
       const src = dicts.pricing_source[cols.pricing_source[idx]];
-      return (src === "ufro_ambiguous" ? 2 : 0) + (isFlaggedCappedUfro(src, cols.is_capped[idx] === 1) ? 1 : 0);
+      return (
+        (src === "ufro_ambiguous" ? 8 : 0) +
+        (isFlaggedCappedUfro(src, cols.is_capped[idx] === 1) ? 4 : 0) +
+        (isBilateralAction(src) ? 2 : 0) +
+        (isChumBucket(src) ? 1 : 0)
+      );
     }
     if (colKey === "is_sub" || colKey === "exact_5m_fingerprint") return cols[colKey]?.[idx] || 0;
     if (colKey === "dissem_id" || colKey === "orig_id") return cols[colKey][idx] || "";
@@ -4027,8 +4107,16 @@
         indices.sort((a, b) => {
           const sa = dSrc[cSrc[a]];
           const sb = dSrc[cSrc[b]];
-          const va = (sa === "ufro_ambiguous" ? 2 : 0) + (isFlaggedCappedUfro(sa, cCap[a] === 1) ? 1 : 0);
-          const vb = (sb === "ufro_ambiguous" ? 2 : 0) + (isFlaggedCappedUfro(sb, cCap[b] === 1) ? 1 : 0);
+          const va =
+            (sa === "ufro_ambiguous" ? 8 : 0) +
+            (isFlaggedCappedUfro(sa, cCap[a] === 1) ? 4 : 0) +
+            (isBilateralAction(sa) ? 2 : 0) +
+            (isChumBucket(sa) ? 1 : 0);
+          const vb =
+            (sb === "ufro_ambiguous" ? 8 : 0) +
+            (isFlaggedCappedUfro(sb, cCap[b] === 1) ? 4 : 0) +
+            (isBilateralAction(sb) ? 2 : 0) +
+            (isChumBucket(sb) ? 1 : 0);
           return (va - vb) * dir;
         });
       } else if (isStrSort) {
@@ -4092,6 +4180,8 @@
       const iss = dicts.issuer[cols.issuer[idx]];
       const isAmb = src === "ufro_ambiguous";
       const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
+      const isBilat = isBilateralAction(src);
+      const isChum = isChumBucket(src);
       const copyCell = `<td class="raw-copy-col"><button type="button" class="raw-copy-btn" data-raw-idx="${idx}" title="Copy all print attributes as JSON" aria-label="Copy print as JSON">${RAW_COPY_SVG}</button></td>`;
       const cells = visibleSpecs.map((c) => {
         const dCls = c.derived ? " raw-derived-col" : "";
@@ -4104,14 +4194,26 @@
         }
         if (c.key === "ufro_flags") {
           const ambTip = isAmb ? "Ambiguous UFRO: Yes" : "Ambiguous UFRO: No";
-          const capTip = isCapU ? "Capped-Notional UFRO: Yes" : "Capped-Notional UFRO: No";
+          const capTip = isCapU ? "Unverified Capped UFRO: Yes" : "Unverified Capped UFRO: No";
+          const bilatTip = isBilat ? "Bilateral Action Type: Yes" : "Bilateral Action Type: No";
+          const chumTip = isChum ? "Chum Bucket: Yes" : "Chum Bucket: No";
           return `<td class="ufro-flags-col${dCls}"><span class="ufro-flags-wrap">
             <span class="ufro-flag-icon${isAmb ? " is-active" : ""}" title="${ambTip}">${RAW_FLAG_SVG}</span>
-            <span class="ufro-flag-icon${isCapU ? " is-active" : ""}" title="${capTip}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isCapU ? " is-active is-flag-capped" : ""}" title="${capTip}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isBilat ? " is-active is-flag-bilateral" : ""}" title="${bilatTip}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isChum ? " is-active is-flag-chum" : ""}" title="${chumTip}">${RAW_FLAG_SVG}</span>
           </span></td>`;
         }
         if (c.key === "pricing_source") {
-          const pCls = isAmb ? " is-ambig" : RAW_EXACT_SOURCES.has(src) ? " is-exact" : "";
+          const pCls = isBilat
+            ? " is-bilateral"
+            : isChum
+            ? " is-chum"
+            : isAmb
+            ? " is-ambig"
+            : RAW_EXACT_SOURCES.has(src)
+            ? " is-exact"
+            : "";
           return `<td class="${dCls.trim()}"><span class="raw-src-pill${pCls}">${escapeHtml(src)}</span></td>`;
         }
         if (c.key === "is_sub" || c.key === "exact_5m_fingerprint") {
@@ -4251,13 +4353,20 @@
       const src = dicts.pricing_source[cols.pricing_source[idx]];
       const isAmb = src === "ufro_ambiguous";
       const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
+      const isBilat = isBilateralAction(src);
+      const isChum = isChumBucket(src);
       const vals = visibleSpecs.map((c) => {
         if (c.key === "exec_ts" || c.key === "event_ts") {
           const v = cols[c.key][idx];
           return v !== null && v !== undefined ? esc(fmtLocalDateTime(v, { withYear: true, withSeconds: true })) : "";
         }
         if (c.key === "ufro_flags") {
-          return esc(isAmb && isCapU ? "Ambiguous + Capped" : isAmb ? "Ambiguous" : isCapU ? "Capped" : "");
+          const flags = [];
+          if (isAmb) flags.push("Ambiguous UFRO");
+          if (isCapU) flags.push("Capped UFRO");
+          if (isBilat) flags.push("Bilateral");
+          if (isChum) flags.push("Chum Bucket");
+          return esc(flags.join(" + "));
         }
         if (c.key === "is_sub" || c.key === "exact_5m_fingerprint") return cols[c.key]?.[idx] ? "Yes" : "No";
         if (c.kind === "num") {
@@ -4284,7 +4393,7 @@
       { key: "watched", label: "Watchlist", num: false, cls: "watch-col" },
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
       { key: "theme", label: "Theme", num: false },
-      { key: "ufroFlagRank", label: "UFRO Flags", num: false, cls: "ufro-flags-col", title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
+      { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
       { key: "tierRank", label: "Quality", num: false },
       ...dbTenors.map((t) => ({ key: t, label: `${t} bps`, num: true, kind: "spread" })),
       { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
@@ -4491,7 +4600,7 @@
       "Watchlist",
       "Issuer",
       "Theme",
-      "UFRO Flags",
+      "Data Flags",
       "Quality",
       "Watchlist Group",
       "Assumed Recovery (%)",
@@ -4509,7 +4618,7 @@
         state.selectedIssuers.has(r.issuer) ? "Yes" : "No",
         `"${String(r.issuer).replace(/"/g, '""')}"`,
         `"${String(r.theme).replace(/"/g, '""')}"`,
-        `"${r.hasAmbigUfro && r.hasCappedUfro ? "Ambiguous + Capped" : r.hasAmbigUfro ? "Ambiguous" : r.hasCappedUfro ? "Capped" : ""}"`,
+        `"${[r.hasAmbigUfro ? "Ambiguous UFRO" : "", r.hasCappedUfro ? "Capped UFRO" : "", r.hasBilateral ? "Bilateral" : "", r.hasChum ? "Chum Bucket" : ""].filter(Boolean).join(" + ")}"`,
         `"${String(r.tier).replace(/"/g, '""')}"`,
         `"${String(r.group).replace(/"/g, '""')}"`,
         r.recoveryPct,
@@ -4783,13 +4892,15 @@
       el("outlierCap").value = "5000";
       el("hideAmbiguous").checked = true;
       el("hideCappedUfro").checked = true;
+      if (el("hideBilateral")) el("hideBilateral").checked = true;
+      if (el("hideChumBucket")) el("hideChumBucket").checked = true;
       el("minPrintsTop10").value = "2";
       renderActiveView();
     });
 
     // Filter controls inside modal
-    for (const id of ["outlierCap", "hideAmbiguous", "hideCappedUfro", "minPrintsTop10"]) {
-      el(id).addEventListener("change", renderActiveView);
+    for (const id of ["outlierCap", "hideAmbiguous", "hideCappedUfro", "hideBilateral", "hideChumBucket", "minPrintsTop10"]) {
+      el(id)?.addEventListener("change", renderActiveView);
     }
 
     // Groupings multi-select dropdown

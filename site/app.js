@@ -6,8 +6,9 @@
   const GH_WORKFLOW = "deploy.yml";
   const GH_TOKEN_KEY = "dtcc_gh_pat";
 
-  const TENOR_ORDER = ["1Y", "3Y", "5Y", "7Y", "10Y"];
-  const TENOR_YEARS = { "1Y": 1, "3Y": 3, "5Y": 5, "7Y": 7, "10Y": 10 };
+  const TENOR_ORDER = ["6M", "1Y", "2Y", "3Y", "4Y", "5Y", "7Y", "10Y", ">10Y"];
+  const LIQUID_TENORS = ["1Y", "2Y", "3Y", "5Y", "7Y", "10Y"];
+  const TENOR_YEARS = { "6M": 0.5, "1Y": 1, "2Y": 2, "3Y": 3, "4Y": 4, "5Y": 5, "7Y": 7, "10Y": 10, ">10Y": 15 };
   const SUBORDINATED_RECOVERY = 0.20;
   const THEME_DEFAULT = { key: "corporate_other", label: "Corporate (Other)", recovery: 0.40, cls: "theme-corp" };
   const THEME_DEFS = [
@@ -164,7 +165,11 @@
     ufro_unambiguous: "#8b5cf6",
     ufro_anchored: "#ec4899",
     ufro_prior: "#eab308",
+    ufro_capped_verified: "#22c55e",
     ufro_ambiguous: "#94a3b8",
+    low_confidence_capped: "#f97316",
+    ufro_capped_block_outlier: "#ef4444",
+    ufro_capped_unanchored: "#64748b",
   };
   const SOURCE_LABELS = {
     direct_bps: "Direct BPS",
@@ -174,8 +179,22 @@
     ufro_unambiguous: "UFRO (Exact)",
     ufro_anchored: "UFRO (Anchored)",
     ufro_prior: "UFRO (Watchlist)",
+    ufro_capped_verified: "UFRO (Cap Verified)",
     ufro_ambiguous: "UFRO (Ambiguous)",
+    low_confidence_capped: "Capped (Low Conf <1.5Y)",
+    ufro_capped_block_outlier: "Capped (Block Outlier)",
+    ufro_capped_unanchored: "Capped (Unanchored)",
   };
+  const UNVERIFIED_CAPPED_UFRO_SOURCES = new Set([
+    "low_confidence_capped",
+    "ufro_capped_block_outlier",
+    "ufro_capped_unanchored",
+  ]);
+  function isFlaggedCappedUfro(source, isCapped) {
+    if (source === "ufro_capped_verified") return false;
+    if (UNVERIFIED_CAPPED_UFRO_SOURCES.has(source)) return true;
+    return Boolean(isCapped && String(source || "").startsWith("ufro_"));
+  }
 
   function sourceLabel(srcName) {
     return SOURCE_LABELS[srcName] || srcName;
@@ -195,8 +214,8 @@
   ];
   const DEFAULT_GROUPINGS = ["smart:core_ai"];
 
-  const WL_COLS_KEY = "dtcc_wl_cols_v3";
-  const WL_DEFAULT_COLS = ["theme", "1Y", "3Y", "5Y", "7Y", "10Y", "volumeM", "total_prints"];
+  const WL_COLS_KEY = "dtcc_wl_cols_v4";
+  const WL_DEFAULT_COLS = ["theme", ...LIQUID_TENORS, "volumeM", "total_prints"];
   const WL_COL_GROUPS = [
     {
       label: "Core Columns",
@@ -327,11 +346,15 @@
     "#38bdf8", "#a855f7", "#22c55e", "#fb7185",
   ];
   const TV_TENOR_COLORS = {
+    "6M": "#94a3b8",
     "1Y": "#38bdf8",
+    "2Y": "#2dd4bf",
     "3Y": "#a78bfa",
+    "4Y": "#818cf8",
     "5Y": "#3b82f6",
     "7Y": "#fbbf24",
     "10Y": "#f472b6",
+    ">10Y": "#fb7185",
   };
   let tvMainChart = null;
   let tvTapeChart = null;
@@ -577,7 +600,7 @@
     for (const r of state.rows) {
       if (r.spread < 0.5 || r.spread > f.outlierCap) continue;
       if (f.hideAmbiguous && r.source === "ufro_ambiguous") continue;
-      if (f.hideCappedUfro && r.isCapped && r.source.startsWith("ufro_")) continue;
+      if (f.hideCappedUfro && isFlaggedCappedUfro(r.source, r.isCapped)) continue;
       cleanRows.push(r);
     }
 
@@ -627,7 +650,7 @@
         dm.get(r.date).push(r.spread);
       }
 
-      if (r.source !== "ufro_ambiguous") {
+      if (r.source !== "ufro_ambiguous" && !UNVERIFIED_CAPPED_UFRO_SOURCES.has(r.source)) {
         trustedCountByIssuer.set(iss, (trustedCountByIssuer.get(iss) || 0) + 1);
         let tm = trustedTenorDateByIssuer.get(iss);
         if (!tm) {
@@ -2781,7 +2804,7 @@
     { key: "hy", label: "High Yield (350–1,000 bps)", cls: "tier-hy" },
     { key: "dist", label: "Distressed (> 1,000 bps)", cls: "tier-dist" },
   ];
-  const DB_TENOR_OPTS = ["1Y", "3Y", "5Y", "7Y", "10Y", "Other"];
+  const DB_TENOR_OPTS = [...TENOR_ORDER, "Other"];
   const DB_SOURCE_OPTS = [
     "direct_spread",
     "direct_bps",
@@ -2790,7 +2813,11 @@
     "ufro_unambiguous",
     "ufro_anchored",
     "ufro_prior",
+    "ufro_capped_verified",
     "ufro_ambiguous",
+    "low_confidence_capped",
+    "ufro_capped_block_outlier",
+    "ufro_capped_unanchored",
   ];
   const DB_UFRO_FLAG_OPTS = [
     { key: "clean", label: "Clean (No UFRO Flags)", dotCls: "is-clean" },
@@ -3062,7 +3089,7 @@
     if (dbf.maxSpread > 0 && (!Number.isFinite(spread) || spread < 0.5 || spread > dbf.maxSpread)) return false;
     if (dbf.ufroFlags.size) {
       const isAmb = source === "ufro_ambiguous";
-      const isCapU = Boolean(isCapped && source.startsWith("ufro_"));
+      const isCapU = isFlaggedCappedUfro(source, isCapped);
       const isClean = !isAmb && !isCapU;
       const ok =
         (dbf.ufroFlags.has("clean") && isClean) ||
@@ -3092,7 +3119,7 @@
     const rawFlagsByIssuer = new Map();
     for (const r of allRows) {
       const isAmb = r.source === "ufro_ambiguous";
-      const isCapU = Boolean(r.isCapped && r.source.startsWith("ufro_"));
+      const isCapU = isFlaggedCappedUfro(r.source, r.isCapped);
       if (!isAmb && !isCapU) continue;
       let rf = rawFlagsByIssuer.get(r.issuer);
       if (!rf) {
@@ -3133,7 +3160,7 @@
       if (r.notionalM && r.notionalM > 0) acc.volumeM += r.notionalM;
       if (r.isCapped) acc.hasCapped = true;
       if (r.source === "ufro_ambiguous") acc.ambigUfroCount += 1;
-      if (r.isCapped && r.source.startsWith("ufro_")) acc.cappedUfroCount += 1;
+      if (isFlaggedCappedUfro(r.source, r.isCapped)) acc.cappedUfroCount += 1;
       acc.srcCounts.set(r.source, (acc.srcCounts.get(r.source) || 0) + 1);
       if (r.ts >= acc.lastTs) {
         acc.lastTs = r.ts;
@@ -3259,6 +3286,8 @@
     { key: "ufro_flags", label: "UFRO Flags", kind: "flags", cls: "ufro-flags-col", derived: true, title: "Left flag: Ambiguous UFRO · Right flag: Capped-Notional UFRO" },
     { key: "par_spread_bps", label: "Solved Spread (bps)", kind: "num", num: true, dec: 2, derived: true },
     { key: "pricing_source", label: "Pricing Source", kind: "src", derived: true },
+    { key: "exact_5m_fingerprint", label: "Exact 5M Fingerprint", kind: "bool", derived: true },
+    { key: "capped_notional_basis", label: "Capped Basis", kind: "dict", derived: true },
     { key: "tenor_bucket", label: "Tenor", kind: "dict", derived: true },
     { key: "tenor_yrs", label: "Tenor (Yrs)", kind: "num", num: true, dec: 2, derived: true },
     { key: "action", label: "Action Type", kind: "dict" },
@@ -3368,7 +3397,7 @@
     listEl.scrollTop = prevScroll;
   }
 
-  const RAW_EXACT_SOURCES = new Set(["direct_bps", "direct_spread", "clean_price", "ufro_signed"]);
+  const RAW_EXACT_SOURCES = new Set(["direct_bps", "direct_spread", "clean_price", "ufro_signed", "ufro_capped_verified"]);
   const RAW_FLAG_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="ufro-flag-pole" d="M3.25 1.75v12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="ufro-flag-cloth" d="M3.5 2.5h8.25l-1.9 3 1.9 3H3.5z" stroke-linejoin="round"/></svg>`;
   const RAW_COPY_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.4"/><path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6"/></svg>`;
   const RAW_CHECK_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4 6.6 11.8 12.8 4.4"/></svg>`;
@@ -3378,7 +3407,7 @@
     const { dicts, cols } = state.rawPrints;
     const src = dicts.pricing_source[cols.pricing_source[idx]] || "";
     const isAmb = src === "ufro_ambiguous";
-    const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
+    const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
 
     const readVal = (c) => {
       if (c.key === "exec_ts" || c.key === "event_ts") {
@@ -3390,8 +3419,8 @@
       if (c.key === "ufro_flags") {
         return { ambiguous: isAmb, capped_notional: isCapU };
       }
-      if (c.key === "is_sub") {
-        return Boolean(cols.is_sub?.[idx]);
+      if (c.key === "is_sub" || c.key === "exact_5m_fingerprint") {
+        return Boolean(cols[c.key]?.[idx]);
       }
       if (c.kind === "num") {
         const v = cols[c.key]?.[idx];
@@ -3469,6 +3498,7 @@
       event_type: [""],
       tenor_bucket: [],
       pricing_source: [],
+      capped_notional_basis: [""],
       notional_raw: [],
       notional_ccy: [""],
       other_pmt_type: [""],
@@ -3515,6 +3545,7 @@
       event_type: zeros(),
       tenor_bucket: new Array(n),
       pricing_source: new Array(n),
+      capped_notional_basis: zeros(),
       notional_raw: new Array(n),
       notional_ccy: zeros(),
       other_pmt_type: zeros(),
@@ -3537,6 +3568,7 @@
       spread_raw: nulls(),
       price: nulls(),
       is_capped: new Array(n),
+      exact_5m_fingerprint: zeros(),
       is_sub: zeros(),
       dissem_id: empties(),
       orig_id: empties(),
@@ -3966,9 +3998,9 @@
     const { dicts, cols } = state.rawPrints;
     if (colKey === "ufro_flags") {
       const src = dicts.pricing_source[cols.pricing_source[idx]];
-      return (src === "ufro_ambiguous" ? 2 : 0) + (cols.is_capped[idx] === 1 && src.startsWith("ufro_") ? 1 : 0);
+      return (src === "ufro_ambiguous" ? 2 : 0) + (isFlaggedCappedUfro(src, cols.is_capped[idx] === 1) ? 1 : 0);
     }
-    if (colKey === "is_sub") return cols.is_sub[idx] || 0;
+    if (colKey === "is_sub" || colKey === "exact_5m_fingerprint") return cols[colKey]?.[idx] || 0;
     if (colKey === "dissem_id" || colKey === "orig_id") return cols[colKey][idx] || "";
     if (dicts[colKey]) return dicts[colKey][cols[colKey][idx]] || "";
     return cols[colKey][idx];
@@ -3995,8 +4027,8 @@
         indices.sort((a, b) => {
           const sa = dSrc[cSrc[a]];
           const sb = dSrc[cSrc[b]];
-          const va = (sa === "ufro_ambiguous" ? 2 : 0) + (cCap[a] === 1 && sa.startsWith("ufro_") ? 1 : 0);
-          const vb = (sb === "ufro_ambiguous" ? 2 : 0) + (cCap[b] === 1 && sb.startsWith("ufro_") ? 1 : 0);
+          const va = (sa === "ufro_ambiguous" ? 2 : 0) + (isFlaggedCappedUfro(sa, cCap[a] === 1) ? 1 : 0);
+          const vb = (sb === "ufro_ambiguous" ? 2 : 0) + (isFlaggedCappedUfro(sb, cCap[b] === 1) ? 1 : 0);
           return (va - vb) * dir;
         });
       } else if (isStrSort) {
@@ -4059,7 +4091,7 @@
       const src = dicts.pricing_source[cols.pricing_source[idx]];
       const iss = dicts.issuer[cols.issuer[idx]];
       const isAmb = src === "ufro_ambiguous";
-      const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
+      const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
       const copyCell = `<td class="raw-copy-col"><button type="button" class="raw-copy-btn" data-raw-idx="${idx}" title="Copy all print attributes as JSON" aria-label="Copy print as JSON">${RAW_COPY_SVG}</button></td>`;
       const cells = visibleSpecs.map((c) => {
         const dCls = c.derived ? " raw-derived-col" : "";
@@ -4082,8 +4114,8 @@
           const pCls = isAmb ? " is-ambig" : RAW_EXACT_SOURCES.has(src) ? " is-exact" : "";
           return `<td class="${dCls.trim()}"><span class="raw-src-pill${pCls}">${escapeHtml(src)}</span></td>`;
         }
-        if (c.key === "is_sub") {
-          return `<td class="${dCls.trim()}">${cols.is_sub[idx] ? "Yes" : "No"}</td>`;
+        if (c.key === "is_sub" || c.key === "exact_5m_fingerprint") {
+          return `<td class="${dCls.trim()}">${cols[c.key]?.[idx] ? "Yes" : "No"}</td>`;
         }
         if (c.kind === "num") {
           const v = cols[c.key][idx];
@@ -4218,7 +4250,7 @@
     for (const idx of state.dbRawIndices) {
       const src = dicts.pricing_source[cols.pricing_source[idx]];
       const isAmb = src === "ufro_ambiguous";
-      const isCapU = cols.is_capped[idx] === 1 && src.startsWith("ufro_");
+      const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
       const vals = visibleSpecs.map((c) => {
         if (c.key === "exec_ts" || c.key === "event_ts") {
           const v = cols[c.key][idx];
@@ -4227,7 +4259,7 @@
         if (c.key === "ufro_flags") {
           return esc(isAmb && isCapU ? "Ambiguous + Capped" : isAmb ? "Ambiguous" : isCapU ? "Capped" : "");
         }
-        if (c.key === "is_sub") return cols.is_sub[idx] ? "Yes" : "No";
+        if (c.key === "is_sub" || c.key === "exact_5m_fingerprint") return cols[c.key]?.[idx] ? "Yes" : "No";
         if (c.kind === "num") {
           const v = cols[c.key][idx];
           return v !== null && v !== undefined ? v : "";

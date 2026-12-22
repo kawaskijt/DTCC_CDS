@@ -15,8 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 # pyrefly: ignore[missing-import]
 from build_data import (
     _collect_cached_slices,
+    bucket_tenor,
     clean_issuer_name,
+    compute_isda_accrued_pct,
     export_dashboard_json,
+    export_raw_prints_json,
     main,
     normalize_coupon_bps,
     parse_all_cds_csvs,
@@ -118,7 +121,7 @@ def test_parse_all_cds_csvs_lifecycle_and_columns(tmp_path: Path):
             "Other payment type": "",
             "Unique Product Identifier": "UPI1",
         },
-        # 3. Original print D2 that gets modified by D3 (MODI) -> D2 dropped, D3 kept
+        # 3. Original print D2 that gets corrected by D3 (CORR) -> D2 dropped, D3 kept
         {
             "UPI Underlier Name": "ACME CORP",
             "Underlying Asset Name": "",
@@ -148,8 +151,8 @@ def test_parse_all_cds_csvs_lifecycle_and_columns(tmp_path: Path):
             "UPI FISN": "",
             "Dissemination Identifier": "D3",
             "Original Dissemination Identifier": "D2",
-            "Action type": "MODI",
-            "Event type": "TRAD",
+            "Action type": "CORR",
+            "Event type": "",
             "Event timestamp": "2026-12-10T15:10:00Z",
             "Execution Timestamp": "2026-12-10T15:00:00Z",
             "Expiration Date": "2031-12-20T00:00:00Z",
@@ -292,7 +295,7 @@ def test_parse_all_cds_csvs_lifecycle_and_columns(tmp_path: Path):
     assert d3["issuer"] == d6["issuer"]
     assert bool(d3["is_capped"]) is True
     assert np.isclose(d3["par_spread_bps"], 260.0)
-    assert d6["tenor_bucket"] == "Other"
+    assert d6["tenor_bucket"] == ">10Y"
     assert "nan" not in set(df["tenor_bucket"])
 
     out_json = tmp_path / "cds_data.json"
@@ -732,10 +735,10 @@ def test_incremental_archive_merge_and_cross_batch_lifecycle(tmp_path: Path):
             {
                 "Underlying Asset Name": "Acme Corp",
                 "UPI FISN": "NA/CDS Corp SN Sr",
-                "Dissemination Identifier": "A2_MODI",
+                "Dissemination Identifier": "A2_CORR",
                 "Original Dissemination Identifier": "A2",
-                "Action type": "MODI",
-                "Event type": "TRAD",
+                "Action type": "CORR",
+                "Event type": "",
                 "Event timestamp": "2026-12-16T11:00:00Z",
                 "Execution Timestamp": "2025-12-20T15:00:00Z",
                 "Expiration Date": "2030-12-20T00:00:00Z",
@@ -764,9 +767,9 @@ def test_incremental_archive_merge_and_cross_batch_lifecycle(tmp_path: Path):
 
     arch_df = pd.read_parquet(archive_path)
     merged = parse_all_cds_csvs([day2_csv], existing_archive=arch_df)
-    assert set(merged["dissem_id"]) == {"A2_MODI", "A3", "A4"}
+    assert set(merged["dissem_id"]) == {"A2_CORR", "A3", "A4"}
     by_id = merged.set_index("dissem_id")
-    assert np.isclose(by_id.loc["A2_MODI", "par_spread_bps"], 175.0)
+    assert np.isclose(by_id.loc["A2_CORR", "par_spread_bps"], 175.0)
     assert np.isclose(by_id.loc["A3", "par_spread_bps"], 80.0)
     assert np.isclose(by_id.loc["A4", "par_spread_bps"], 90.0)
 
@@ -1164,7 +1167,7 @@ def test_tier1_anchor_staleness_cutoff_coreweave(tmp_path: Path):
         },
     ]
     pd.DataFrame(rows).to_csv(csv_path, index=False)
-    df = parse_all_cds_csvs([csv_path])
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
 
     dec = df.loc[df["dissem_id"] == "DEC5Y"].iloc[0]
     assert dec["pricing_source"] == "ufro_prior"
@@ -1731,3 +1734,314 @@ def test_export_raw_prints_preserves_extra_native_columns(tmp_path: Path):
     upgraded = parse_all_cds_csvs([csv_path], existing_archive=legacy)
     assert upgraded.loc[0, "raw__Cleared"] == "N"
     assert upgraded.loc[0, "raw__Platform identifier"] == "CXRT"
+
+
+def test_expanded_tenor_bucketing_imm_cutoffs(tmp_path: Path):
+    """Half-year-centered IMM cutoffs map 2028-12-20 on 2026-12-14 and 2026-12-21 both to 2Y."""
+    pts = pd.Series([0.50, 0.74, 0.75, 1.49, 1.50, 2.00, 2.02, 2.49, 2.50, 3.49, 3.50, 4.49, 4.50, 5.99, 6.00, 8.49, 8.50, 12.00, 12.01])
+    expected = ["6M", "6M", "1Y", "1Y", "2Y", "2Y", "2Y", "2Y", "3Y", "3Y", "4Y", "4Y", "5Y", "5Y", "7Y", "7Y", "10Y", "10Y", ">10Y"]
+    assert bucket_tenor(pts).tolist() == expected
+
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_21.csv"
+    rows = [
+        {
+            "Underlying Asset Name": "Roll Test Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "T_14",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-14T15:00:00Z",
+            "Expiration Date": "2028-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.010",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "Roll Test Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "T_21",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-21T15:00:00Z",
+            "Expiration Date": "2028-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.010",
+            "Spread notation-Leg 1": "3",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    assert list(df["tenor_bucket"]) == ["2Y", "2Y"]
+
+
+def test_lifecycle_hygiene_corr_null_event_and_modi_term_exer_excluded(tmp_path: Path):
+    """CORR with null Event Type supersedes prior NEWT; MODI, TERM, and EXER are excluded without wiping NEWT."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_21.csv"
+    rows = [
+        # NEWT -> superseded by CORR with blank Event type
+        {
+            "Underlying Asset Name": "Hygiene Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "H1",
+            "Original Dissemination Identifier": "",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Event timestamp": "2026-12-10T10:00:00Z",
+            "Execution Timestamp": "2026-12-10T10:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.010",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "Hygiene Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "H1_CORR",
+            "Original Dissemination Identifier": "H1",
+            "Action type": "CORR",
+            "Event type": "",
+            "Event timestamp": "2026-12-10T10:05:00Z",
+            "Execution Timestamp": "2026-12-10T10:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.0125",
+            "Spread notation-Leg 1": "3",
+        },
+        # NEWT -> later MODI must be excluded WITHOUT deleting H2
+        {
+            "Underlying Asset Name": "Hygiene Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "H2",
+            "Original Dissemination Identifier": "",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Event timestamp": "2026-12-11T10:00:00Z",
+            "Execution Timestamp": "2026-12-11T10:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.013",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "Hygiene Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "H2_MODI",
+            "Original Dissemination Identifier": "H2",
+            "Action type": "MODI",
+            "Event type": "TRAD",
+            "Event timestamp": "2026-12-18T10:00:00Z",
+            "Execution Timestamp": "2026-12-11T10:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.045",
+            "Spread notation-Leg 1": "3",
+        },
+        # TERM and EXER excluded
+        {
+            "Underlying Asset Name": "Hygiene Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "H3_TERM",
+            "Original Dissemination Identifier": "H2",
+            "Action type": "TERM",
+            "Event type": "TERM",
+            "Event timestamp": "2026-12-12T10:00:00Z",
+            "Execution Timestamp": "2026-12-12T10:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.050",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "Hygiene Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "H4_EXER",
+            "Original Dissemination Identifier": "",
+            "Action type": "EXER",
+            "Event type": "EXER",
+            "Event timestamp": "2026-12-12T11:00:00Z",
+            "Execution Timestamp": "2026-12-12T11:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.050",
+            "Spread notation-Leg 1": "3",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    assert set(df["dissem_id"]) == {"H1_CORR", "H2"}
+    assert np.isclose(df.set_index("dissem_id").loc["H1_CORR", "par_spread_bps"], 125.0)
+    assert np.isclose(df.set_index("dissem_id").loc["H2", "par_spread_bps"], 130.0)
+    assert df.attrs["excluded_lifecycle_count"] == 4
+
+
+def test_capped_ufro_tiered_classification_and_eur_clip(tmp_path: Path):
+    """Tiered capped UFRO: verified $5M exact clip, block outlier, <1.5Y near-coupon, unanchored, and EUR €5M clip."""
+    # Check weekend IMM roll: 2026-09-20 is Sunday -> rolls to 2026-09-21 (Mon)
+    acc_sun = compute_isda_accrued_pct(
+        pd.Series([pd.Timestamp("2026-09-20").date()]),
+        np.array([100.0]),
+        effective_dates=pd.Series([pd.Timestamp("2026-09-22", tz="UTC")]),
+    )
+    # 2026-09-22 minus 2026-09-21 = 1 day -> 0.01 * (1/360)
+    assert np.isclose(acc_sun[0], 0.01 * (1.0 / 360.0), atol=1e-9)
+
+    exec_dt = pd.Timestamp("2026-12-10T15:00:00Z")
+    eff_dt = pd.Timestamp("2026-12-11T00:00:00Z")
+    exp_5y = pd.Timestamp("2031-12-20T00:00:00Z")
+    exp_1y = pd.Timestamp("2027-12-20T00:00:00Z")
+    t_5y = (exp_5y - exec_dt).days / 365.25
+    acc_100 = float(compute_isda_accrued_pct(pd.Series([exec_dt.date()]), np.array([100.0]), pd.Series([eff_dt]))[0])
+    # Choose upfront clean % exactly on 1/8-pt grid (e.g. 0.04375 = 4.375%) -> ~200 bps
+    u_clean = 0.04375
+    s_exact = float(solve_par_spread_vec([u_clean], [100.0], [t_5y])[0])
+    # Dirty upfront cash for $5M clip = (u_clean - acc_100) * 5M
+    pmt_5m = abs(u_clean - acc_100) * 5_000_000.0
+    pmt_15m = pmt_5m * 3.0  # $15M multi-clip block reported as 5,000,000+
+
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_11.csv"
+    rows = [
+        # Direct 5Y anchor for CapTest Corp
+        {
+            "Underlying Asset Name": "CapTest Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CAP_ANC",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T14:00:00Z",
+            "Effective Date": "2026-12-11",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": f"{s_exact / 10_000.0:.6f}",
+            "Spread notation-Leg 1": "3",
+        },
+        # Exact $5M capped print within anchor band -> ufro_capped_verified + exact_5m_fingerprint=True
+        {
+            "Underlying Asset Name": "CapTest Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CAP_VER",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T15:00:00Z",
+            "Effective Date": "2026-12-11",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000+",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": f"{pmt_5m:.2f}",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Multi-clip $15M blow-up reported as 5,000,000+ -> ufro_capped_block_outlier
+        {
+            "Underlying Asset Name": "CapTest Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CAP_OUT",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T15:10:00Z",
+            "Effective Date": "2026-12-11",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000+",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": f"{pmt_15m:.2f}",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Short-tenor (<1.5Y) near-coupon (<1%) capped print -> low_confidence_capped
+        {
+            "Underlying Asset Name": "CapTest Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CAP_SHORT",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T15:20:00Z",
+            "Effective Date": "2026-12-11",
+            "Expiration Date": exp_1y.strftime("%Y-%m-%dT00:00:00Z"),
+            "Notional amount-Leg 1": "5,000,000+",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "25000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Unanchored issuer capped print -> ufro_capped_unanchored
+        {
+            "Underlying Asset Name": "Mystery Unanchored Inc",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CAP_UNANC",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T15:30:00Z",
+            "Effective Date": "2026-12-11",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000+",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": f"{pmt_5m:.2f}",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # EUR issuer with FX-converted cap 4,605,499+ whose UFRO corresponds to institutional €5M clip
+        {
+            "Underlying Asset Name": "EuroCap AG",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "EUR_ANC",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T14:00:00Z",
+            "Effective Date": "2026-12-11",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": f"{s_exact / 10_000.0:.6f}",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "EuroCap AG",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "EUR_VER",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-10T15:40:00Z",
+            "Effective Date": "2026-12-11",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "4,605,499+",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": f"{pmt_5m:.2f}",
+            "Other payment type": "UFRO",
+            "Other payment currency": "EUR",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+
+    assert by_id.loc["CAP_VER", "pricing_source"] == "ufro_capped_verified"
+    assert bool(by_id.loc["CAP_VER", "exact_5m_fingerprint"]) is True
+    assert by_id.loc["CAP_VER", "capped_notional_basis"] == "reported_cap"
+
+    assert by_id.loc["CAP_OUT", "pricing_source"] == "ufro_capped_block_outlier"
+    assert by_id.loc["CAP_SHORT", "pricing_source"] == "low_confidence_capped"
+    assert by_id.loc["CAP_UNANC", "pricing_source"] == "ufro_capped_unanchored"
+    assert bool(by_id.loc["CAP_UNANC", "exact_5m_fingerprint"]) is True
+
+    assert by_id.loc["EUR_VER", "pricing_source"] == "ufro_capped_verified"
+    assert by_id.loc["EUR_VER", "capped_notional_basis"] == "eur_5m_clip"
+
+    # Ensure raw export includes exact_5m_fingerprint and capped_notional_basis
+    raw_out = export_raw_prints_json(df, tmp_path / "raw_prints.json")
+    assert "exact_5m_fingerprint" in raw_out["cols"]
+    assert "capped_notional_basis" in raw_out["dicts"]

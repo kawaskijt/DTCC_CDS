@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv22" />
+  <link rel="stylesheet" href="styles.css?v=tv23" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv22" defer></script>
+  <script src="app.js?v=tv23" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -160,8 +160,11 @@
             <span class="tv-divider" aria-hidden="true"></span>
 
             <div class="tv-seg tv-tenor-seg" id="tvTenorGroup" role="group" aria-label="Tenors">
+              <button type="button" class="tv-btn" data-tv-tenor="6M" title="Toggle 6M (double-click to solo)"><span class="tv-tenor-dot" style="background:#94a3b8"></span>6M</button>
               <button type="button" class="tv-btn" data-tv-tenor="1Y" title="Toggle 1Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#38bdf8"></span>1Y</button>
+              <button type="button" class="tv-btn" data-tv-tenor="2Y" title="Toggle 2Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#2dd4bf"></span>2Y</button>
               <button type="button" class="tv-btn" data-tv-tenor="3Y" title="Toggle 3Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#a78bfa"></span>3Y</button>
+              <button type="button" class="tv-btn" data-tv-tenor="4Y" title="Toggle 4Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#818cf8"></span>4Y</button>
               <button type="button" class="tv-btn active" data-tv-tenor="5Y" title="Toggle 5Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#3b82f6"></span>5Y</button>
               <button type="button" class="tv-btn" data-tv-tenor="7Y" title="Toggle 7Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#fbbf24"></span>7Y</button>
               <button type="button" class="tv-btn" data-tv-tenor="10Y" title="Toggle 10Y (double-click to solo)"><span class="tv-tenor-dot" style="background:#f472b6"></span>10Y</button>
@@ -376,7 +379,7 @@
             <select id="dbRawAction">
               <option value="all" selected>All Actions</option>
               <option value="newt">NEWT Only</option>
-              <option value="amended">MODI / CORR / REVI Only</option>
+              <option value="amended">CORR Only</option>
             </select>
           </div>
           <div class="field">
@@ -558,9 +561,9 @@
           <span>Hide ambiguous UFRO prints <span class="info-pill" title="DTCC reports upfront cash as an unsigned positive number. Unchecked prints lack an anchor to distinguish tight vs. wide of coupon (e.g. 500 bps contracts).">?</span></span>
         </label>
 
-        <label class="checkbox-row" title="DTCC caps reported block notionals (e.g. 5,000,000+), which can inflate implied upfront % on uncapped upfront payments.">
+        <label class="checkbox-row" title="Hides unverified capped-notional UFRO prints (multi-clip outliers, low-confidence short-tenor near-coupon prints, and unanchored capped prints). Exact $5M/€5M clips verified against an anchor (ufro_capped_verified) remain promoted.">
           <input id="hideCappedUfro" type="checkbox" checked />
-          <span>Hide capped-notional UFRO prints <span class="info-pill" title="DTCC caps large block notionals (e.g. 5M+), which distorts implied upfront % when dividing uncapped upfront cash by a capped notional.">?</span></span>
+          <span>Hide unverified capped UFRO prints <span class="info-pill" title="Promotes verified exact-clip ($5M/€5M) capped UFRO prints inside the anchor band while hiding multi-clip block outliers, short-tenor near-coupon prints, and unanchored capped prints.">?</span></span>
         </label>
 
         <div class="field">

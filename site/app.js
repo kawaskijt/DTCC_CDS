@@ -234,7 +234,188 @@
   ];
   const DEFAULT_GROUPINGS = ["smart:core_ai"];
 
+  const PERF_WINDOWS = [
+    { key: "1D", label: "1D", days: 1 },
+    { key: "1W", label: "1W", days: 7 },
+    { key: "2W", label: "2W", days: 14 },
+    { key: "1M", label: "1M", days: 30 },
+    { key: "3M", label: "3M", days: 90 },
+    { key: "6M", label: "6M", days: 180 },
+    { key: "YTD", label: "YTD", days: 0 },
+    { key: "1Y", label: "1Y", days: 365 },
+    { key: "ALL", label: "All", days: -1 },
+  ];
+  const PERF_WINDOW_MAP = new Map(PERF_WINDOWS.map((w) => [w.key, w]));
+  const PERF_UNITS = [
+    { key: "%", label: "%" },
+    { key: "bps", label: "bps" },
+  ];
+  const PERF_PRESETS = [
+    { tenor: "5Y", window: "1M", unit: "%" },
+    { tenor: "5Y", window: "1W", unit: "bps" },
+    { tenor: "5Y", window: "3M", unit: "%" },
+    { tenor: "5Y", window: "1D", unit: "bps" },
+    { tenor: "1Y", window: "1M", unit: "bps" },
+    { tenor: "3Y", window: "1M", unit: "%" },
+    { tenor: "5Y", window: "6M", unit: "%" },
+    { tenor: "5Y", window: "1Y", unit: "%" },
+  ];
+  const TRASH_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.75A.75.75 0 0 1 6.75 2h2.5a.75.75 0 0 1 .75.75V4M12.5 4l-.6 9.1a1.2 1.2 0 0 1-1.2 1.15H5.3a1.2 1.2 0 0 1-1.2-1.15L3.5 4M6.5 7v4.2M9.5 7v4.2"/></svg>`;
+
+  function formatPerfLabel(p) {
+    const wLabel = PERF_WINDOW_MAP.get(p.window)?.label || p.window;
+    return `${p.tenor} ${wLabel} (${p.unit})`;
+  }
+
+  function normalizePerfCol(obj, fallbackId) {
+    if (!obj || typeof obj !== "object") return null;
+    const tenor = TENOR_ORDER.includes(obj.tenor) ? obj.tenor : "5Y";
+    const windowKey = PERF_WINDOW_MAP.has(obj.window) ? obj.window : "1M";
+    const unit = obj.unit === "bps" ? "bps" : "%";
+    const id = typeof obj.id === "string" && obj.id ? obj.id : fallbackId;
+    return { id, tenor, window: windowKey, unit };
+  }
+
+  function loadPerfCols(storageKey, defaults) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (Array.isArray(saved)) {
+        return saved
+          .map((item, i) => normalizePerfCol(item, `perf_${i}_${Date.now()}`))
+          .filter(Boolean);
+      }
+    } catch (_) {
+      // Fallback to defaults
+    }
+    return defaults.map((d) => ({ ...d }));
+  }
+
+  function savePerfCols(storageKey, arr) {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(arr));
+    } catch (_) {
+      // Ignore quota errors
+    }
+  }
+
+  function computePerfMetric(row, perfCol) {
+    if (!row || !perfCol) return null;
+    const series = row._tenorSeries?.[perfCol.tenor];
+    if (!series || !series.dates || series.dates.length < 2) return null;
+    const { dates, medians } = series;
+    const lastIdx = dates.length - 1;
+    const latestMed = medians[lastIdx];
+    const latestDate = dates[lastIdx];
+    if (!Number.isFinite(latestMed)) return null;
+
+    let baseIdx = -1;
+    const winKey = perfCol.window;
+    if (winKey === "1D") {
+      baseIdx = lastIdx - 1;
+    } else if (winKey === "ALL") {
+      baseIdx = 0;
+    } else if (winKey === "YTD") {
+      const targetMs = Date.UTC(Number(latestDate.slice(0, 4)), 0, 1);
+      const minMs = targetMs - 30 * 86400000;
+      const maxMs = targetMs + 21 * 86400000;
+      let bestDiff = Infinity;
+      for (let i = 0; i < lastIdx; i++) {
+        const dMs = Date.parse(`${dates[i]}T00:00:00Z`);
+        if (dMs < minMs || dMs > maxMs) continue;
+        const diff = Math.abs(dMs - targetMs);
+        if (diff < bestDiff || (diff === bestDiff && dMs <= targetMs)) {
+          bestDiff = diff;
+          baseIdx = i;
+        }
+      }
+    } else {
+      const wDef = PERF_WINDOW_MAP.get(winKey);
+      const days = wDef?.days || 30;
+      const latestMs = Date.parse(`${latestDate}T00:00:00Z`);
+      const targetMs = latestMs - days * 86400000;
+      const maxBefore = Math.max(14, Math.round(days * 0.4)) * 86400000;
+      const maxAfter = Math.max(2, Math.min(21, Math.round(days * 0.15))) * 86400000;
+      let bestDiff = Infinity;
+      for (let i = 0; i < lastIdx; i++) {
+        const dMs = Date.parse(`${dates[i]}T00:00:00Z`);
+        if (dMs < targetMs - maxBefore || dMs > targetMs + maxAfter) continue;
+        const diff = Math.abs(dMs - targetMs);
+        if (diff < bestDiff || (diff === bestDiff && dMs <= targetMs)) {
+          bestDiff = diff;
+          baseIdx = i;
+        }
+      }
+    }
+
+    if (baseIdx < 0 || baseIdx >= lastIdx) return null;
+    const baseMed = medians[baseIdx];
+    if (!Number.isFinite(baseMed)) return null;
+    const deltaBps = latestMed - baseMed;
+    const pctChg = baseMed > 0 ? ((latestMed - baseMed) / baseMed) * 100 : null;
+    const value = perfCol.unit === "%" ? pctChg : deltaBps;
+    if (value === null || !Number.isFinite(value)) return null;
+    return { value, deltaBps, pctChg, baseMed, latestMed, baseDate: dates[baseIdx], latestDate };
+  }
+
+  function renderPerfCellHtml(row, perfCol) {
+    const m = computePerfMetric(row, perfCol);
+    if (!m) return `<td class="num">—</td>`;
+    const isPct = perfCol.unit === "%";
+    const eps = 0.05;
+    const chgCls = m.value > eps ? "delta-up" : m.value < -eps ? "delta-down" : "delta-flat";
+    const sign = m.value >= 0 ? "+" : "";
+    const txt = isPct ? `${sign}${fmtNum(m.value, 1)}%` : `${sign}${fmtNum(m.value, 1)}`;
+    const pctTip = m.pctChg !== null && Number.isFinite(m.pctChg) ? ` (${m.pctChg >= 0 ? "+" : ""}${fmtNum(m.pctChg, 1)}%)` : "";
+    const tip = `${formatPerfLabel(perfCol)}: ${m.baseDate} (${fmtNum(m.baseMed, 1)} bps) → ${m.latestDate} (${fmtNum(m.latestMed, 1)} bps) · ${m.deltaBps >= 0 ? "+" : ""}${fmtNum(m.deltaBps, 1)} bps${pctTip}`;
+    return `<td class="num"><span class="card-delta ${chgCls}" title="${escapeHtml(tip)}">${escapeHtml(txt)}</span></td>`;
+  }
+
+  function renderPerfThHtml(c, target, arrow) {
+    return `<span class="perf-th-wrap"><span>${escapeHtml(c.label)}${arrow}</span><button type="button" class="perf-th-edit-btn" data-perf-edit-target="${escapeHtml(target)}" data-perf-edit-id="${escapeHtml(c.perf.id)}" title="Customize ${escapeHtml(c.label)}" aria-label="Customize ${escapeHtml(c.label)}">▾</button></span>`;
+  }
+
+  function renderPerfCardHtml(p, target) {
+    const tenorOpts = TENOR_ORDER.map(
+      (t) => `<option value="${escapeHtml(t)}"${p.tenor === t ? " selected" : ""}>${escapeHtml(t)}</option>`
+    ).join("");
+    const winOpts = PERF_WINDOWS.map(
+      (w) => `<option value="${escapeHtml(w.key)}"${p.window === w.key ? " selected" : ""}>${escapeHtml(w.label)}</option>`
+    ).join("");
+    const unitOpts = PERF_UNITS.map(
+      (u) => `<option value="${escapeHtml(u.key)}"${p.unit === u.key ? " selected" : ""}>${escapeHtml(u.label)}</option>`
+    ).join("");
+    return `<div class="perf-card" data-perf-card="${escapeHtml(p.id)}" data-perf-target="${escapeHtml(target)}">
+      <div class="perf-card-top">
+        <span class="perf-card-title-wrap">
+          <span class="perf-card-title">Performance</span>
+          <span class="perf-help-icon" title="Change in daily median spread for the selected Maturity over the selected lookback Window, expressed in % or bps. Red = wider (higher credit risk), Green = tighter.">?</span>
+        </span>
+        <button type="button" class="perf-delete-btn" data-perf-del="${escapeHtml(p.id)}" data-perf-target="${escapeHtml(target)}" title="Remove Performance column" aria-label="Remove ${escapeHtml(formatPerfLabel(p))}">${TRASH_SVG}</button>
+      </div>
+      <div class="perf-card-params">
+        <select class="perf-param-select" data-perf-field="tenor" data-perf-id="${escapeHtml(p.id)}" data-perf-target="${escapeHtml(target)}" aria-label="Maturity">${tenorOpts}</select>
+        <select class="perf-param-select" data-perf-field="window" data-perf-id="${escapeHtml(p.id)}" data-perf-target="${escapeHtml(target)}" aria-label="Performance window">${winOpts}</select>
+        <select class="perf-param-select" data-perf-field="unit" data-perf-id="${escapeHtml(p.id)}" data-perf-target="${escapeHtml(target)}" aria-label="Units">${unitOpts}</select>
+      </div>
+    </div>`;
+  }
+
+  function renderPerfSectionHtml(perfCols, target) {
+    const cardsHtml = perfCols.length
+      ? perfCols.map((p) => renderPerfCardHtml(p, target)).join("")
+      : `<div class="perf-empty-hint">No Performance columns added.</div>`;
+    return `<div class="perf-section">
+      <div class="perf-section-head">
+        <div class="groupings-category">Custom Performance</div>
+        <button type="button" class="perf-add-btn" data-perf-add="${escapeHtml(target)}">+ Performance</button>
+      </div>
+      ${cardsHtml}
+    </div>`;
+  }
+
   const WL_COLS_KEY = "dtcc_wl_cols_v4";
+  const WL_PERF_COLS_KEY = "dtcc_wl_perf_cols_v1";
+  const WL_DEFAULT_PERF_COLS = [];
   const WL_DEFAULT_COLS = ["theme", ...LIQUID_TENORS, "volumeM", "total_prints"];
   const WL_COL_GROUPS = [
     {
@@ -252,7 +433,6 @@
         { key: "tierRank", label: "Quality", num: false, kind: "tier" },
         { key: "recoveryPct", label: "Rec %", num: true, kind: "rec" },
         ...TENOR_ORDER.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, kind: "pd" })),
-        { key: "chg5y", label: "5Y 1D Chg", num: true, kind: "chg" },
         { key: "primary_source", label: "Primary Source", num: false, kind: "text" },
         { key: "last_trade_ts", label: "Last Trade", num: false, kind: "date" },
       ],
@@ -260,6 +440,40 @@
   ];
   const WL_COL_DEFS = WL_COL_GROUPS.flatMap((g) => g.cols);
   const WL_VALID_COL_KEYS = new Set(WL_COL_DEFS.map((c) => c.key));
+
+  const DB_SUM_COLS_KEY = "dtcc_db_sum_cols_v1";
+  const DB_PERF_COLS_KEY = "dtcc_db_perf_cols_v1";
+  const DB_DEFAULT_PERF_COLS = [
+    { id: "perf_db_5y_1d_bps", tenor: "5Y", window: "1D", unit: "bps" },
+  ];
+  const DB_SUM_COL_GROUPS = [
+    {
+      label: "Core Summary",
+      cols: [
+        { key: "theme", label: "Theme", num: false, kind: "theme" },
+        { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", kind: "flags", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
+        { key: "tierRank", label: "Quality", num: false, kind: "tier" },
+        { key: "volumeM", label: "Volume ($M)", num: true, kind: "vol" },
+        { key: "total_prints", label: "Prints", num: true, kind: "int" },
+        { key: "primary_source", label: "Primary Source", num: false, kind: "text" },
+        { key: "last_trade_ts", label: "Last Trade", num: false, kind: "date" },
+      ],
+    },
+    {
+      label: "Spread Tenors",
+      cols: TENOR_ORDER.map((t) => ({ key: t, label: `${t} bps`, num: true, kind: "spread", tenor: t })),
+    },
+    {
+      label: "Default Probabilities",
+      cols: [
+        { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
+        ...TENOR_ORDER.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, cls: "pd-col", kind: "pd", tenor: t })),
+      ],
+    },
+  ];
+  const DB_SUM_COL_DEFS = DB_SUM_COL_GROUPS.flatMap((g) => g.cols);
+  const DB_SUM_VALID_COL_KEYS = new Set(DB_SUM_COL_DEFS.map((c) => c.key));
+  const DB_SUM_DEFAULT_COLS = DB_SUM_COL_DEFS.map((c) => c.key);
 
   function loadWatchlistCols() {
     try {
@@ -282,6 +496,40 @@
     }
   }
 
+  function loadDbSumCols() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DB_SUM_COLS_KEY) || "null");
+      if (Array.isArray(saved)) {
+        const filtered = saved.filter((k) => DB_SUM_VALID_COL_KEYS.has(k));
+        if (filtered.length || saved.length === 0) return new Set(filtered);
+      }
+    } catch (_) {
+      // Fallback to defaults
+    }
+    return new Set(DB_SUM_DEFAULT_COLS);
+  }
+
+  function saveDbSumCols() {
+    try {
+      localStorage.setItem(DB_SUM_COLS_KEY, JSON.stringify([...state.dbSumCols]));
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function getPerfColsForTarget(target) {
+    return target === "wl" ? state.wlPerfCols : state.dbPerfCols;
+  }
+
+  function getPerfSortVal(row, sortKey, target) {
+    if (!row || !sortKey || !sortKey.startsWith("perf:")) return undefined;
+    const id = sortKey.slice(5);
+    const p = getPerfColsForTarget(target).find((x) => x.id === id);
+    if (!p) return null;
+    const m = computePerfMetric(row, p);
+    return m ? m.value : null;
+  }
+
   const state = {
     raw: null,
     rows: [],
@@ -294,8 +542,13 @@
     groupingSets: new Map(),
     groupingsOpen: false,
     wlCols: loadWatchlistCols(),
+    wlPerfCols: loadPerfCols(WL_PERF_COLS_KEY, WL_DEFAULT_PERF_COLS),
     wlSort: { col: "5Y", asc: false },
     wlColsOpen: false,
+    dbSumCols: loadDbSumCols(),
+    dbPerfCols: loadPerfCols(DB_PERF_COLS_KEY, DB_DEFAULT_PERF_COLS),
+    dbSumColsOpen: false,
+    perfPopover: null,
     selectedIssuers: new Set(),
     activeTab: "trends",
     theme: localStorage.getItem("dtcc_theme") || "dark",
@@ -530,6 +783,8 @@
       el("groupingsTrigger")?.setAttribute("aria-expanded", "false");
       el("wlColsMenu")?.classList.add("hidden");
       el("wlColsBtn")?.setAttribute("aria-expanded", "false");
+      el("perfEditPopover")?.classList.add("hidden");
+      state.perfPopover = null;
     }
   }
 
@@ -891,12 +1146,14 @@
     if (!listEl || !btnEl) return;
 
     const isDefault =
+      state.wlPerfCols.length === WL_DEFAULT_PERF_COLS.length &&
       state.wlCols.size === WL_DEFAULT_COLS.length &&
       WL_DEFAULT_COLS.every((k) => state.wlCols.has(k));
-    btnEl.textContent = isDefault ? "Columns ▾" : `Columns (${state.wlCols.size}) ▾`;
+    const totalCount = state.wlCols.size + state.wlPerfCols.length;
+    btnEl.textContent = isDefault ? "Columns ▾" : `Columns (${totalCount}) ▾`;
 
     const prevScroll = listEl.scrollTop;
-    const parts = [];
+    const parts = [renderPerfSectionHtml(state.wlPerfCols, "wl")];
     for (const grp of WL_COL_GROUPS) {
       parts.push(`<div class="groupings-category">${escapeHtml(grp.label)}</div>`);
       if (grp.label === "Core Columns") {
@@ -919,6 +1176,147 @@
     }
     listEl.innerHTML = parts.join("");
     listEl.scrollTop = prevScroll;
+  }
+
+  function setDbSumColsOpen(open) {
+    state.dbSumColsOpen = Boolean(open);
+    el("dbSumColsMenu")?.classList.toggle("hidden", !state.dbSumColsOpen);
+    el("dbSumColsBtn")?.setAttribute("aria-expanded", String(state.dbSumColsOpen));
+    if (state.dbSumColsOpen) renderDbSumColsMenu();
+  }
+
+  function renderDbSumColsMenu() {
+    const listEl = el("dbSumColsList");
+    const btnEl = el("dbSumColsBtn");
+    if (!btnEl) return;
+    const isDefault =
+      state.dbPerfCols.length === DB_DEFAULT_PERF_COLS.length &&
+      state.dbSumCols.size === DB_SUM_DEFAULT_COLS.length &&
+      DB_SUM_DEFAULT_COLS.every((k) => state.dbSumCols.has(k));
+    const totalCount = state.dbSumCols.size + state.dbPerfCols.length;
+    btnEl.textContent = isDefault ? "Columns ▾" : `Columns (${totalCount}) ▾`;
+    if (!listEl) return;
+
+    const prevScroll = listEl.scrollTop;
+    const parts = [renderPerfSectionHtml(state.dbPerfCols, "db")];
+    for (const grp of DB_SUM_COL_GROUPS) {
+      parts.push(`<div class="groupings-category">${escapeHtml(grp.label)}</div>`);
+      if (grp.label === "Core Summary") {
+        parts.push(`<label class="groupings-option wl-cols-locked" title="Watchlist and Issuer columns are always pinned">
+          <span class="groupings-opt-main">
+            <input type="checkbox" checked disabled />
+            <span class="groupings-opt-label">Watchlist &amp; Issuer (pinned)</span>
+          </span>
+        </label>`);
+      }
+      for (const c of grp.cols) {
+        const checked = state.dbSumCols.has(c.key) ? "checked" : "";
+        parts.push(`<label class="groupings-option">
+          <span class="groupings-opt-main">
+            <input type="checkbox" value="${escapeHtml(c.key)}" ${checked} />
+            <span class="groupings-opt-label">${escapeHtml(c.label)}</span>
+          </span>
+        </label>`);
+      }
+    }
+    listEl.innerHTML = parts.join("");
+    listEl.scrollTop = prevScroll;
+  }
+
+  function closePerfEditPopover() {
+    state.perfPopover = null;
+    el("perfEditPopover")?.classList.add("hidden");
+  }
+
+  function openPerfEditPopover(target, id, anchorEl) {
+    const pop = el("perfEditPopover");
+    if (!pop) return;
+    const p = getPerfColsForTarget(target).find((x) => x.id === id);
+    if (!p) {
+      closePerfEditPopover();
+      return;
+    }
+    state.perfPopover = { target, id };
+    pop.innerHTML = renderPerfCardHtml(p, target);
+    pop.classList.remove("hidden");
+    const rect = anchorEl.getBoundingClientRect();
+    const popW = pop.offsetWidth || 256;
+    const popH = pop.offsetHeight || 100;
+    const left = Math.min(Math.max(8, rect.left - popW / 2 + rect.width / 2), window.innerWidth - popW - 10);
+    let top = rect.bottom + 6;
+    if (top + popH > window.innerHeight - 10) {
+      top = Math.max(8, rect.top - popH - 6);
+    }
+    pop.style.left = `${left.toFixed(0)}px`;
+    pop.style.top = `${top.toFixed(0)}px`;
+  }
+
+  function addCustomPerfCol(target) {
+    const arr = target === "wl" ? state.wlPerfCols : state.dbPerfCols;
+    const existingSig = new Set(arr.map((x) => `${x.tenor}|${x.window}|${x.unit}`));
+    const preset =
+      PERF_PRESETS.find((pr) => !existingSig.has(`${pr.tenor}|${pr.window}|${pr.unit}`)) ||
+      { tenor: "5Y", window: "1M", unit: "%" };
+    const newCol = {
+      id: `perf_${target}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      tenor: preset.tenor,
+      window: preset.window,
+      unit: preset.unit,
+    };
+    arr.push(newCol);
+    if (target === "wl") {
+      savePerfCols(WL_PERF_COLS_KEY, arr);
+      renderWatchlistColsMenu();
+      renderWatchlistTable();
+    } else {
+      savePerfCols(DB_PERF_COLS_KEY, arr);
+      renderDbSumColsMenu();
+      renderDatabaseTable();
+    }
+  }
+
+  function updateCustomPerfCol(target, id, field, val) {
+    const arr = target === "wl" ? state.wlPerfCols : state.dbPerfCols;
+    const p = arr.find((x) => x.id === id);
+    if (!p) return;
+    if (field === "tenor" && TENOR_ORDER.includes(val)) p.tenor = val;
+    else if (field === "window" && PERF_WINDOW_MAP.has(val)) p.window = val;
+    else if (field === "unit" && (val === "%" || val === "bps")) p.unit = val;
+    else return;
+    if (target === "wl") {
+      savePerfCols(WL_PERF_COLS_KEY, arr);
+      renderWatchlistColsMenu();
+      renderWatchlistTable();
+    } else {
+      savePerfCols(DB_PERF_COLS_KEY, arr);
+      renderDbSumColsMenu();
+      renderDatabaseTable();
+    }
+    if (state.perfPopover && state.perfPopover.target === target && state.perfPopover.id === id) {
+      const pop = el("perfEditPopover");
+      if (pop && !pop.classList.contains("hidden")) {
+        pop.innerHTML = renderPerfCardHtml(p, target);
+      }
+    }
+  }
+
+  function deleteCustomPerfCol(target, id) {
+    if (target === "wl") {
+      state.wlPerfCols = state.wlPerfCols.filter((x) => x.id !== id);
+      savePerfCols(WL_PERF_COLS_KEY, state.wlPerfCols);
+      if (state.wlSort.col === `perf:${id}`) state.wlSort.col = "5Y";
+      renderWatchlistColsMenu();
+      renderWatchlistTable();
+    } else {
+      state.dbPerfCols = state.dbPerfCols.filter((x) => x.id !== id);
+      savePerfCols(DB_PERF_COLS_KEY, state.dbPerfCols);
+      if (state.dbSort.col === `perf:${id}`) state.dbSort.col = "5Y";
+      renderDbSumColsMenu();
+      renderDatabaseTable();
+    }
+    if (state.perfPopover && state.perfPopover.target === target && state.perfPopover.id === id) {
+      closePerfEditPopover();
+    }
   }
 
   function syncWatchlistFocusHighlight() {
@@ -966,19 +1364,35 @@
     }
     emptyEl.classList.add("hidden");
 
-    const cols = [
-      { key: "issuer", label: "Issuer", num: false, cls: "wl-issuer-col", kind: "issuer" },
-      ...WL_COL_DEFS.filter((c) => state.wlCols.has(c.key)),
-    ];
+    const activePerfCols = state.wlPerfCols.map((p) => ({
+      key: `perf:${p.id}`,
+      label: formatPerfLabel(p),
+      num: true,
+      kind: "perf",
+      perf: p,
+    }));
+    const activeWlDefs = WL_COL_DEFS.filter((c) => state.wlCols.has(c.key));
+    const wlColsOut = [{ key: "issuer", label: "Issuer", num: false, cls: "wl-issuer-col", kind: "issuer" }];
+    let insertedPerf = false;
+    for (const c of activeWlDefs) {
+      if (!insertedPerf && (c.key === "volumeM" || c.key === "total_prints" || c.key === "tierRank" || c.key === "primary_source" || c.key === "last_trade_ts")) {
+        wlColsOut.push(...activePerfCols);
+        insertedPerf = true;
+      }
+      wlColsOut.push(c);
+    }
+    if (!insertedPerf) wlColsOut.push(...activePerfCols);
+    const cols = wlColsOut;
 
     let sortCol = state.wlSort.col;
-    if (sortCol !== "issuer" && !state.wlCols.has(sortCol)) {
+    const isValidPerfSort = sortCol.startsWith("perf:") && state.wlPerfCols.some((p) => `perf:${p.id}` === sortCol);
+    if (sortCol !== "issuer" && !state.wlCols.has(sortCol) && !isValidPerfSort) {
       sortCol = state.wlCols.has("5Y") ? "5Y" : "issuer";
     }
 
     const sorted = [...wlRows].sort((a, b) => {
-      const va = a[sortCol];
-      const vb = b[sortCol];
+      const va = sortCol.startsWith("perf:") ? getPerfSortVal(a, sortCol, "wl") : a[sortCol];
+      const vb = sortCol.startsWith("perf:") ? getPerfSortVal(b, sortCol, "wl") : b[sortCol];
       const aNull = va === null || va === undefined || (typeof va === "number" && !Number.isFinite(va));
       const bNull = vb === null || vb === undefined || (typeof vb === "number" && !Number.isFinite(vb));
       if (aNull && bNull) return a.issuer.localeCompare(b.issuer);
@@ -995,7 +1409,8 @@
       .map((c) => {
         const arrow = sortCol === c.key ? (state.wlSort.asc ? " ▲" : " ▼") : "";
         const thCls = [c.num ? "num" : "", c.cls || ""].filter(Boolean).join(" ");
-        return `<th class="${thCls}" data-wlsort="${escapeHtml(c.key)}">${escapeHtml(c.label)}${arrow}</th>`;
+        const inner = c.kind === "perf" ? renderPerfThHtml(c, "wl", arrow) : `${escapeHtml(c.label)}${arrow}`;
+        return `<th class="${thCls}" data-wlsort="${escapeHtml(c.key)}">${inner}</th>`;
       })
       .join("")}</tr>`;
 
@@ -1039,12 +1454,8 @@
             const spKey = c.key.slice(3);
             return `<td class="num">${fmtPdCell(r[c.key], r[spKey])}</td>`;
           }
-          if (c.kind === "chg") {
-            const v = r.chg5y;
-            if (v === null || v === undefined || !Number.isFinite(v)) return `<td class="num">—</td>`;
-            const chgCls = v > 0.05 ? "delta-up" : v < -0.05 ? "delta-down" : "delta-flat";
-            const sign = v >= 0 ? "+" : "";
-            return `<td class="num"><span class="card-delta ${chgCls}">${sign}${fmtNum(v, 1)}</span></td>`;
+          if (c.kind === "perf") {
+            return renderPerfCellHtml(r, c.perf);
           }
           if (c.kind === "date") {
             return `<td>${escapeHtml(r.last_trade)}</td>`;
@@ -3286,6 +3697,7 @@
       }
       row.primary_source = sourceLabel(bestSrc);
 
+      row._tenorSeries = {};
       for (const t of availTenors) {
         const dm = acc.byTenorDate.get(t);
         if (!dm || dm.size === 0) {
@@ -3296,6 +3708,7 @@
         }
         const sortedDays = [...dm.keys()].sort();
         const dailyMedians = sortedDays.map((d) => median(dm.get(d)));
+        row._tenorSeries[t] = { dates: sortedDays, medians: dailyMedians };
         const latestMed = dailyMedians[dailyMedians.length - 1];
         row[t] = Number.isFinite(latestMed) ? Number(latestMed.toFixed(1)) : null;
         row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery);
@@ -3878,6 +4291,9 @@
     state.dbCollapsedGroups.clear();
     const isRaw = state.dbMode === "raw";
     syncDbGroupCheckboxes();
+    closePerfEditPopover();
+    if (isRaw && state.dbSumColsOpen) setDbSumColsOpen(false);
+    if (!isRaw && state.rawColsOpen) setRawColsOpen(false);
 
     const btnSum = el("dbModeSummaryBtn");
     const btnRaw = el("dbModeRawBtn");
@@ -4387,27 +4803,58 @@
     URL.revokeObjectURL(url);
   }
 
+  function getDbSummaryColumns(availTenors = state.dbTenors) {
+    const availSet = new Set(availTenors || []);
+    const activePerfCols = state.dbPerfCols.map((p) => ({
+      key: `perf:${p.id}`,
+      label: formatPerfLabel(p),
+      num: true,
+      kind: "perf",
+      perf: p,
+    }));
+    const orderedDefs = [
+      { key: "theme", label: "Theme", num: false, kind: "theme" },
+      { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", kind: "flags", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
+      { key: "tierRank", label: "Quality", num: false, kind: "tier" },
+      ...TENOR_ORDER.filter((t) => availSet.has(t)).map((t) => ({ key: t, label: `${t} bps`, num: true, kind: "spread", tenor: t })),
+      { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
+      ...TENOR_ORDER.filter((t) => availSet.has(t)).map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, cls: "pd-col", kind: "pd", tenor: t })),
+      { key: "volumeM", label: "Volume ($M)", num: true, kind: "vol" },
+      { key: "total_prints", label: "Prints", num: true, kind: "int" },
+      { key: "primary_source", label: "Primary Source", num: false, kind: "text" },
+      { key: "last_trade_ts", label: "Last Trade", num: false, kind: "date" },
+    ];
+    const cols = [
+      { key: "watched", label: "Watchlist", num: false, cls: "watch-col", kind: "watched" },
+      { key: "issuer", label: "Issuer", num: false, cls: "issuer-col", kind: "issuer" },
+    ];
+    let insertedPerf = false;
+    for (const c of orderedDefs) {
+      if (!state.dbSumCols.has(c.key)) continue;
+      if (!insertedPerf && (c.key === "volumeM" || c.key === "total_prints" || c.key === "primary_source" || c.key === "last_trade_ts")) {
+        cols.push(...activePerfCols);
+        insertedPerf = true;
+      }
+      cols.push(c);
+    }
+    if (!insertedPerf) cols.push(...activePerfCols);
+    return cols;
+  }
+
   function renderDatabaseTable() {
     const { dbFilteredRows, dbTenors, dbSort } = state;
-    const cols = [
-      { key: "watched", label: "Watchlist", num: false, cls: "watch-col" },
-      { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
-      { key: "theme", label: "Theme", num: false },
-      { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
-      { key: "tierRank", label: "Quality", num: false },
-      ...dbTenors.map((t) => ({ key: t, label: `${t} bps`, num: true, kind: "spread" })),
-      { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
-      ...dbTenors.map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, cls: "pd-col", kind: "pd" })),
-      { key: "chg5y", label: "5Y 1D Chg", num: true },
-      { key: "volumeM", label: "Volume ($M)", num: true },
-      { key: "total_prints", label: "Prints", num: true },
-      { key: "primary_source", label: "Primary Source", num: false },
-      { key: "last_trade_ts", label: "Last Trade", num: false },
-    ];
+    renderDbSumColsMenu();
+    const cols = getDbSummaryColumns(dbTenors);
+
+    const resolveSortVal = (row, colKey) => {
+      if (colKey === "watched") return state.selectedIssuers.has(row.issuer) ? 1 : 0;
+      if (colKey.startsWith("perf:")) return getPerfSortVal(row, colKey, "db");
+      return row[colKey];
+    };
 
     const sorted = [...dbFilteredRows].sort((a, b) => {
-      let va = dbSort.col === "watched" ? (state.selectedIssuers.has(a.issuer) ? 1 : 0) : a[dbSort.col];
-      let vb = dbSort.col === "watched" ? (state.selectedIssuers.has(b.issuer) ? 1 : 0) : b[dbSort.col];
+      const va = resolveSortVal(a, dbSort.col);
+      const vb = resolveSortVal(b, dbSort.col);
       const aNull = va === null || va === undefined || (typeof va === "number" && !Number.isFinite(va));
       const bNull = vb === null || vb === undefined || (typeof vb === "number" && !Number.isFinite(vb));
       if (aNull && bNull) return a.issuer.localeCompare(b.issuer);
@@ -4424,42 +4871,37 @@
 
     const renderSummaryRow = (r, isMember) => {
       const isWatched = state.selectedIssuers.has(r.issuer);
-
-      let chgCell = `<td class="num">—</td>`;
-      if (r.chg5y !== null && Number.isFinite(r.chg5y)) {
-        const chgCls = r.chg5y > 0.05 ? "delta-up" : r.chg5y < -0.05 ? "delta-down" : "delta-flat";
-        const sign = r.chg5y >= 0 ? "+" : "";
-        chgCell = `<td class="num"><span class="card-delta ${chgCls}">${sign}${fmtNum(r.chg5y, 1)}</span></td>`;
-      }
-
-      const volTxt = r.volumeM > 0 ? `$${fmtNum(r.volumeM, 1)}M${r.hasCapped ? "+" : ""}` : "—";
-
-      const spreadCells = dbTenors
-        .map((t) => `<td class="num">${r[t] !== null && r[t] !== undefined ? fmtNum(r[t], 1) : "—"}</td>`)
-        .join("");
-
-      const pdCells =
-        `<td class="num rec-col">${r.recoveryPct}%</td>` +
-        dbTenors.map((t) => `<td class="num pd-col">${fmtPdCell(r[`pd_${t}`], r[t])}</td>`).join("");
-
       const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)}bp` : "5Y: —";
       const pdVal = r["pd_5Y"] !== null && r["pd_5Y"] !== undefined ? ` · Def: ${fmtNum(r["pd_5Y"], 1)}%` : "";
       const trCls = [isWatched ? "is-watched" : "", isMember ? "db-entity-member-row" : ""].filter(Boolean).join(" ");
 
-      return `<tr class="${trCls}">
-        <td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>
-        <td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>
-        <td>${themeBadgeHtml(r)}</td>
-        <td class="ufro-flags-col">${ufroFlagsCellHtml(r)}</td>
-        <td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>
-        ${spreadCells}
-        ${pdCells}
-        ${chgCell}
-        <td class="num">${escapeHtml(volTxt)}</td>
-        <td class="num">${r.total_prints.toLocaleString()}</td>
-        <td>${escapeHtml(r.primary_source)}</td>
-        <td>${escapeHtml(r.last_trade)}</td>
-      </tr>`;
+      const cells = cols.map((c) => {
+        if (c.kind === "watched") {
+          return `<td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>`;
+        }
+        if (c.kind === "issuer") {
+          return `<td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>`;
+        }
+        if (c.kind === "theme") return `<td>${themeBadgeHtml(r)}</td>`;
+        if (c.kind === "flags") return `<td class="ufro-flags-col">${ufroFlagsCellHtml(r)}</td>`;
+        if (c.kind === "tier") return `<td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>`;
+        if (c.kind === "spread") {
+          return `<td class="num">${r[c.key] !== null && r[c.key] !== undefined ? fmtNum(r[c.key], 1) : "—"}</td>`;
+        }
+        if (c.kind === "rec") return `<td class="num rec-col">${r.recoveryPct}%</td>`;
+        if (c.kind === "pd") return `<td class="num pd-col">${fmtPdCell(r[c.key], r[c.tenor])}</td>`;
+        if (c.kind === "perf") return renderPerfCellHtml(r, c.perf);
+        if (c.kind === "vol") {
+          const volTxt = r.volumeM > 0 ? `$${fmtNum(r.volumeM, 1)}M${r.hasCapped ? "+" : ""}` : "—";
+          return `<td class="num">${escapeHtml(volTxt)}</td>`;
+        }
+        if (c.kind === "int") return `<td class="num">${r.total_prints.toLocaleString()}</td>`;
+        if (c.kind === "text") return `<td>${escapeHtml(r[c.key] ?? "—")}</td>`;
+        if (c.kind === "date") return `<td>${escapeHtml(r.last_trade)}</td>`;
+        return `<td>${escapeHtml(r[c.key] ?? "—")}</td>`;
+      }).join("");
+
+      return `<tr class="${trCls}">${cells}</tr>`;
     };
 
     const pageSize = Number(el("dbPageSize")?.value) || 0;
@@ -4488,6 +4930,8 @@
         const lblHtml =
           c.key === "watched"
             ? `<span class="desktop-inline">Watchlist</span><span class="mobile-inline" title="Watchlist">✓</span>${arrow}`
+            : c.kind === "perf"
+            ? renderPerfThHtml(c, "db", arrow)
             : `${escapeHtml(c.label)}${arrow}`;
         return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}"${c.title ? ` title="${escapeHtml(c.title)}"` : ""}>${lblHtml}</th>`;
       })
@@ -4518,6 +4962,7 @@
         if (dbSort.col === "total_prints") return cl.totalPrints;
         if (dbSort.col === "volumeM") return cl.totalVolM;
         if (dbSort.col === "watched") return cl.rows.some((r) => state.selectedIssuers.has(r.issuer)) ? 1 : 0;
+        if (dbSort.col.startsWith("perf:")) return getPerfSortVal(cl.rows[0], dbSort.col, "db");
         return cl.rows[0][dbSort.col];
       };
 
@@ -4596,40 +5041,32 @@
 
   function exportDatabaseCsv() {
     if (!state.dbFilteredRows.length) return;
-    const headers = [
-      "Watchlist",
-      "Issuer",
-      "Theme",
-      "Data Flags",
-      "Quality",
-      "Watchlist Group",
-      "Assumed Recovery (%)",
-      ...state.dbTenors.map((t) => `${t} Spread (bps)`),
-      ...state.dbTenors.map((t) => `${t} Inferred Default (%)`),
-      "5Y 1D Chg",
-      "Volume ($M)",
-      "Prints",
-      "Primary Source",
-      "Last Trade",
-    ];
+    const cols = getDbSummaryColumns(state.dbTenors);
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const headers = cols.map((c) => esc(c.label));
     const lines = [headers.join(",")];
     for (const r of state.dbFilteredRows) {
-      const vals = [
-        state.selectedIssuers.has(r.issuer) ? "Yes" : "No",
-        `"${String(r.issuer).replace(/"/g, '""')}"`,
-        `"${String(r.theme).replace(/"/g, '""')}"`,
-        `"${[r.hasAmbigUfro ? "Ambiguous UFRO" : "", r.hasCappedUfro ? "Capped UFRO" : "", r.hasBilateral ? "Bilateral" : "", r.hasChum ? "Chum Bucket" : ""].filter(Boolean).join(" + ")}"`,
-        `"${String(r.tier).replace(/"/g, '""')}"`,
-        `"${String(r.group).replace(/"/g, '""')}"`,
-        r.recoveryPct,
-        ...state.dbTenors.map((t) => (r[t] !== null && r[t] !== undefined ? r[t] : "")),
-        ...state.dbTenors.map((t) => (r[`pd_${t}`] !== null && r[`pd_${t}`] !== undefined ? r[`pd_${t}`] : "")),
-        r.chg5y !== null && r.chg5y !== undefined ? r.chg5y : "",
-        r.volumeM > 0 ? r.volumeM : "",
-        r.total_prints,
-        `"${String(r.primary_source).replace(/"/g, '""')}"`,
-        `"${r.last_trade}"`,
-      ];
+      const vals = cols.map((c) => {
+        if (c.kind === "watched") return state.selectedIssuers.has(r.issuer) ? "Yes" : "No";
+        if (c.kind === "issuer") return esc(r.issuer);
+        if (c.kind === "theme") return esc(r.theme);
+        if (c.kind === "flags") {
+          return esc([r.hasAmbigUfro ? "Ambiguous UFRO" : "", r.hasCappedUfro ? "Capped UFRO" : "", r.hasBilateral ? "Bilateral" : "", r.hasChum ? "Chum Bucket" : ""].filter(Boolean).join(" + "));
+        }
+        if (c.kind === "tier") return esc(r.tier);
+        if (c.kind === "spread") return r[c.key] !== null && r[c.key] !== undefined ? r[c.key] : "";
+        if (c.kind === "rec") return r.recoveryPct;
+        if (c.kind === "pd") return r[c.key] !== null && r[c.key] !== undefined ? r[c.key] : "";
+        if (c.kind === "perf") {
+          const m = computePerfMetric(r, c.perf);
+          return m ? Number(m.value.toFixed(2)) : "";
+        }
+        if (c.kind === "vol") return r.volumeM > 0 ? r.volumeM : "";
+        if (c.kind === "int") return r.total_prints;
+        if (c.kind === "text") return esc(r[c.key]);
+        if (c.kind === "date") return esc(r.last_trade);
+        return "";
+      });
       lines.push(vals.join(","));
     }
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -4961,6 +5398,37 @@
       setWlColsOpen(!state.wlColsOpen);
     });
     el("wlColsMenu").addEventListener("click", (ev) => ev.stopPropagation());
+    const bindPerfContainer = (container) => {
+      if (!container) return;
+      container.addEventListener("click", (ev) => {
+        const addBtn = ev.target.closest("button[data-perf-add]");
+        if (addBtn) {
+          ev.stopPropagation();
+          addCustomPerfCol(addBtn.getAttribute("data-perf-add"));
+          return;
+        }
+        const delBtn = ev.target.closest("button[data-perf-del]");
+        if (delBtn) {
+          ev.stopPropagation();
+          deleteCustomPerfCol(delBtn.getAttribute("data-perf-target"), delBtn.getAttribute("data-perf-del"));
+        }
+      });
+      container.addEventListener("change", (ev) => {
+        const sel = ev.target.closest("select[data-perf-field]");
+        if (!sel) return;
+        updateCustomPerfCol(
+          sel.getAttribute("data-perf-target"),
+          sel.getAttribute("data-perf-id"),
+          sel.getAttribute("data-perf-field"),
+          sel.value
+        );
+      });
+    };
+    bindPerfContainer(el("wlColsList"));
+    bindPerfContainer(el("dbSumColsList"));
+    bindPerfContainer(el("perfEditPopover"));
+    el("perfEditPopover")?.addEventListener("click", (ev) => ev.stopPropagation());
+
     el("wlColsList").addEventListener("change", (ev) => {
       const cb = ev.target.closest('input[type="checkbox"]');
       if (!cb || cb.disabled) return;
@@ -4971,11 +5439,26 @@
     });
     el("wlColsResetBtn").addEventListener("click", () => {
       state.wlCols = new Set(WL_DEFAULT_COLS);
+      state.wlPerfCols = WL_DEFAULT_PERF_COLS.map((d) => ({ ...d }));
       saveWatchlistCols();
+      savePerfCols(WL_PERF_COLS_KEY, state.wlPerfCols);
+      closePerfEditPopover();
       renderWatchlistControls();
     });
 
     el("watchlistTableHead").addEventListener("click", (ev) => {
+      const editBtn = ev.target.closest("button.perf-th-edit-btn[data-perf-edit-id]");
+      if (editBtn) {
+        ev.stopPropagation();
+        const t = editBtn.getAttribute("data-perf-edit-target");
+        const id = editBtn.getAttribute("data-perf-edit-id");
+        if (state.perfPopover && state.perfPopover.target === t && state.perfPopover.id === id) {
+          closePerfEditPopover();
+        } else {
+          openPerfEditPopover(t, id, editBtn);
+        }
+        return;
+      }
       const th = ev.target.closest("th[data-wlsort]");
       if (!th) return;
       const key = th.getAttribute("data-wlsort");
@@ -5078,6 +5561,12 @@
       }
       if (state.rawColsOpen && !ev.target.closest("#dbRawColsWrap")) {
         setRawColsOpen(false);
+      }
+      if (state.dbSumColsOpen && !ev.target.closest("#dbSumColsWrap")) {
+        setDbSumColsOpen(false);
+      }
+      if (state.perfPopover && !ev.target.closest("#perfEditPopover") && !ev.target.closest(".perf-th-edit-btn")) {
+        closePerfEditPopover();
       }
     });
 
@@ -5267,6 +5756,36 @@
         renderDatabaseView();
       });
     });
+    el("dbSumColsBtn")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setDbSumColsOpen(!state.dbSumColsOpen);
+    });
+    el("dbSumColsMenu")?.addEventListener("click", (ev) => ev.stopPropagation());
+    el("dbSumColsResetBtn")?.addEventListener("click", () => {
+      state.dbSumCols = new Set(DB_SUM_DEFAULT_COLS);
+      state.dbPerfCols = DB_DEFAULT_PERF_COLS.map((d) => ({ ...d }));
+      saveDbSumCols();
+      savePerfCols(DB_PERF_COLS_KEY, state.dbPerfCols);
+      closePerfEditPopover();
+      renderDbSumColsMenu();
+      if (state.dbMode === "summary") renderDatabaseTable();
+    });
+    el("dbSumColsAllBtn")?.addEventListener("click", () => {
+      state.dbSumCols = new Set(DB_SUM_COL_DEFS.map((c) => c.key));
+      saveDbSumCols();
+      renderDbSumColsMenu();
+      if (state.dbMode === "summary") renderDatabaseTable();
+    });
+    el("dbSumColsList")?.addEventListener("change", (ev) => {
+      const cb = ev.target.closest('input[type="checkbox"]');
+      if (!cb || cb.disabled) return;
+      if (cb.checked) state.dbSumCols.add(cb.value);
+      else state.dbSumCols.delete(cb.value);
+      saveDbSumCols();
+      renderDbSumColsMenu();
+      if (state.dbMode === "summary") renderDatabaseTable();
+    });
+
     el("dbRawColsBtn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       setRawColsOpen(!state.rawColsOpen);
@@ -5313,6 +5832,18 @@
       else renderDatabaseTable();
     });
     el("dbTableHead").addEventListener("click", (ev) => {
+      const editBtn = ev.target.closest("button.perf-th-edit-btn[data-perf-edit-id]");
+      if (editBtn) {
+        ev.stopPropagation();
+        const t = editBtn.getAttribute("data-perf-edit-target");
+        const id = editBtn.getAttribute("data-perf-edit-id");
+        if (state.perfPopover && state.perfPopover.target === t && state.perfPopover.id === id) {
+          closePerfEditPopover();
+        } else {
+          openPerfEditPopover(t, id, editBtn);
+        }
+        return;
+      }
       const th = ev.target.closest("th[data-dbsort]");
       if (!th) return;
       const key = th.getAttribute("data-dbsort");
@@ -5431,6 +5962,10 @@
         closeRefreshModal();
       } else if (state.dbOpenMenu) {
         setDbMultiOpen(null);
+      } else if (state.perfPopover) {
+        closePerfEditPopover();
+      } else if (state.dbSumColsOpen) {
+        setDbSumColsOpen(false);
       } else if (state.rawColsOpen) {
         setRawColsOpen(false);
       } else if (state.wlColsOpen) {

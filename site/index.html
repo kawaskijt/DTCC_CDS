@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv25" />
+  <link rel="stylesheet" href="styles.css?v=tv26" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv25" defer></script>
+  <script src="app.js?v=tv26" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -474,6 +474,16 @@
               <button id="dbPrevPage" class="btn-secondary" type="button">← Prev</button>
               <span id="dbPageInfo" class="page-info">Page 1 of 1</span>
               <button id="dbNextPage" class="btn-secondary" type="button">Next →</button>
+              <div class="wl-cols-wrap db-summary-only" id="dbSumColsWrap">
+                <button id="dbSumColsBtn" class="btn-secondary" type="button" aria-haspopup="true" aria-expanded="false" title="Show, hide, or add Performance columns">Columns ▾</button>
+                <div id="dbSumColsMenu" class="wl-cols-menu db-sum-cols-menu hidden" role="group" aria-label="Issuer Summary Columns">
+                  <div class="groupings-menu-actions">
+                    <button id="dbSumColsResetBtn" class="text-btn" type="button">Reset Default</button>
+                    <button id="dbSumColsAllBtn" class="text-btn" type="button">Show All</button>
+                  </div>
+                  <div id="dbSumColsList" class="wl-cols-list"></div>
+                </div>
+              </div>
               <div class="wl-cols-wrap db-raw-only hidden" id="dbRawColsWrap">
                 <button id="dbRawColsBtn" class="btn-secondary" type="button" aria-haspopup="true" aria-expanded="false" title="Show or hide native &amp; tool-derived columns">Columns ▾</button>
                 <div id="dbRawColsMenu" class="wl-cols-menu db-raw-cols-menu hidden" role="group" aria-label="Raw Prints Columns">
@@ -592,5 +602,6 @@
   </div>
 
   <div id="wlSpreadTooltip" class="wl-tooltip hidden" role="tooltip"></div>
+  <div id="perfEditPopover" class="perf-popover hidden" role="dialog" aria-label="Edit Performance Column"></div>
 </body>
 </html>

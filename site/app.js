@@ -370,8 +370,119 @@
     return `<td class="num"><span class="card-delta ${chgCls}" title="${escapeHtml(tip)}">${escapeHtml(txt)}</span></td>`;
   }
 
+  const PRINT_LOOKBACK_WINDOWS = [
+    { key: "1D", label: "1D", days: 0 },
+    { key: "7D", label: "7D", days: 7 },
+    { key: "14D", label: "14D", days: 14 },
+    { key: "30D", label: "30D", days: 30 },
+    { key: "60D", label: "60D", days: 60 },
+    { key: "90D", label: "90D", days: 90 },
+    { key: "180D", label: "180D", days: 180 },
+    { key: "YTD", label: "YTD", days: -2 },
+    { key: "1Y", label: "1Y", days: 365 },
+  ];
+  const PRINT_LOOKBACK_MAP = new Map(PRINT_LOOKBACK_WINDOWS.map((w) => [w.key, w]));
+  const PRINT_COL_PRESETS = [
+    { window: "30D", tenor: "ALL" },
+    { window: "7D", tenor: "ALL" },
+    { window: "90D", tenor: "ALL" },
+    { window: "1D", tenor: "ALL" },
+    { window: "30D", tenor: "5Y" },
+    { window: "14D", tenor: "ALL" },
+    { window: "1Y", tenor: "ALL" },
+  ];
+
+  function getDatasetMaxDate() {
+    return (
+      (state.raw?.dates && state.raw.dates.length
+        ? state.raw.dates[state.raw.dates.length - 1]
+        : state.raw?.meta?.max_date || "") || ""
+    );
+  }
+
+  function getPrintsWindowCutoff(windowKey) {
+    if (!windowKey || !PRINT_LOOKBACK_MAP.has(windowKey)) return "";
+    const maxDate = getDatasetMaxDate();
+    if (!maxDate) return "";
+    if (windowKey === "1D") return maxDate;
+    if (windowKey === "YTD") return `${maxDate.slice(0, 4)}-01-01`;
+    const days = PRINT_LOOKBACK_MAP.get(windowKey)?.days || 30;
+    return new Date(Date.parse(`${maxDate}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10);
+  }
+
+  function formatPrintColLabel(p) {
+    const wLabel = PRINT_LOOKBACK_MAP.get(p.window)?.label || p.window;
+    if (!p.tenor || p.tenor === "ALL") return `Prints (${wLabel})`;
+    return `${p.tenor} Prints (${wLabel})`;
+  }
+
+  function normalizePrintCol(obj, fallbackId) {
+    if (!obj || typeof obj !== "object") return null;
+    const windowKey = PRINT_LOOKBACK_MAP.has(obj.window) ? obj.window : "30D";
+    const tenor = obj.tenor && TENOR_ORDER.includes(obj.tenor) ? obj.tenor : "ALL";
+    const id = typeof obj.id === "string" && obj.id ? obj.id : fallbackId;
+    return { id, window: windowKey, tenor };
+  }
+
+  function loadPrintCols(storageKey, defaults) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (Array.isArray(saved)) {
+        return saved
+          .map((item, i) => normalizePrintCol(item, `prints_${i}_${Date.now()}`))
+          .filter(Boolean);
+      }
+    } catch (_) {
+      // Fallback to defaults
+    }
+    return defaults.map((d) => ({ ...d }));
+  }
+
+  function savePrintCols(storageKey, arr) {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(arr));
+    } catch (_) {
+      // Ignore quota errors
+    }
+  }
+
+  function countPrintsInWindow(row, windowKey, tenor = "ALL") {
+    if (!row) return 0;
+    const isSpecificTenor = Boolean(tenor && tenor !== "ALL");
+    if (!windowKey) {
+      if (!isSpecificTenor) return row.total_prints || 0;
+      const srcAll = row._tenorPrintDays?.[tenor];
+      if (!srcAll || !srcAll.counts || !srcAll.counts.length) return 0;
+      let total = 0;
+      for (let i = 0; i < srcAll.counts.length; i++) total += srcAll.counts[i];
+      return total;
+    }
+    const cutoff = getPrintsWindowCutoff(windowKey);
+    const src = isSpecificTenor ? row._tenorPrintDays?.[tenor] : row._printDays;
+    if (!src || !src.dates || !src.dates.length) return 0;
+    let total = 0;
+    for (let i = 0; i < src.dates.length; i++) {
+      if (!cutoff || src.dates[i] >= cutoff) total += src.counts[i];
+    }
+    return total;
+  }
+
+  function renderPrintCellHtml(row, printCol) {
+    const cnt = countPrintsInWindow(row, printCol.window, printCol.tenor);
+    const cutoff = getPrintsWindowCutoff(printCol.window);
+    const rangeTxt = printCol.window === "1D" ? `on ${cutoff || "latest day"}` : `since ${cutoff || "start"}`;
+    const tenTxt = printCol.tenor && printCol.tenor !== "ALL" ? printCol.tenor : "All Tenors";
+    const tip = `${formatPrintColLabel(printCol)}: ${cnt.toLocaleString()} ${cnt === 1 ? "print" : "prints"} ${rangeTxt} (${tenTxt})`;
+    const inner = cnt === 0 ? `<span class="text-muted">0</span>` : cnt.toLocaleString();
+    return `<td class="num" title="${escapeHtml(tip)}">${inner}</td>`;
+  }
+
   function renderPerfThHtml(c, target, arrow) {
-    return `<span class="perf-th-wrap"><span>${escapeHtml(c.label)}${arrow}</span><button type="button" class="perf-th-edit-btn" data-perf-edit-target="${escapeHtml(target)}" data-perf-edit-id="${escapeHtml(c.perf.id)}" title="Customize ${escapeHtml(c.label)}" aria-label="Customize ${escapeHtml(c.label)}">▾</button></span>`;
+    return `<span class="perf-th-wrap"><span>${escapeHtml(c.label)}${arrow}</span><button type="button" class="perf-th-edit-btn" data-custom-edit-kind="perf" data-perf-edit-target="${escapeHtml(target)}" data-perf-edit-id="${escapeHtml(c.perf.id)}" title="Customize ${escapeHtml(c.label)}" aria-label="Customize ${escapeHtml(c.label)}">▾</button></span>`;
+  }
+
+  function renderPrintThHtml(c, target, arrow) {
+    return `<span class="perf-th-wrap"><span>${escapeHtml(c.label)}${arrow}</span><button type="button" class="perf-th-edit-btn" data-custom-edit-kind="prints" data-perf-edit-target="${escapeHtml(target)}" data-perf-edit-id="${escapeHtml(c.printCol.id)}" title="Customize ${escapeHtml(c.label)}" aria-label="Customize ${escapeHtml(c.label)}">▾</button></span>`;
   }
 
   function renderPerfCardHtml(p, target) {
@@ -400,14 +511,46 @@
     </div>`;
   }
 
-  function renderPerfSectionHtml(perfCols, target) {
-    const cardsHtml = perfCols.length
-      ? perfCols.map((p) => renderPerfCardHtml(p, target)).join("")
-      : `<div class="perf-empty-hint">No Performance columns added.</div>`;
+  function renderPrintColCardHtml(p, target) {
+    const winOpts = PRINT_LOOKBACK_WINDOWS.map(
+      (w) => `<option value="${escapeHtml(w.key)}"${p.window === w.key ? " selected" : ""}>${escapeHtml(w.label)}</option>`
+    ).join("");
+    const tenorOpts = [
+      `<option value="ALL"${!p.tenor || p.tenor === "ALL" ? " selected" : ""}>All Tenors</option>`,
+      ...TENOR_ORDER.map(
+        (t) => `<option value="${escapeHtml(t)}"${p.tenor === t ? " selected" : ""}>${escapeHtml(t)}</option>`
+      ),
+    ].join("");
+    return `<div class="perf-card" data-print-card="${escapeHtml(p.id)}" data-print-target="${escapeHtml(target)}">
+      <div class="perf-card-top">
+        <span class="perf-card-title-wrap">
+          <span class="perf-card-title">Prints</span>
+          <span class="perf-help-icon" title="Count of prints within the selected Lookback Window (anchored to the latest dataset date), optionally filtered to a specific Maturity.">?</span>
+        </span>
+        <button type="button" class="perf-delete-btn" data-print-del="${escapeHtml(p.id)}" data-print-target="${escapeHtml(target)}" title="Remove Prints column" aria-label="Remove ${escapeHtml(formatPrintColLabel(p))}">${TRASH_SVG}</button>
+      </div>
+      <div class="perf-card-params">
+        <select class="perf-param-select" data-print-field="window" data-print-id="${escapeHtml(p.id)}" data-print-target="${escapeHtml(target)}" aria-label="Lookback window">${winOpts}</select>
+        <select class="perf-param-select" data-print-field="tenor" data-print-id="${escapeHtml(p.id)}" data-print-target="${escapeHtml(target)}" aria-label="Maturity filter">${tenorOpts}</select>
+      </div>
+    </div>`;
+  }
+
+  function renderCustomColsSectionHtml(perfCols, printCols, target) {
+    const cards = [
+      ...perfCols.map((p) => renderPerfCardHtml(p, target)),
+      ...printCols.map((p) => renderPrintColCardHtml(p, target)),
+    ];
+    const cardsHtml = cards.length
+      ? cards.join("")
+      : `<div class="perf-empty-hint">No custom columns added.</div>`;
     return `<div class="perf-section">
       <div class="perf-section-head">
-        <div class="groupings-category">Custom Performance</div>
-        <button type="button" class="perf-add-btn" data-perf-add="${escapeHtml(target)}">+ Performance</button>
+        <div class="groupings-category">Custom Columns</div>
+        <div class="perf-add-group">
+          <button type="button" class="perf-add-btn" data-perf-add="${escapeHtml(target)}">+ Performance</button>
+          <button type="button" class="perf-add-btn" data-print-add="${escapeHtml(target)}">+ Prints</button>
+        </div>
       </div>
       ${cardsHtml}
     </div>`;
@@ -416,6 +559,8 @@
   const WL_COLS_KEY = "dtcc_wl_cols_v4";
   const WL_PERF_COLS_KEY = "dtcc_wl_perf_cols_v1";
   const WL_DEFAULT_PERF_COLS = [];
+  const WL_PRINT_COLS_KEY = "dtcc_wl_print_cols_v1";
+  const WL_DEFAULT_PRINT_COLS = [];
   const WL_DEFAULT_COLS = ["theme", ...LIQUID_TENORS, "volumeM", "total_prints"];
   const WL_COL_GROUPS = [
     {
@@ -446,6 +591,8 @@
   const DB_DEFAULT_PERF_COLS = [
     { id: "perf_db_5y_1d_bps", tenor: "5Y", window: "1D", unit: "bps" },
   ];
+  const DB_PRINT_COLS_KEY = "dtcc_db_print_cols_v1";
+  const DB_DEFAULT_PRINT_COLS = [];
   const DB_SUM_COL_GROUPS = [
     {
       label: "Core Summary",
@@ -530,6 +677,18 @@
     return m ? m.value : null;
   }
 
+  function getPrintColsForTarget(target) {
+    return target === "wl" ? state.wlPrintCols : state.dbPrintCols;
+  }
+
+  function getPrintSortVal(row, sortKey, target) {
+    if (!row || !sortKey || !sortKey.startsWith("prints:")) return undefined;
+    const id = sortKey.slice(7);
+    const p = getPrintColsForTarget(target).find((x) => x.id === id);
+    if (!p) return 0;
+    return countPrintsInWindow(row, p.window, p.tenor);
+  }
+
   const state = {
     raw: null,
     rows: [],
@@ -543,10 +702,12 @@
     groupingsOpen: false,
     wlCols: loadWatchlistCols(),
     wlPerfCols: loadPerfCols(WL_PERF_COLS_KEY, WL_DEFAULT_PERF_COLS),
+    wlPrintCols: loadPrintCols(WL_PRINT_COLS_KEY, WL_DEFAULT_PRINT_COLS),
     wlSort: { col: "5Y", asc: false },
     wlColsOpen: false,
     dbSumCols: loadDbSumCols(),
     dbPerfCols: loadPerfCols(DB_PERF_COLS_KEY, DB_DEFAULT_PERF_COLS),
+    dbPrintCols: loadPrintCols(DB_PRINT_COLS_KEY, DB_DEFAULT_PRINT_COLS),
     dbSumColsOpen: false,
     perfPopover: null,
     selectedIssuers: new Set(),
@@ -1147,13 +1308,14 @@
 
     const isDefault =
       state.wlPerfCols.length === WL_DEFAULT_PERF_COLS.length &&
+      state.wlPrintCols.length === WL_DEFAULT_PRINT_COLS.length &&
       state.wlCols.size === WL_DEFAULT_COLS.length &&
       WL_DEFAULT_COLS.every((k) => state.wlCols.has(k));
-    const totalCount = state.wlCols.size + state.wlPerfCols.length;
+    const totalCount = state.wlCols.size + state.wlPerfCols.length + state.wlPrintCols.length;
     btnEl.textContent = isDefault ? "Columns ▾" : `Columns (${totalCount}) ▾`;
 
     const prevScroll = listEl.scrollTop;
-    const parts = [renderPerfSectionHtml(state.wlPerfCols, "wl")];
+    const parts = [renderCustomColsSectionHtml(state.wlPerfCols, state.wlPrintCols, "wl")];
     for (const grp of WL_COL_GROUPS) {
       parts.push(`<div class="groupings-category">${escapeHtml(grp.label)}</div>`);
       if (grp.label === "Core Columns") {
@@ -1191,14 +1353,15 @@
     if (!btnEl) return;
     const isDefault =
       state.dbPerfCols.length === DB_DEFAULT_PERF_COLS.length &&
+      state.dbPrintCols.length === DB_DEFAULT_PRINT_COLS.length &&
       state.dbSumCols.size === DB_SUM_DEFAULT_COLS.length &&
       DB_SUM_DEFAULT_COLS.every((k) => state.dbSumCols.has(k));
-    const totalCount = state.dbSumCols.size + state.dbPerfCols.length;
+    const totalCount = state.dbSumCols.size + state.dbPerfCols.length + state.dbPrintCols.length;
     btnEl.textContent = isDefault ? "Columns ▾" : `Columns (${totalCount}) ▾`;
     if (!listEl) return;
 
     const prevScroll = listEl.scrollTop;
-    const parts = [renderPerfSectionHtml(state.dbPerfCols, "db")];
+    const parts = [renderCustomColsSectionHtml(state.dbPerfCols, state.dbPrintCols, "db")];
     for (const grp of DB_SUM_COL_GROUPS) {
       parts.push(`<div class="groupings-category">${escapeHtml(grp.label)}</div>`);
       if (grp.label === "Core Summary") {
@@ -1228,16 +1391,18 @@
     el("perfEditPopover")?.classList.add("hidden");
   }
 
-  function openPerfEditPopover(target, id, anchorEl) {
+  function openPerfEditPopover(target, id, anchorEl, kind = "perf") {
     const pop = el("perfEditPopover");
     if (!pop) return;
-    const p = getPerfColsForTarget(target).find((x) => x.id === id);
-    if (!p) {
+    const isPrints = kind === "prints";
+    const item = (isPrints ? getPrintColsForTarget(target) : getPerfColsForTarget(target)).find((x) => x.id === id);
+    if (!item) {
       closePerfEditPopover();
       return;
     }
-    state.perfPopover = { target, id };
-    pop.innerHTML = renderPerfCardHtml(p, target);
+    state.perfPopover = { target, id, kind: isPrints ? "prints" : "perf" };
+    pop.setAttribute("aria-label", isPrints ? "Edit Prints Column" : "Edit Performance Column");
+    pop.innerHTML = isPrints ? renderPrintColCardHtml(item, target) : renderPerfCardHtml(item, target);
     pop.classList.remove("hidden");
     const rect = anchorEl.getBoundingClientRect();
     const popW = pop.offsetWidth || 256;
@@ -1292,7 +1457,12 @@
       renderDbSumColsMenu();
       renderDatabaseTable();
     }
-    if (state.perfPopover && state.perfPopover.target === target && state.perfPopover.id === id) {
+    if (
+      state.perfPopover &&
+      state.perfPopover.kind === "perf" &&
+      state.perfPopover.target === target &&
+      state.perfPopover.id === id
+    ) {
       const pop = el("perfEditPopover");
       if (pop && !pop.classList.contains("hidden")) {
         pop.innerHTML = renderPerfCardHtml(p, target);
@@ -1314,7 +1484,88 @@
       renderDbSumColsMenu();
       renderDatabaseTable();
     }
-    if (state.perfPopover && state.perfPopover.target === target && state.perfPopover.id === id) {
+    if (
+      state.perfPopover &&
+      state.perfPopover.kind === "perf" &&
+      state.perfPopover.target === target &&
+      state.perfPopover.id === id
+    ) {
+      closePerfEditPopover();
+    }
+  }
+
+  function addCustomPrintCol(target) {
+    const arr = target === "wl" ? state.wlPrintCols : state.dbPrintCols;
+    const existingSig = new Set(arr.map((x) => `${x.window}|${x.tenor || "ALL"}`));
+    const preset =
+      PRINT_COL_PRESETS.find((pr) => !existingSig.has(`${pr.window}|${pr.tenor}`)) ||
+      { window: "30D", tenor: "ALL" };
+    const newCol = {
+      id: `prints_${target}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      window: preset.window,
+      tenor: preset.tenor,
+    };
+    arr.push(newCol);
+    if (target === "wl") {
+      savePrintCols(WL_PRINT_COLS_KEY, arr);
+      renderWatchlistColsMenu();
+      renderWatchlistTable();
+    } else {
+      savePrintCols(DB_PRINT_COLS_KEY, arr);
+      renderDbSumColsMenu();
+      renderDatabaseTable();
+    }
+  }
+
+  function updateCustomPrintCol(target, id, field, val) {
+    const arr = target === "wl" ? state.wlPrintCols : state.dbPrintCols;
+    const p = arr.find((x) => x.id === id);
+    if (!p) return;
+    if (field === "window" && PRINT_LOOKBACK_MAP.has(val)) p.window = val;
+    else if (field === "tenor" && (val === "ALL" || TENOR_ORDER.includes(val))) p.tenor = val;
+    else return;
+    if (target === "wl") {
+      savePrintCols(WL_PRINT_COLS_KEY, arr);
+      renderWatchlistColsMenu();
+      renderWatchlistTable();
+    } else {
+      savePrintCols(DB_PRINT_COLS_KEY, arr);
+      renderDbSumColsMenu();
+      renderDatabaseTable();
+    }
+    if (
+      state.perfPopover &&
+      state.perfPopover.kind === "prints" &&
+      state.perfPopover.target === target &&
+      state.perfPopover.id === id
+    ) {
+      const pop = el("perfEditPopover");
+      if (pop && !pop.classList.contains("hidden")) {
+        pop.innerHTML = renderPrintColCardHtml(p, target);
+      }
+    }
+  }
+
+  function deleteCustomPrintCol(target, id) {
+    if (target === "wl") {
+      state.wlPrintCols = state.wlPrintCols.filter((x) => x.id !== id);
+      savePrintCols(WL_PRINT_COLS_KEY, state.wlPrintCols);
+      if (state.wlSort.col === `prints:${id}`) state.wlSort.col = "5Y";
+      renderWatchlistColsMenu();
+      renderWatchlistTable();
+    } else {
+      state.dbPrintCols = state.dbPrintCols.filter((x) => x.id !== id);
+      savePrintCols(DB_PRINT_COLS_KEY, state.dbPrintCols);
+      if (state.dbSort.col === `prints:${id}`) state.dbSort.col = "5Y";
+      renderDbSumColsMenu();
+      renderDatabaseTable();
+    }
+    if (
+      state.perfPopover &&
+      state.perfPopover.kind === "prints" &&
+      state.perfPopover.target === target &&
+      state.perfPopover.id === id
+    ) {
       closePerfEditPopover();
     }
   }
@@ -1371,28 +1622,50 @@
       kind: "perf",
       perf: p,
     }));
+    const activePrintCols = state.wlPrintCols.map((p) => ({
+      key: `prints:${p.id}`,
+      label: formatPrintColLabel(p),
+      num: true,
+      kind: "prints",
+      printCol: p,
+    }));
     const activeWlDefs = WL_COL_DEFS.filter((c) => state.wlCols.has(c.key));
     const wlColsOut = [{ key: "issuer", label: "Issuer", num: false, cls: "wl-issuer-col", kind: "issuer" }];
     let insertedPerf = false;
+    let insertedPrints = false;
     for (const c of activeWlDefs) {
       if (!insertedPerf && (c.key === "volumeM" || c.key === "total_prints" || c.key === "tierRank" || c.key === "primary_source" || c.key === "last_trade_ts")) {
         wlColsOut.push(...activePerfCols);
         insertedPerf = true;
       }
       wlColsOut.push(c);
+      if (c.key === "total_prints") {
+        wlColsOut.push(...activePrintCols);
+        insertedPrints = true;
+      }
     }
     if (!insertedPerf) wlColsOut.push(...activePerfCols);
+    if (!insertedPrints) wlColsOut.push(...activePrintCols);
     const cols = wlColsOut;
 
     let sortCol = state.wlSort.col;
     const isValidPerfSort = sortCol.startsWith("perf:") && state.wlPerfCols.some((p) => `perf:${p.id}` === sortCol);
-    if (sortCol !== "issuer" && !state.wlCols.has(sortCol) && !isValidPerfSort) {
+    const isValidPrintSort = sortCol.startsWith("prints:") && state.wlPrintCols.some((p) => `prints:${p.id}` === sortCol);
+    if (sortCol !== "issuer" && !state.wlCols.has(sortCol) && !isValidPerfSort && !isValidPrintSort) {
       sortCol = state.wlCols.has("5Y") ? "5Y" : "issuer";
     }
 
     const sorted = [...wlRows].sort((a, b) => {
-      const va = sortCol.startsWith("perf:") ? getPerfSortVal(a, sortCol, "wl") : a[sortCol];
-      const vb = sortCol.startsWith("perf:") ? getPerfSortVal(b, sortCol, "wl") : b[sortCol];
+      const va = sortCol.startsWith("perf:")
+        ? getPerfSortVal(a, sortCol, "wl")
+        : sortCol.startsWith("prints:")
+        ? getPrintSortVal(a, sortCol, "wl")
+        : a[sortCol];
+      const vb = sortCol.startsWith("perf:")
+        ? getPerfSortVal(b, sortCol, "wl")
+        : sortCol.startsWith("prints:")
+        ? getPrintSortVal(b, sortCol, "wl")
+        : b[sortCol];
       const aNull = va === null || va === undefined || (typeof va === "number" && !Number.isFinite(va));
       const bNull = vb === null || vb === undefined || (typeof vb === "number" && !Number.isFinite(vb));
       if (aNull && bNull) return a.issuer.localeCompare(b.issuer);
@@ -1409,7 +1682,12 @@
       .map((c) => {
         const arrow = sortCol === c.key ? (state.wlSort.asc ? " ▲" : " ▼") : "";
         const thCls = [c.num ? "num" : "", c.cls || ""].filter(Boolean).join(" ");
-        const inner = c.kind === "perf" ? renderPerfThHtml(c, "wl", arrow) : `${escapeHtml(c.label)}${arrow}`;
+        const inner =
+          c.kind === "perf"
+            ? renderPerfThHtml(c, "wl", arrow)
+            : c.kind === "prints"
+            ? renderPrintThHtml(c, "wl", arrow)
+            : `${escapeHtml(c.label)}${arrow}`;
         return `<th class="${thCls}" data-wlsort="${escapeHtml(c.key)}">${inner}</th>`;
       })
       .join("")}</tr>`;
@@ -1456,6 +1734,9 @@
           }
           if (c.kind === "perf") {
             return renderPerfCellHtml(r, c.perf);
+          }
+          if (c.kind === "prints") {
+            return renderPrintCellHtml(r, c.printCol);
           }
           if (c.kind === "date") {
             return `<td>${escapeHtml(r.last_trade)}</td>`;
@@ -3510,6 +3791,12 @@
     clearBtn?.classList.toggle("hidden", !hasVal);
   }
 
+  function syncMinPrintsWindowUi() {
+    const sel = el("dbMinPrintsWindow");
+    if (!sel) return;
+    sel.classList.toggle("has-selection", Boolean(sel.value));
+  }
+
   function getDbFilters() {
     const maxRaw = (el("dbMaxSpread")?.value || "").trim();
     const maxParsed = maxRaw !== "" ? Number(maxRaw) : 0;
@@ -3526,6 +3813,7 @@
       reportedSince,
       actionFilter: el("dbRawAction")?.value || "all",
       minPrints: Math.max(1, Number(el("dbMinPrints")?.value) || 1),
+      minPrintsWindow: el("dbMinPrintsWindow")?.value || "",
     };
   }
 
@@ -3599,6 +3887,8 @@
         acc = {
           byTenorDate: new Map(),
           byTenorLastTs: new Map(),
+          byDateCount: new Map(),
+          byTenorDateCount: new Map(),
           lastTs: -Infinity,
           lastSpread: null,
           lastTenor: null,
@@ -3614,6 +3904,18 @@
         byIssuer.set(r.issuer, acc);
       }
       acc.count += 1;
+      const dKey = r.date || r.reportDate || "";
+      if (dKey) {
+        acc.byDateCount.set(dKey, (acc.byDateCount.get(dKey) || 0) + 1);
+        if (TENOR_ORDER.includes(r.tenor)) {
+          let td = acc.byTenorDateCount.get(r.tenor);
+          if (!td) {
+            td = new Map();
+            acc.byTenorDateCount.set(r.tenor, td);
+          }
+          td.set(dKey, (td.get(dKey) || 0) + 1);
+        }
+      }
       if (r.notionalM && r.notionalM > 0) acc.volumeM += r.notionalM;
       if (r.isCapped) acc.hasCapped = true;
       if (r.source === "ufro_ambiguous") acc.ambigUfroCount += 1;
@@ -3696,6 +3998,20 @@
         }
       }
       row.primary_source = sourceLabel(bestSrc);
+
+      const printDates = [...acc.byDateCount.keys()].sort();
+      row._printDays = {
+        dates: printDates,
+        counts: printDates.map((d) => acc.byDateCount.get(d)),
+      };
+      row._tenorPrintDays = {};
+      for (const [t, td] of acc.byTenorDateCount.entries()) {
+        const tDates = [...td.keys()].sort();
+        row._tenorPrintDays[t] = {
+          dates: tDates,
+          counts: tDates.map((d) => td.get(d)),
+        };
+      }
 
       row._tenorSeries = {};
       for (const t of availTenors) {
@@ -4350,7 +4666,10 @@
 
     const filtered = state.dbAllRows.filter((r) => {
       if (dbf.searchQ && !r.issuer.toLowerCase().includes(dbf.searchQ)) return false;
-      if (r.total_prints < dbf.minPrints) return false;
+      const printCount = dbf.minPrintsWindow
+        ? countPrintsInWindow(r, dbf.minPrintsWindow, "ALL")
+        : r.total_prints;
+      if (printCount < dbf.minPrints) return false;
       if (!matchesDbIssuerFilters(r.issuer, r.tierKey, dbf)) return false;
       return true;
     });
@@ -4812,6 +5131,13 @@
       kind: "perf",
       perf: p,
     }));
+    const activePrintCols = state.dbPrintCols.map((p) => ({
+      key: `prints:${p.id}`,
+      label: formatPrintColLabel(p),
+      num: true,
+      kind: "prints",
+      printCol: p,
+    }));
     const orderedDefs = [
       { key: "theme", label: "Theme", num: false, kind: "theme" },
       { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", kind: "flags", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
@@ -4829,6 +5155,7 @@
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col", kind: "issuer" },
     ];
     let insertedPerf = false;
+    let insertedPrints = false;
     for (const c of orderedDefs) {
       if (!state.dbSumCols.has(c.key)) continue;
       if (!insertedPerf && (c.key === "volumeM" || c.key === "total_prints" || c.key === "primary_source" || c.key === "last_trade_ts")) {
@@ -4836,8 +5163,13 @@
         insertedPerf = true;
       }
       cols.push(c);
+      if (c.key === "total_prints") {
+        cols.push(...activePrintCols);
+        insertedPrints = true;
+      }
     }
     if (!insertedPerf) cols.push(...activePerfCols);
+    if (!insertedPrints) cols.push(...activePrintCols);
     return cols;
   }
 
@@ -4849,6 +5181,7 @@
     const resolveSortVal = (row, colKey) => {
       if (colKey === "watched") return state.selectedIssuers.has(row.issuer) ? 1 : 0;
       if (colKey.startsWith("perf:")) return getPerfSortVal(row, colKey, "db");
+      if (colKey.startsWith("prints:")) return getPrintSortVal(row, colKey, "db");
       return row[colKey];
     };
 
@@ -4891,6 +5224,7 @@
         if (c.kind === "rec") return `<td class="num rec-col">${r.recoveryPct}%</td>`;
         if (c.kind === "pd") return `<td class="num pd-col">${fmtPdCell(r[c.key], r[c.tenor])}</td>`;
         if (c.kind === "perf") return renderPerfCellHtml(r, c.perf);
+        if (c.kind === "prints") return renderPrintCellHtml(r, c.printCol);
         if (c.kind === "vol") {
           const volTxt = r.volumeM > 0 ? `$${fmtNum(r.volumeM, 1)}M${r.hasCapped ? "+" : ""}` : "—";
           return `<td class="num">${escapeHtml(volTxt)}</td>`;
@@ -4932,6 +5266,8 @@
             ? `<span class="desktop-inline">Watchlist</span><span class="mobile-inline" title="Watchlist">✓</span>${arrow}`
             : c.kind === "perf"
             ? renderPerfThHtml(c, "db", arrow)
+            : c.kind === "prints"
+            ? renderPrintThHtml(c, "db", arrow)
             : `${escapeHtml(c.label)}${arrow}`;
         return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}"${c.title ? ` title="${escapeHtml(c.title)}"` : ""}>${lblHtml}</th>`;
       })
@@ -4963,6 +5299,9 @@
         if (dbSort.col === "volumeM") return cl.totalVolM;
         if (dbSort.col === "watched") return cl.rows.some((r) => state.selectedIssuers.has(r.issuer)) ? 1 : 0;
         if (dbSort.col.startsWith("perf:")) return getPerfSortVal(cl.rows[0], dbSort.col, "db");
+        if (dbSort.col.startsWith("prints:")) {
+          return cl.rows.reduce((sum, r) => sum + getPrintSortVal(r, dbSort.col, "db"), 0);
+        }
         return cl.rows[0][dbSort.col];
       };
 
@@ -5060,6 +5399,9 @@
         if (c.kind === "perf") {
           const m = computePerfMetric(r, c.perf);
           return m ? Number(m.value.toFixed(2)) : "";
+        }
+        if (c.kind === "prints") {
+          return countPrintsInWindow(r, c.printCol.window, c.printCol.tenor);
         }
         if (c.kind === "vol") return r.volumeM > 0 ? r.volumeM : "";
         if (c.kind === "int") return r.total_prints;
@@ -5407,21 +5749,44 @@
           addCustomPerfCol(addBtn.getAttribute("data-perf-add"));
           return;
         }
+        const addPrintBtn = ev.target.closest("button[data-print-add]");
+        if (addPrintBtn) {
+          ev.stopPropagation();
+          addCustomPrintCol(addPrintBtn.getAttribute("data-print-add"));
+          return;
+        }
         const delBtn = ev.target.closest("button[data-perf-del]");
         if (delBtn) {
           ev.stopPropagation();
           deleteCustomPerfCol(delBtn.getAttribute("data-perf-target"), delBtn.getAttribute("data-perf-del"));
+          return;
+        }
+        const delPrintBtn = ev.target.closest("button[data-print-del]");
+        if (delPrintBtn) {
+          ev.stopPropagation();
+          deleteCustomPrintCol(delPrintBtn.getAttribute("data-print-target"), delPrintBtn.getAttribute("data-print-del"));
         }
       });
       container.addEventListener("change", (ev) => {
         const sel = ev.target.closest("select[data-perf-field]");
-        if (!sel) return;
-        updateCustomPerfCol(
-          sel.getAttribute("data-perf-target"),
-          sel.getAttribute("data-perf-id"),
-          sel.getAttribute("data-perf-field"),
-          sel.value
-        );
+        if (sel) {
+          updateCustomPerfCol(
+            sel.getAttribute("data-perf-target"),
+            sel.getAttribute("data-perf-id"),
+            sel.getAttribute("data-perf-field"),
+            sel.value
+          );
+          return;
+        }
+        const pSel = ev.target.closest("select[data-print-field]");
+        if (pSel) {
+          updateCustomPrintCol(
+            pSel.getAttribute("data-print-target"),
+            pSel.getAttribute("data-print-id"),
+            pSel.getAttribute("data-print-field"),
+            pSel.value
+          );
+        }
       });
     };
     bindPerfContainer(el("wlColsList"));
@@ -5440,8 +5805,10 @@
     el("wlColsResetBtn").addEventListener("click", () => {
       state.wlCols = new Set(WL_DEFAULT_COLS);
       state.wlPerfCols = WL_DEFAULT_PERF_COLS.map((d) => ({ ...d }));
+      state.wlPrintCols = WL_DEFAULT_PRINT_COLS.map((d) => ({ ...d }));
       saveWatchlistCols();
       savePerfCols(WL_PERF_COLS_KEY, state.wlPerfCols);
+      savePrintCols(WL_PRINT_COLS_KEY, state.wlPrintCols);
       closePerfEditPopover();
       renderWatchlistControls();
     });
@@ -5452,10 +5819,16 @@
         ev.stopPropagation();
         const t = editBtn.getAttribute("data-perf-edit-target");
         const id = editBtn.getAttribute("data-perf-edit-id");
-        if (state.perfPopover && state.perfPopover.target === t && state.perfPopover.id === id) {
+        const kind = editBtn.getAttribute("data-custom-edit-kind") || "perf";
+        if (
+          state.perfPopover &&
+          state.perfPopover.target === t &&
+          state.perfPopover.id === id &&
+          state.perfPopover.kind === kind
+        ) {
           closePerfEditPopover();
         } else {
-          openPerfEditPopover(t, id, editBtn);
+          openPerfEditPopover(t, id, editBtn, kind);
         }
         return;
       }
@@ -5764,8 +6137,10 @@
     el("dbSumColsResetBtn")?.addEventListener("click", () => {
       state.dbSumCols = new Set(DB_SUM_DEFAULT_COLS);
       state.dbPerfCols = DB_DEFAULT_PERF_COLS.map((d) => ({ ...d }));
+      state.dbPrintCols = DB_DEFAULT_PRINT_COLS.map((d) => ({ ...d }));
       saveDbSumCols();
       savePerfCols(DB_PERF_COLS_KEY, state.dbPerfCols);
+      savePrintCols(DB_PRINT_COLS_KEY, state.dbPrintCols);
       closePerfEditPopover();
       renderDbSumColsMenu();
       if (state.dbMode === "summary") renderDatabaseTable();
@@ -5813,6 +6188,15 @@
       renderRawColsMenu();
       if (state.dbMode === "raw") renderRawDatabaseTable();
     });
+    el("dbMinPrints")?.addEventListener("input", () => {
+      state.dbPage = 1;
+      renderDatabaseView();
+    });
+    el("dbMinPrintsWindow")?.addEventListener("change", () => {
+      syncMinPrintsWindowUi();
+      state.dbPage = 1;
+      renderDatabaseView();
+    });
     for (const id of ["dbMinPrints", "dbPageSize", "dbMaxSpread", "dbRawAction"]) {
       el(id)?.addEventListener("change", () => {
         state.dbPage = 1;
@@ -5837,10 +6221,16 @@
         ev.stopPropagation();
         const t = editBtn.getAttribute("data-perf-edit-target");
         const id = editBtn.getAttribute("data-perf-edit-id");
-        if (state.perfPopover && state.perfPopover.target === t && state.perfPopover.id === id) {
+        const kind = editBtn.getAttribute("data-custom-edit-kind") || "perf";
+        if (
+          state.perfPopover &&
+          state.perfPopover.target === t &&
+          state.perfPopover.id === id &&
+          state.perfPopover.kind === kind
+        ) {
           closePerfEditPopover();
         } else {
-          openPerfEditPopover(t, id, editBtn);
+          openPerfEditPopover(t, id, editBtn, kind);
         }
         return;
       }

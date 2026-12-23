@@ -683,7 +683,7 @@ html, body {
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
-  width: 272px;
+  width: 286px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -695,7 +695,7 @@ html, body {
 }
 
 .db-sum-cols-menu {
-  width: 292px;
+  width: 298px;
   right: 0;
   left: auto;
   z-index: 65;
@@ -711,25 +711,33 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.4rem;
   padding: 0.42rem 0.65rem 0.25rem;
 }
 
 .perf-section-head .groupings-category {
   padding: 0;
   margin: 0;
+  white-space: nowrap;
+}
+
+.perf-add-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  flex-shrink: 0;
 }
 
 .perf-add-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.22rem;
-  padding: 0.2rem 0.52rem;
+  gap: 0.2rem;
+  padding: 0.2rem 0.42rem;
   border-radius: 5px;
   border: 1px solid var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 0.72rem;
+  font-size: 0.69rem;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -2299,6 +2307,28 @@ tbody tr.is-watched:hover {
 
 .db-controls {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.db-min-prints-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.db-min-prints-row input[type="number"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.db-min-prints-row select {
+  flex: 0 0 auto;
+  width: 98px;
+  padding-left: 0.48rem;
+  padding-right: 0.38rem;
+}
+
+.db-min-prints-row select.has-selection {
+  border-color: var(--accent);
 }
 
 @media (max-width: 1180px) {

@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv26" />
+  <link rel="stylesheet" href="styles.css?v=tv27" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv26" defer></script>
+  <script src="app.js?v=tv27" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -372,7 +372,21 @@
           </div>
           <div class="field db-summary-only">
             <label for="dbMinPrints">Min Prints</label>
-            <input id="dbMinPrints" type="number" min="1" max="500" step="1" value="1" />
+            <div class="db-min-prints-row">
+              <input id="dbMinPrints" type="number" min="1" max="500" step="1" value="1" />
+              <select id="dbMinPrintsWindow" aria-label="Min Prints Lookback Window" title="Optional lookback window for Min Prints filter">
+                <option value="" selected>All Time</option>
+                <option value="1D">1D</option>
+                <option value="7D">7D</option>
+                <option value="14D">14D</option>
+                <option value="30D">30D</option>
+                <option value="60D">60D</option>
+                <option value="90D">90D</option>
+                <option value="180D">180D</option>
+                <option value="YTD">YTD</option>
+                <option value="1Y">1Y</option>
+              </select>
+            </div>
           </div>
           <div class="field db-raw-only hidden">
             <label for="dbRawAction">Action Type</label>

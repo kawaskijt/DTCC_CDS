@@ -5,8 +5,10 @@ on:
     branches:
       - main
   schedule:
-    # Twice daily on weekdays (13:00 UTC / ~8-9am ET and 23:00 UTC / ~6-7pm ET)
-    - cron: "0 13,23 * * 1-5"
+    # Hourly intraday slice refresh Mon-Fri (gated below to 5:15 AM - 4:15 PM ET year-round)
+    - cron: "15 9-21 * * 1-5"
+    # Twice-daily cumulative EOD + rolling archive update (1:30/2:30 AM ET pre-market & 6:30/7:30 PM ET post-close)
+    - cron: "30 6,23 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -35,22 +37,52 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.schedule_gate.outputs.should_run }}
     steps:
+      - name: Determine schedule mode (DST-safe ET market hours gate)
+        id: schedule_gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_EXPR: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          if [ "${EVENT_NAME}" = "schedule" ] && [ "${SCHEDULE_EXPR}" = "15 9-21 * * 1-5" ]; then
+            HOUR_ET=$(TZ="America/New_York" date +%-H)
+            if [ "${HOUR_ET}" -ge 5 ] && [ "${HOUR_ET}" -le 16 ]; then
+              echo "Hourly ET intraday slice gate PASSED (hour=${HOUR_ET} ET)."
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              echo "effective_mode=slices" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping DST buffer hour (hour=${HOUR_ET} ET outside 5-16 ET)."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "effective_mode=skip" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Running standard mode (${EVENT_NAME}, schedule='${SCHEDULE_EXPR}', input='${INPUT_MODE:-auto}')."
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "effective_mode=${INPUT_MODE:-auto}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout repository
+        if: steps.schedule_gate.outputs.should_run == 'true'
         uses: actions/checkout@v4
 
       - name: Set up Python 3.12
+        if: steps.schedule_gate.outputs.should_run == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install Python dependencies
+        if: steps.schedule_gate.outputs.should_run == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Restore cached DTCC ZIP and intraday slice archives
+        if: steps.schedule_gate.outputs.should_run == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -62,6 +94,7 @@ jobs:
             dtcc-zips-
 
       - name: Download rolling Parquet archive from GitHub Releases
+        if: steps.schedule_gate.outputs.should_run == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -71,11 +104,12 @@ jobs:
             --dir cache/archive || echo "No existing data-archive release found; will run full 366d backfill."
 
       - name: Fetch DTCC SEC reports and build dashboard JSON
+        if: steps.schedule_gate.outputs.should_run == 'true'
         env:
-          INPUT_MODE: ${{ inputs.mode }}
+          EFFECTIVE_MODE: ${{ steps.schedule_gate.outputs.effective_mode }}
           INPUT_DAYS_BACK: ${{ inputs.days_back }}
         run: |
-          if [ "${INPUT_MODE}" = "slices" ] && [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
+          if [ "${EFFECTIVE_MODE}" = "slices" ] && [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
             echo "Running fast intraday slice refresh..."
             python scripts/build_data.py \
               --slices-only \
@@ -109,11 +143,12 @@ jobs:
           fi
 
       - name: Verify generated dashboard dataset
+        if: steps.schedule_gate.outputs.should_run == 'true'
         run: |
           python -c "import json, os; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; r = json.load(open('site/data/raw_prints.json')); assert r['meta']['total_prints'] > 0, 'Empty raw dataset'; raw_mb = os.path.getsize('site/data/raw_prints.json') / (1024*1024); print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'], 'report_range:', d['meta'].get('report_min_date'), '..', d['meta'].get('report_max_date'), 'slices:', d['meta'].get('slice_count', 0), 'raw_prints_mb:', round(raw_mb, 2))"
 
       - name: Publish updated rolling archive to GitHub Release data-archive
-        if: env.SHOULD_UPLOAD_ARCHIVE == 'true'
+        if: steps.schedule_gate.outputs.should_run == 'true' && env.SHOULD_UPLOAD_ARCHIVE == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -127,6 +162,7 @@ jobs:
           fi
 
       - name: Stamp cache-busting asset versions
+        if: steps.schedule_gate.outputs.should_run == 'true'
         run: |
           python - <<'EOF'
           import os, pathlib, re
@@ -146,15 +182,18 @@ jobs:
           EOF
 
       - name: Setup Pages
+        if: steps.schedule_gate.outputs.should_run == 'true'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
+        if: steps.schedule_gate.outputs.should_run == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
   deploy:
     needs: build
+    if: needs.build.outputs.should_deploy == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

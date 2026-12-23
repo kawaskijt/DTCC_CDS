@@ -5469,6 +5469,10 @@
   }
 
   let refreshInFlight = false;
+  let lastDataEtag = "";
+  let lastDataModified = "";
+  let lastAutoCheckAt = 0;
+  const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
   function showRefreshModalMsg(msg, isInfo = false) {
     const box = el("refreshModalMsg");
@@ -5504,12 +5508,45 @@
   async function reloadDatasetFromServer() {
     const resp = await fetch(`data/cds_data.json?t=${Date.now()}`, { cache: "no-store" });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    lastDataEtag = resp.headers.get("etag") || "";
+    lastDataModified = resp.headers.get("last-modified") || "";
     const json = await resp.json();
     state.rawPrints = null;
     state.rawPrintsPromise = null;
     unpackDataset(json);
     renderActiveView();
     return json;
+  }
+
+  async function checkForServerDatasetUpdate() {
+    if (document.hidden || refreshInFlight || !state.raw) return;
+    lastAutoCheckAt = Date.now();
+    try {
+      const head = await fetch("data/cds_data.json", { method: "HEAD", cache: "no-store" });
+      if (!head.ok) return;
+      const etag = head.headers.get("etag") || "";
+      const mod = head.headers.get("last-modified") || "";
+      const hasHeaders = Boolean(etag || mod);
+      if (hasHeaders && etag === lastDataEtag && mod === lastDataModified) {
+        return;
+      }
+      const prevGen = state.raw?.meta?.generated_at || "";
+      const resp = await fetch(`data/cds_data.json?t=${Date.now()}`, { cache: "no-store" });
+      if (!resp.ok) return;
+      const nextEtag = resp.headers.get("etag") || "";
+      const nextMod = resp.headers.get("last-modified") || "";
+      const json = await resp.json();
+      lastDataEtag = nextEtag;
+      lastDataModified = nextMod;
+      if (json?.meta?.generated_at && json.meta.generated_at !== prevGen) {
+        state.rawPrints = null;
+        state.rawPrintsPromise = null;
+        unpackDataset(json);
+        renderActiveView();
+      }
+    } catch (_) {
+      // Silently ignore transient network errors during background polling
+    }
   }
 
   function sleep(ms) {
@@ -5634,6 +5671,9 @@
     try {
       const resp = await fetch("data/cds_data.json", { cache: "no-store" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      lastDataEtag = resp.headers.get("etag") || "";
+      lastDataModified = resp.headers.get("last-modified") || "";
+      lastAutoCheckAt = Date.now();
       const json = await resp.json();
       unpackDataset(json);
       renderActiveView();
@@ -5643,6 +5683,13 @@
       banner.textContent = `Could not load DTCC CDS dataset (data/cds_data.json): ${err.message}. Run scripts/build_data.py or trigger the GitHub Actions workflow.`;
       banner.classList.remove("hidden");
     }
+
+    setInterval(checkForServerDatasetUpdate, AUTO_CHECK_INTERVAL_MS);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && Date.now() - lastAutoCheckAt >= AUTO_CHECK_INTERVAL_MS) {
+        checkForServerDatasetUpdate();
+      }
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);

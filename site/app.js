@@ -568,7 +568,7 @@
       cols: [
         { key: "theme", label: "Theme", num: false, kind: "theme", cls: "wl-theme-col" },
         ...TENOR_ORDER.map((t) => ({ key: t, label: t, num: true, kind: "tenor_spread", tenor: t })),
-        { key: "volumeM", label: "Volume ($)", num: true, kind: "vol" },
+        { key: "volumeM", label: "Volume ($)", num: true, kind: "vol", title: "Cumulative notional volume converted to USD" },
         { key: "total_prints", label: "Prints", num: true, kind: "int" },
       ],
     },
@@ -600,7 +600,7 @@
         { key: "theme", label: "Theme", num: false, kind: "theme" },
         { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", kind: "flags", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
         { key: "tierRank", label: "Quality", num: false, kind: "tier" },
-        { key: "volumeM", label: "Volume ($M)", num: true, kind: "vol" },
+        { key: "volumeM", label: "Volume ($M)", num: true, kind: "vol", title: "Cumulative notional volume converted to USD ($M)" },
         { key: "total_prints", label: "Prints", num: true, kind: "int" },
         { key: "primary_source", label: "Primary Source", num: false, kind: "text" },
         { key: "last_trade_ts", label: "Last Trade", num: false, kind: "date" },
@@ -1688,7 +1688,7 @@
             : c.kind === "prints"
             ? renderPrintThHtml(c, "wl", arrow)
             : `${escapeHtml(c.label)}${arrow}`;
-        return `<th class="${thCls}" data-wlsort="${escapeHtml(c.key)}">${inner}</th>`;
+        return `<th class="${thCls}" data-wlsort="${escapeHtml(c.key)}"${c.title ? ` title="${escapeHtml(c.title)}"` : ""}>${inner}</th>`;
       })
       .join("")}</tr>`;
 
@@ -4091,6 +4091,7 @@
     { key: "coupon_bps", label: "Fixed Rate / Coupon (bps)", kind: "num", num: true, dec: 1 },
     { key: "notional_raw", label: "Notional Amount (Raw)", kind: "dict", num: true },
     { key: "notional_ccy", label: "Notional Ccy", kind: "dict" },
+    { key: "notional_usd_m", label: "Notional USD ($M)", kind: "num", num: true, dec: 3, derived: true },
     { key: "other_pmt", label: "Other Payment Amt", kind: "num", num: true, dec: 2 },
     { key: "other_pmt_type", label: "Other Pmt Type", kind: "dict" },
     { key: "other_pmt_ccy", label: "Other Pmt Ccy", kind: "dict" },
@@ -4351,6 +4352,7 @@
       capped_notional_basis: zeros(),
       notional_raw: new Array(n),
       notional_ccy: zeros(),
+      notional_usd_m: nulls(),
       other_pmt_type: zeros(),
       other_pmt_ccy: zeros(),
       spread_unit: zeros(),
@@ -4388,6 +4390,7 @@
       cols.notional_raw[i] = intern(dicts.notional_raw, notMap, notStr);
       cols.exec_ts[i] = r.ts;
       cols.par_spread_bps[i] = r.spread;
+      cols.notional_usd_m[i] = r.notionalM && r.notionalM > 0 ? r.notionalM : null;
       cols.coupon_bps[i] = r.coupon;
       cols.is_capped[i] = r.isCapped ? 1 : 0;
     }
@@ -5145,7 +5148,7 @@
       ...TENOR_ORDER.filter((t) => availSet.has(t)).map((t) => ({ key: t, label: `${t} bps`, num: true, kind: "spread", tenor: t })),
       { key: "recoveryPct", label: "Rec %", num: true, cls: "rec-col", kind: "rec" },
       ...TENOR_ORDER.filter((t) => availSet.has(t)).map((t) => ({ key: `pd_${t}`, label: `${t} Def %`, num: true, cls: "pd-col", kind: "pd", tenor: t })),
-      { key: "volumeM", label: "Volume ($M)", num: true, kind: "vol" },
+      { key: "volumeM", label: "Volume ($M)", num: true, kind: "vol", title: "Cumulative notional volume converted to USD ($M)" },
       { key: "total_prints", label: "Prints", num: true, kind: "int" },
       { key: "primary_source", label: "Primary Source", num: false, kind: "text" },
       { key: "last_trade_ts", label: "Last Trade", num: false, kind: "date" },

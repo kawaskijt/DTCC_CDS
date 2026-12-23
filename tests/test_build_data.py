@@ -18,6 +18,7 @@ from build_data import (
     bucket_tenor,
     clean_issuer_name,
     compute_isda_accrued_pct,
+    compute_notional_usd,
     export_dashboard_json,
     export_raw_prints_json,
     main,
@@ -632,7 +633,7 @@ def test_portfolio_burst_notation3_bps_and_currency_mismatch(tmp_path: Path):
             "Spread-Leg 1": "60.56",
             "Spread notation-Leg 1": "3",
         },
-        # 5: Cross-currency UFRO (EUR notional vs USD other payment) -> not priced
+        # 5: Cross-currency UFRO with unknown currency (EUR notional vs ZZZ other payment) -> not priced
         {
             "Underlying Asset Name": "Issuer Delta",
             "UPI FISN": "NA/CDS Corp SN Sr",
@@ -646,7 +647,7 @@ def test_portfolio_burst_notation3_bps_and_currency_mismatch(tmp_path: Path):
             "Fixed rate-Leg 1": "0.01",
             "Other payment amount": "200000.00",
             "Other payment type": "UFRO",
-            "Other payment currency": "USD",
+            "Other payment currency": "ZZZ",
         },
     ]
     pd.DataFrame(rows).to_csv(csv_path, index=False)
@@ -2100,3 +2101,277 @@ def test_capped_ufro_tiered_classification_and_eur_clip(tmp_path: Path):
     raw_out = export_raw_prints_json(df, tmp_path / "raw_prints.json")
     assert "exact_5m_fingerprint" in raw_out["cols"]
     assert "capped_notional_basis" in raw_out["dicts"]
+
+
+def test_fx_conversion_jpy_eur_idr_and_unknown_ccy(tmp_path: Path):
+    """DTCC $5M-cap-implied FX converts JPY, EUR, and IDR accurately; unknown ccy becomes null."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        # JPY capped at 800,000,000+ => implied 1 JPY = 5M / 800M = 0.00625 USD ($5.0M)
+        {
+            "Underlying Asset Name": "SoftBank Group Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "FX_JPY_CAP",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T11:00:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "800,000,000+",
+            "Notional currency-Leg 1": "JPY",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.05",
+            "Spread notation-Leg 1": "3",
+        },
+        # JPY uncapped 400,000,000 => uses implied 0.00625 => $2.5M
+        {
+            "Underlying Asset Name": "SoftBank Group Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "FX_JPY_UNCAP",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T11:05:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "400,000,000",
+            "Notional currency-Leg 1": "JPY",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.05",
+            "Spread notation-Leg 1": "3",
+        },
+        # EUR capped at 4,605,499+ => implied $5.0M
+        {
+            "Underlying Asset Name": "EuroFx AG",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "FX_EUR_CAP",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T11:10:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "4,605,499+",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.015",
+            "Spread notation-Leg 1": "3",
+        },
+        # IDR capped at 90,744,101,633+ => implied $5.0M (never $90.7B!)
+        {
+            "Underlying Asset Name": "IndoTest Tbk",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "FX_IDR_CAP",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T11:15:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "90,744,101,633+",
+            "Notional currency-Leg 1": "IDR",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.02",
+            "Spread notation-Leg 1": "3",
+        },
+        # GBP uncapped (no capped print) => falls back to spot FX (1.27 => $2.54M)
+        {
+            "Underlying Asset Name": "BritTest PLC",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "FX_GBP_FB",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T11:20:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "GBP",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.01",
+            "Spread notation-Leg 1": "3",
+        },
+        # Unknown currency uncapped => notional_usd_m must be None (never treated as USD)
+        {
+            "Underlying Asset Name": "ExoticTest Co",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "FX_UNK",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T11:25:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Notional currency-Leg 1": "ZZZ",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.015",
+            "Spread notation-Leg 1": "3",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs(
+        [csv_path],
+        ice_priors={},
+        fx_rates_to_usd={"USD": 1.0, "GBP": 1.27, "JPY": 0.0064, "EUR": 1.08, "IDR": 0.000062},
+    )
+    by_id = df.set_index("dissem_id")
+    assert np.isclose(by_id.loc["FX_JPY_CAP", "notional_usd"], 5_000_000.0, rtol=1e-4)
+    assert np.isclose(by_id.loc["FX_JPY_UNCAP", "notional_usd"], 2_500_000.0, rtol=1e-4)
+    assert np.isclose(by_id.loc["FX_EUR_CAP", "notional_usd"], 5_000_000.0, rtol=1e-4)
+    assert np.isclose(by_id.loc["FX_IDR_CAP", "notional_usd"], 5_000_000.0, rtol=1e-4)
+    assert np.isclose(by_id.loc["FX_GBP_FB", "notional_usd"], 2_540_000.0, rtol=1e-4)
+    assert np.isnan(by_id.loc["FX_UNK", "notional_usd"])
+
+    dash = export_dashboard_json(df, tmp_path / "cds_data.json", days_back=7, files_processed=1, fx_meta={"fx_source": "test"})
+    assert dash["meta"]["fx_source"] == "test"
+    assert "JPY" in dash["meta"]["fx_rates_to_usd"]
+    iss_list = dash["issuers"]
+    n_col = dash["cols"]["n"]
+    i_col = dash["cols"]["i"]
+    vol_by_iss = {}
+    for ii, nm in zip(i_col, n_col):
+        name = iss_list[ii]
+        if nm is not None:
+            vol_by_iss[name] = vol_by_iss.get(name, 0.0) + nm
+    assert np.isclose(vol_by_iss["SoftBank Group Corp"], 7.5, rtol=1e-3)
+    assert np.isclose(vol_by_iss["IndoTest Tbk"], 5.0, rtol=1e-3)
+    assert "ExoticTest Co" not in vol_by_iss
+
+    raw_out = export_raw_prints_json(df, tmp_path / "raw_prints.json")
+    assert "notional_usd_m" in raw_out["cols"]
+    d_idx_map = {v: idx for idx, v in enumerate(raw_out["cols"]["dissem_id"])}
+    assert np.isclose(raw_out["cols"]["notional_usd_m"][d_idx_map["FX_JPY_UNCAP"]], 2.5, rtol=1e-3)
+    assert raw_out["cols"]["notional_usd_m"][d_idx_map["FX_UNK"]] is None
+    # Native notional columns remain untouched
+    nraw_idx = raw_out["cols"]["notional_raw"][d_idx_map["FX_JPY_UNCAP"]]
+    assert raw_out["dicts"]["notional_raw"][nraw_idx] == "400,000,000"
+
+
+def test_jpy_capped_1b_institutional_clip_recovery(tmp_path: Path):
+    """SoftBank-style JPY cap 807,623,970+ resolves cleanly via jpy_1b_clip against ~497 bps anchor."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    trade_dt = pd.Timestamp("2026-12-18T11:00:00Z")
+    eff_dt = pd.Timestamp("2026-12-19")
+    exp_dt = pd.Timestamp("2029-06-20T00:00:00Z")
+    ten_yrs = (exp_dt - trade_dt).days / 365.25
+    acc = float(compute_isda_accrued_pct(pd.Series([trade_dt.date()]), np.array([100.0]), pd.Series([eff_dt]))[0])
+    # Institutional ¥1B clip at 497 bps par spread
+    upf_clean = float(_theoretical_upfront(497.0, 100.0, ten_yrs))
+    pmt_1b = (upf_clean - acc) * 1_000_000_000.0
+
+    rows = [
+        # Anchor: direct spread at 497 bps in 3Y bucket
+        {
+            "Underlying Asset Name": "SoftBank Group Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "SB_ANC",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T10:00:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": exp_dt.strftime("%Y-%m-%dT00:00:00Z"),
+            "Notional amount-Leg 1": "500,000,000",
+            "Notional currency-Leg 1": "JPY",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.0497",
+            "Spread notation-Leg 1": "3",
+        },
+        # Capped JPY print masked at 807,623,970+ with UFRO for ¥1B clip
+        {
+            "Underlying Asset Name": "SoftBank Group Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "SB_1B",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T11:00:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": exp_dt.strftime("%Y-%m-%dT00:00:00Z"),
+            "Notional amount-Leg 1": "807,623,970+",
+            "Notional currency-Leg 1": "JPY",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": f"{pmt_1b:.2f}",
+            "Other payment type": "UFRO",
+            "Other payment currency": "JPY",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+    assert by_id.loc["SB_1B", "pricing_source"] == "ufro_capped_verified"
+    assert by_id.loc["SB_1B", "capped_notional_basis"] == "jpy_1b_clip"
+    assert abs(by_id.loc["SB_1B", "par_spread_bps"] - 497.0) < 1.0
+
+
+def test_cross_currency_ufro_and_usd_notional_floor(tmp_path: Path):
+    """Mismatched single-ccy EUR/USD UFRO converts and solves; IDR;USD stays chum; tiny JPY fails $50k floor."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    trade_dt = pd.Timestamp("2026-12-18T14:00:00Z")
+    eff_dt = pd.Timestamp("2026-12-19")
+    exp_dt = pd.Timestamp("2031-12-20T00:00:00Z")
+    ten_yrs = (exp_dt - trade_dt).days / 365.25
+    acc = float(compute_isda_accrued_pct(pd.Series([trade_dt.date()]), np.array([100.0]), pd.Series([eff_dt]))[0])
+    # 600 bps clean upfront on €2,000,000 notional (unambiguous single root > coupon), paid in USD at 1 EUR = 1.08 USD
+    upf_clean = float(_theoretical_upfront(600.0, 100.0, ten_yrs))
+    pmt_eur = (upf_clean - acc) * 2_000_000.0
+    pmt_usd = pmt_eur * 1.08
+
+    rows = [
+        # Single-currency mismatched: EUR notional, USD UFRO
+        {
+            "Underlying Asset Name": "CrossFx Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "XCCY_OK",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:00:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": exp_dt.strftime("%Y-%m-%dT00:00:00Z"),
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": f"{pmt_usd:.2f}",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Multi-currency string "IDR;USD" must remain rejected as chum_bucket
+        {
+            "Underlying Asset Name": "MultiPmt Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "XCCY_MULTI",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:05:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": exp_dt.strftime("%Y-%m-%dT00:00:00Z"),
+            "Notional amount-Leg 1": "50,000,000,000",
+            "Notional currency-Leg 1": "IDR",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "100000000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "IDR;USD",
+        },
+        # Tiny 1,000,000 JPY (~$6.4k USD) must fail the $50k USD UFRO floor
+        {
+            "Underlying Asset Name": "TinyJpy Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "TINY_JPY",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:10:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": exp_dt.strftime("%Y-%m-%dT00:00:00Z"),
+            "Notional amount-Leg 1": "1,000,000",
+            "Notional currency-Leg 1": "JPY",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "-50000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "JPY",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs(
+        [csv_path],
+        ice_priors={},
+        fx_rates_to_usd={"USD": 1.0, "EUR": 1.08, "JPY": 0.0064, "IDR": 0.000062},
+    )
+    by_id = df.set_index("dissem_id")
+    assert by_id.loc["XCCY_OK", "pricing_source"] == "ufro_unambiguous"
+    assert abs(by_id.loc["XCCY_OK", "par_spread_bps"] - 600.0) < 1.0
+    assert by_id.loc["XCCY_MULTI", "pricing_source"] == "chum_bucket"
+    assert by_id.loc["TINY_JPY", "pricing_source"] == "chum_bucket"

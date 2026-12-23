@@ -159,6 +159,244 @@ PCT_UNIT_RE = re.compile(r"^(?:2|PRCT|PERCENT|PCT|PRICE|CLEAN)$|PRCT|PERCENT|PCT
 DEC_UNIT_RE = re.compile(r"^(?:3|DECM|DECIMAL)$", re.I)
 MONETARY_UNIT_RE = re.compile(r"^(?:1|MONE|MONETARY)$|MONE|MONETARY|USD|EUR|GBP|JPY|CHF|CURR", re.I)
 
+SEC_SINGLE_NAME_CAP_USD = 5_000_000.0
+DEFAULT_FX_TO_USD: dict[str, float] = {
+    "USD": 1.0,
+    "EUR": 1.08,
+    "GBP": 1.27,
+    "JPY": 0.0064,
+    "CHF": 1.15,
+    "CAD": 0.72,
+    "AUD": 0.65,
+    "NZD": 0.59,
+    "SEK": 0.095,
+    "NOK": 0.092,
+    "DKK": 0.145,
+    "HKD": 0.128,
+    "SGD": 0.74,
+    "KRW": 0.00072,
+    "TWD": 0.031,
+    "CNY": 0.138,
+    "CNH": 0.138,
+    "INR": 0.0118,
+    "IDR": 0.000062,
+    "MXN": 0.050,
+    "BRL": 0.17,
+    "ZAR": 0.055,
+    "TRY": 0.028,
+    "PLN": 0.25,
+    "CZK": 0.043,
+    "HUF": 0.0027,
+    "ILS": 0.27,
+    "THB": 0.029,
+    "MYR": 0.225,
+    "PHP": 0.017,
+    "CLP": 0.00105,
+    "COP": 0.00024,
+    "PEN": 0.27,
+    "SAR": 0.2667,
+    "AED": 0.2723,
+    "ARS": 0.00095,
+}
+STANDARD_INST_CLIP_BY_CCY: dict[str, tuple[float, str]] = {
+    "USD": (5_000_000.0, "usd_5m_clip"),
+    "EUR": (5_000_000.0, "eur_5m_clip"),
+    "GBP": (5_000_000.0, "gbp_5m_clip"),
+    "CHF": (5_000_000.0, "chf_5m_clip"),
+    "CAD": (5_000_000.0, "cad_5m_clip"),
+    "AUD": (5_000_000.0, "aud_5m_clip"),
+    "JPY": (1_000_000_000.0, "jpy_1b_clip"),
+}
+
+
+def fetch_spot_fx_rates_to_usd(
+    cache_dir: Path | None = None,
+    allow_network: bool = True,
+) -> tuple[dict[str, float], str, str | None]:
+    """Return (rates_to_usd, source, as_of_iso), caching live spot FX for 24h."""
+    merged: dict[str, float] = dict(DEFAULT_FX_TO_USD)
+    cache_path = (cache_dir / "fx_rates.json") if cache_dir is not None else None
+
+    if cache_path is not None and cache_path.exists():
+        try:
+            age_sec = time.time() - cache_path.stat().st_mtime
+            if age_sec < 86_400:
+                cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                rates = cached.get("rates_to_usd") or {}
+                for k, v in rates.items():
+                    fv = float(v)
+                    if np.isfinite(fv) and fv > 0:
+                        merged[str(k).upper()] = fv
+                merged["USD"] = 1.0
+                return merged, "cached_spot", cached.get("as_of")
+        except Exception:
+            pass
+
+    if allow_network:
+        endpoints = (
+            "https://open.er-api.com/v6/latest/USD",
+            "https://api.frankfurter.app/latest?from=USD",
+        )
+        for url in endpoints:
+            try:
+                resp = requests.get(url, timeout=(5, 10))
+                if resp.status_code != 200:
+                    continue
+                payload = resp.json()
+                raw_rates = payload.get("rates")
+                if not isinstance(raw_rates, dict) or not raw_rates:
+                    continue
+                live: dict[str, float] = {"USD": 1.0}
+                for ccy, per_usd in raw_rates.items():
+                    try:
+                        val = float(per_usd)
+                    except (TypeError, ValueError):
+                        continue
+                    if np.isfinite(val) and val > 0:
+                        live[str(ccy).upper()] = 1.0 / val
+                if len(live) > 5:
+                    merged.update(live)
+                    as_of = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if cache_path is not None:
+                        try:
+                            cache_path.parent.mkdir(parents=True, exist_ok=True)
+                            tmp = cache_path.with_suffix(".json.tmp")
+                            tmp.write_text(
+                                json.dumps(
+                                    {"as_of": as_of, "source": url, "rates_to_usd": live},
+                                    separators=(",", ":"),
+                                ),
+                                encoding="utf-8",
+                            )
+                            os.replace(tmp, cache_path)
+                        except Exception:
+                            pass
+                    return merged, "live_spot", as_of
+            except Exception:
+                continue
+
+    return merged, "static_fallback", None
+
+
+def compute_notional_usd(
+    df: pd.DataFrame,
+    spot_fx_to_usd: dict[str, float] | None = None,
+) -> tuple[pd.Series, pd.Series, dict[str, float]]:
+    """Convert raw notionals to USD using DTCC $5M-cap-implied trade-date FX, then spot/fallback."""
+    spot: dict[str, float] = dict(DEFAULT_FX_TO_USD)
+    if spot_fx_to_usd:
+        for k, v in spot_fx_to_usd.items():
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv) and fv > 0:
+                spot[str(k).upper()] = fv
+    spot["USD"] = 1.0
+
+    n = len(df)
+    if n == 0:
+        empty = pd.Series(dtype=float, index=df.index)
+        return empty, empty, {}
+
+    notional = pd.to_numeric(df["notional"], errors="coerce").to_numpy(dtype=float)
+    ccy_arr = (
+        df["notional_ccy"].fillna("").astype(str).str.strip().str.upper().to_numpy(dtype=object)
+        if "notional_ccy" in df.columns
+        else np.full(n, "USD", dtype=object)
+    )
+    capped_arr = (
+        df["is_capped"].fillna(False).astype(bool).to_numpy(dtype=bool)
+        if "is_capped" in df.columns
+        else np.zeros(n, dtype=bool)
+    )
+    if "trade_date" in df.columns:
+        td_list = df["trade_date"].tolist()
+    elif "exec_ts" in df.columns:
+        td_list = pd.to_datetime(df["exec_ts"], utc=True, errors="coerce").dt.date.tolist()
+    else:
+        td_list = [None] * n
+
+    ord_arr = np.full(n, -1, dtype=np.int64)
+    for i, td in enumerate(td_list):
+        if td is None or (isinstance(td, float) and np.isnan(td)):
+            continue
+        if isinstance(td, pd.Timestamp):
+            if not pd.isna(td):
+                ord_arr[i] = td.date().toordinal()
+        elif isinstance(td, datetime):
+            ord_arr[i] = td.date().toordinal()
+        elif isinstance(td, date):
+            ord_arr[i] = td.toordinal()
+
+    # Build DTCC trade-date implied FX curves from non-USD $5M-capped prints
+    implied_by_ccy_day: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+    implied_all_by_ccy: dict[str, list[float]] = defaultdict(list)
+    for i in range(n):
+        if not capped_arr[i]:
+            continue
+        ccy = str(ccy_arr[i])
+        val = notional[i]
+        if ccy in ("", "USD") or not np.isfinite(val) or val <= 0:
+            continue
+        implied = SEC_SINGLE_NAME_CAP_USD / val
+        if not np.isfinite(implied) or implied <= 0:
+            continue
+        ref = spot.get(ccy)
+        if ref is not None and not (0.33 * ref <= implied <= 3.0 * ref):
+            continue
+        implied_all_by_ccy[ccy].append(implied)
+        if ord_arr[i] >= 0:
+            implied_by_ccy_day[ccy][int(ord_arr[i])].append(implied)
+
+    dtcc_curves: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for ccy, day_map in implied_by_ccy_day.items():
+        ords = np.array(sorted(day_map.keys()), dtype=np.int64)
+        rates = np.array([float(np.median(day_map[int(o)])) for o in ords], dtype=float)
+        dtcc_curves[ccy] = (ords, rates)
+    overall_implied = {ccy: float(np.median(vals)) for ccy, vals in implied_all_by_ccy.items() if vals}
+
+    fx_out = np.full(n, np.nan, dtype=float)
+    fx_samples: dict[str, list[float]] = defaultdict(list)
+    for i in range(n):
+        ccy = str(ccy_arr[i])
+        if ccy in ("", "USD"):
+            fx_out[i] = 1.0
+            continue
+        rate = np.nan
+        curve = dtcc_curves.get(ccy)
+        o_i = ord_arr[i]
+        if curve is not None and o_i >= 0:
+            ords, rates = curve
+            pos = int(np.searchsorted(ords, o_i))
+            best_dist = 31
+            best_r = np.nan
+            for cand in (pos - 1, pos):
+                if 0 <= cand < len(ords):
+                    dist = abs(int(ords[cand]) - int(o_i))
+                    if dist <= 30 and dist < best_dist:
+                        best_dist = dist
+                        best_r = float(rates[cand])
+            if np.isfinite(best_r):
+                rate = best_r
+        if not np.isfinite(rate) and ccy in spot:
+            rate = spot[ccy]
+        if not np.isfinite(rate) and ccy in overall_implied:
+            rate = overall_implied[ccy]
+        fx_out[i] = rate
+        if np.isfinite(rate) and rate > 0:
+            fx_samples[ccy].append(rate)
+
+    notional_usd = np.where(np.isfinite(notional) & np.isfinite(fx_out), notional * fx_out, np.nan)
+    eff_fx = {ccy: round(float(np.nanmedian(vals)), 8) for ccy, vals in sorted(fx_samples.items()) if vals}
+    if any(str(c) in ("", "USD") for c in ccy_arr):
+        eff_fx["USD"] = 1.0
+    return (
+        pd.Series(notional_usd, index=df.index, dtype=float),
+        pd.Series(fx_out, index=df.index, dtype=float),
+        eff_fx,
+    )
+
 
 def get_eastern_today() -> date:
     """Return today's date in US Eastern time with a fixed EST fallback."""
@@ -965,6 +1203,7 @@ def _resolve_ufro_spreads(
     risk_free_rate: float,
     recovery: float,
     ice_priors: dict[tuple[str, bool], tuple[float, float, float]] | None = None,
+    fx_rates_to_usd: dict[str, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Resolve UFRO prints in two passes: uncapped first, then tiered capped-notional verification.
 
@@ -975,23 +1214,61 @@ def _resolve_ufro_spreads(
     cap_basis = np.full(n_rows, "", dtype=object)
 
     notional = df["notional"].fillna(0.0).values
+    notional_usd = (
+        df["notional_usd"].fillna(0.0).values
+        if "notional_usd" in df.columns
+        else notional
+    )
     notional_ccy = df["notional_ccy"].values
     other_pmt_ccy = df["other_pmt_ccy"].values
-    other_pmt_arr = df["other_pmt"].values
+    other_pmt_arr = pd.to_numeric(df["other_pmt"], errors="coerce").to_numpy(dtype=float)
     is_capped = df["is_capped"].values
-    ccy_ok = np.array(
-        [
-            (";" not in oc) and (nc == "" or oc == "" or nc == oc)
-            for nc, oc in zip(notional_ccy, other_pmt_ccy)
-        ],
-        dtype=bool,
-    )
+
+    # Build FX map for single-currency cross-FX UFRO conversions (reject multi-currency strings like "IDR;USD")
+    fx_map: dict[str, float] = dict(DEFAULT_FX_TO_USD)
+    if fx_rates_to_usd:
+        for k, v in fx_rates_to_usd.items():
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv) and fv > 0:
+                fx_map[str(k).upper()] = fv
+    attr_fx = df.attrs.get("fx_rates_to_usd")
+    if isinstance(attr_fx, dict):
+        for k, v in attr_fx.items():
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv) and fv > 0:
+                fx_map[str(k).upper()] = fv
+    fx_map["USD"] = 1.0
+
+    pmt_conv = other_pmt_arr.copy()
+    ccy_ok = np.zeros(n_rows, dtype=bool)
+    for i, (nc_raw, oc_raw) in enumerate(zip(notional_ccy, other_pmt_ccy)):
+        nc = str(nc_raw or "").strip().upper()
+        oc = str(oc_raw or "").strip().upper()
+        if ";" in oc or ";" in nc:
+            ccy_ok[i] = False
+        elif nc == "" or oc == "" or nc == oc:
+            ccy_ok[i] = True
+        else:
+            fx_nc = fx_map.get(nc)
+            fx_oc = fx_map.get(oc)
+            if fx_nc is not None and fx_oc is not None and fx_nc > 0 and fx_oc > 0 and np.isfinite(other_pmt_arr[i]):
+                pmt_conv[i] = other_pmt_arr[i] * (fx_oc / fx_nc)
+                ccy_ok[i] = True
+            else:
+                ccy_ok[i] = False
 
     m_ufro = (
         (~m_already_priced)
-        & df["other_pmt"].notna().values
-        & (df["other_pmt"].fillna(0.0).values != 0.0)
-        & (notional >= 50_000.0)
+        & np.isfinite(pmt_conv)
+        & (pmt_conv != 0.0)
+        & (notional > 0.0)
+        & (notional_usd >= 50_000.0)
         & df["other_pmt_type"].isin(["", "UFRO", "UPFR"]).values
         & ccy_ok
     )
@@ -1154,7 +1431,7 @@ def _resolve_ufro_spreads(
     # =========================================================================
     uncap_ufro_idx = np.where(m_ufro & (~is_capped))[0]
     if len(uncap_ufro_idx) > 0:
-        raw_upf = other_pmt_arr[uncap_ufro_idx] / notional[uncap_ufro_idx]
+        raw_upf = pmt_conv[uncap_ufro_idx] / notional[uncap_ufro_idx]
 
         neg_mask = raw_upf < 0
         if neg_mask.any():
@@ -1197,7 +1474,8 @@ def _resolve_ufro_spreads(
             if both_ok.any():
                 anchor_sources = {"direct_bps", "direct_spread", "clean_price", "ufro_signed"}
                 base_ok = (
-                    (notional >= 50_000.0)
+                    (notional > 0.0)
+                    & (notional_usd >= 50_000.0)
                     & valid_ts
                     & np.isfinite(tenor_arr)
                     & (tenor_arr > 0.25)
@@ -1455,7 +1733,8 @@ def _resolve_ufro_spreads(
             np.isin(src, list(exact_sources))
             | ((~is_capped) & np.isin(src, list(uncap_trusted_sources)))
         )
-        & (notional >= 50_000.0)
+        & (notional > 0.0)
+        & (notional_usd >= 50_000.0)
         & valid_ts
         & np.isfinite(tenor_arr)
         & (tenor_arr > 0.25)
@@ -1498,7 +1777,7 @@ def _resolve_ufro_spreads(
         return float(res[0])
 
     for idx in cap_ufro_idx:
-        pmt = float(other_pmt_arr[idx])
+        pmt = float(pmt_conv[idx])
         cap_n = float(notional[idx])
         cpn = float(coupon_arr[idx])
         ten = float(tenor_arr[idx])
@@ -1512,9 +1791,11 @@ def _resolve_ufro_spreads(
         if not np.isfinite(cpn) or not np.isfinite(ten) or ten <= 0.25:
             continue
 
-        # Exact-lot 1/8-point upfront quote fingerprint on standard $5M clip
-        u_5m = abs(pmt) / 5_000_000.0
-        exact_5m_fp[idx] = _near_eighth_upfront(u_5m + acc) or _near_eighth_upfront(u_5m - acc)
+        # Exact-lot 1/8-point upfront quote fingerprint on standard institutional clip ($5M / €5M / ¥1B)
+        clip_info = STANDARD_INST_CLIP_BY_CCY.get(ccy)
+        fp_notional = clip_info[0] if clip_info is not None else cap_n
+        u_fp = abs(pmt) / fp_notional
+        exact_5m_fp[idx] = _near_eighth_upfront(u_fp + acc) or _near_eighth_upfront(u_fp - acc)
 
         # Short-tenor near-coupon guardrail (< 1.5Y and < 1% upfront ratio)
         if ten < 1.5 and abs(pmt) / cap_n < 0.01:
@@ -1531,10 +1812,10 @@ def _resolve_ufro_spreads(
                 cap_basis[idx] = "reported_cap"
             continue
 
-        # Candidate notionals: always reported cap; for FX-converted EUR caps < 5M, also test institutional €5M
+        # Candidate notionals: always reported cap; for FX-converted non-USD caps below standard clip, also test clip
         notional_cands: list[tuple[float, str]] = [(cap_n, "reported_cap")]
-        if ccy == "EUR" and cap_n < 5_000_000.0:
-            notional_cands.append((5_000_000.0, "eur_5m_clip"))
+        if clip_info is not None and ccy != "USD" and cap_n < clip_info[0]:
+            notional_cands.append((clip_info[0], clip_info[1]))
 
         candidates: list[tuple[float, str]] = []
         default_reported: float = float("nan")
@@ -1752,6 +2033,7 @@ def process_cds_dataframe(
     risk_free_rate: float = 0.042,
     recovery: float = 0.40,
     ice_priors: dict[tuple[str, bool], tuple[float, float, float]] | None = None,
+    fx_rates_to_usd: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     """Deduplicate, enforce lifecycle hygiene, resolve issuers, filter bursts, and compute par spreads."""
     if df.empty:
@@ -1865,6 +2147,9 @@ def process_cds_dataframe(
     df["tenor_yrs"] = tenor_yrs.where((tenor_yrs > 0) & (tenor_yrs <= 30), np.nan)
     df["tenor_bucket"] = bucket_tenor(df["tenor_yrs"])
     df["trade_date"] = df["exec_ts"].dt.date
+    notional_usd, _fx_to_usd, eff_fx = compute_notional_usd(df, spot_fx_to_usd=fx_rates_to_usd)
+    df["notional_usd"] = notional_usd
+    df.attrs["fx_rates_to_usd"] = eff_fx
 
     # Run portfolio burst neutralization ONLY on eligible prints so bilateral/chum rows cannot trigger false bursts
     if eligible_mask.any():
@@ -1989,6 +2274,7 @@ def process_cds_dataframe(
         risk_free_rate=risk_free_rate,
         recovery=recovery,
         ice_priors=ice_priors,
+        fx_rates_to_usd=fx_rates_to_usd,
     )
 
     # Catch-all Chum Bucket flag for any uncalculable/corrupted non-bilateral print
@@ -2016,6 +2302,7 @@ def parse_all_cds_csvs(
     recovery: float = 0.40,
     existing_archive: pd.DataFrame | None = None,
     ice_priors: dict[tuple[str, bool], tuple[float, float, float]] | None = None,
+    fx_rates_to_usd: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     """Parse DTCC SEC Cumulative CDS CSV files, optionally merging with an existing Parquet archive."""
     new_raw = _load_raw_cds_frames(paths) if paths else pd.DataFrame(columns=ARCHIVE_RAW_COLS)
@@ -2045,6 +2332,7 @@ def parse_all_cds_csvs(
         risk_free_rate=risk_free_rate,
         recovery=recovery,
         ice_priors=ice_priors,
+        fx_rates_to_usd=fx_rates_to_usd,
     )
 
 
@@ -2071,6 +2359,7 @@ def export_dashboard_json(
     days_back: int,
     files_processed: int,
     slice_meta: dict | None = None,
+    fx_meta: dict | None = None,
 ) -> dict:
     """Export parsed CDS prints as compact columnar JSON for the static web dashboard."""
     valid = df[_valid_export_mask(df)].copy()
@@ -2084,6 +2373,17 @@ def export_dashboard_json(
 
     valid = valid.sort_values(["exec_ts", "issuer"]).reset_index(drop=True)
 
+    fx_m = fx_meta or {}
+    if "notional_usd" in valid.columns:
+        not_usd_series = pd.to_numeric(valid["notional_usd"], errors="coerce")
+        eff_fx_rates = df.attrs.get("fx_rates_to_usd")
+        if not isinstance(eff_fx_rates, dict) or not eff_fx_rates:
+            _, _, eff_fx_rates = compute_notional_usd(valid, spot_fx_to_usd=fx_m.get("fx_rates_to_usd"))
+    else:
+        not_usd_series, _, eff_fx_rates = compute_notional_usd(
+            valid, spot_fx_to_usd=fx_m.get("fx_rates_to_usd")
+        )
+
     issuers = sorted(valid["issuer"].unique().tolist())
     issuer_idx_map = {name: idx for idx, name in enumerate(issuers)}
 
@@ -2096,8 +2396,8 @@ def export_dashboard_json(
 
     ts_epoch = (valid["exec_ts"].astype("int64") // 1_000_000_000).tolist()
     notional_m = [
-        round(float(v) / 1_000_000.0, 3) if pd.notna(v) and float(v) > 0 else None
-        for v in valid["notional"].tolist()
+        round(float(v) / 1_000_000.0, 3) if pd.notna(v) and np.isfinite(float(v)) and float(v) > 0 else None
+        for v in not_usd_series.tolist()
     ]
     coupons = [
         round(float(v), 1) if pd.notna(v) and np.isfinite(v) else None
@@ -2144,6 +2444,9 @@ def export_dashboard_json(
             "tenors": TENOR_ORDER,
             "sources": SOURCE_ORDER,
             "source_counts": src_counts,
+            "fx_rates_to_usd": eff_fx_rates,
+            "fx_source": fx_m.get("fx_source"),
+            "fx_as_of": fx_m.get("fx_as_of"),
         },
         "issuers": issuers,
         "dates": dates,
@@ -2253,6 +2556,15 @@ def export_raw_prints_json(df: pd.DataFrame, out_json: Path) -> dict:
         else:
             cols_out[nc] = [None] * len(valid)
 
+    if "notional_usd" in valid.columns:
+        not_usd_raw = pd.to_numeric(valid["notional_usd"], errors="coerce")
+    else:
+        not_usd_raw, _, _ = compute_notional_usd(valid)
+    cols_out["notional_usd_m"] = [
+        round(float(v) / 1_000_000.0, 3) if pd.notna(v) and np.isfinite(float(v)) and float(v) > 0 else None
+        for v in not_usd_raw.tolist()
+    ]
+
     cols_out["is_capped"] = [1 if bool(v) else 0 for v in valid["is_capped"].fillna(False).tolist()]
     if "exact_5m_fingerprint" in valid.columns:
         cols_out["exact_5m_fingerprint"] = [
@@ -2347,6 +2659,11 @@ def _write_parquet_atomic(df: pd.DataFrame, out_path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    fx_rates, fx_source, fx_as_of = fetch_spot_fx_rates_to_usd(
+        cache_dir=args.cache_dir, allow_network=not args.skip_download
+    )
+    print(f"FX rates loaded: source={fx_source}, currencies={len(fx_rates)}, as_of={fx_as_of}")
+
     existing_archive: pd.DataFrame | None = None
     if args.archive_parquet is not None and args.archive_parquet.exists():
         existing_archive = pd.read_parquet(args.archive_parquet)
@@ -2376,6 +2693,7 @@ def main(argv: list[str] | None = None) -> int:
             risk_free_rate=args.risk_free_rate,
             recovery=args.recovery,
             existing_archive=existing_archive,
+            fx_rates_to_usd=fx_rates,
         )
 
         if args.archive_parquet is not None and not base_df.empty:
@@ -2399,6 +2717,7 @@ def main(argv: list[str] | None = None) -> int:
                 risk_free_rate=args.risk_free_rate,
                 recovery=args.recovery,
                 existing_archive=base_df,
+                fx_rates_to_usd=fx_rates,
             )
         else:
             final_df = base_df
@@ -2418,6 +2737,7 @@ def main(argv: list[str] | None = None) -> int:
         days_back=args.days_back,
         files_processed=len(csv_files),
         slice_meta=slice_meta,
+        fx_meta={"fx_source": fx_source, "fx_as_of": fx_as_of, "fx_rates_to_usd": fx_rates},
     )
     meta = payload["meta"]
     size_kb = args.out_json.stat().st_size / 1024.0

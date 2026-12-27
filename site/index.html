@@ -7,41 +7,50 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv28" />
+  <link rel="stylesheet" href="styles.css?v=tv29" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv28" defer></script>
+  <script src="app.js?v=tv29" defer></script>
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-brand-row">
-      <div class="brand">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <div class="brand-text">
-          <h1>DTCC CDS Terminal</h1>
-          <div id="freshnessBadge" class="freshness-badge">Loading DTCC dataset…</div>
+    <div class="topbar-main">
+      <div class="topbar-brand-row">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div class="brand-text">
+            <h1>DTCC CDS Terminal</h1>
+            <div id="freshnessBadge" class="freshness-badge">Loading DTCC dataset…</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <nav class="tab-nav" aria-label="Dashboard Views">
+          <button class="tab-btn active" type="button" data-tab="trends" id="tabBtnTrends">Spread Trends</button>
+          <button class="tab-btn" type="button" data-tab="grid" id="tabBtnGrid">Latest Grid</button>
+          <button class="tab-btn" type="button" data-tab="database" id="tabBtnDatabase">Database</button>
+        </nav>
+        <div class="topbar-utility-row">
+          <button id="sidebarToggle" class="icon-btn filter-toggle-btn mobile-only" type="button" aria-label="Watchlist &amp; Data Settings" title="Watchlist &amp; Data Settings">
+            <span aria-hidden="true">☰</span>
+            <span>Watchlist</span>
+          </button>
+          <div class="topbar-actions">
+            <div class="refresh-group">
+              <button id="refreshBtn" class="btn-refresh" type="button" title="Pull latest DTCC intraday Slice Reports via GitHub Actions">↻ Refresh Live</button>
+              <button id="refreshSettingsBtn" class="icon-btn" type="button" title="Configure GitHub token or manual refresh" aria-label="Refresh settings">⚙</button>
+            </div>
+            <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle color theme" title="Toggle Dark/Light theme">☀️</button>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="topbar-controls">
-      <nav class="tab-nav" aria-label="Dashboard Views">
-        <button class="tab-btn active" type="button" data-tab="trends" id="tabBtnTrends">Spread Trends</button>
-        <button class="tab-btn" type="button" data-tab="grid" id="tabBtnGrid">Latest Grid</button>
-        <button class="tab-btn" type="button" data-tab="database" id="tabBtnDatabase">Database</button>
+    <div id="dbSubNav" class="topbar-subnav hidden">
+      <nav class="sub-tab-nav" id="dbViewModeSeg" role="tablist" aria-label="Database View Mode">
+        <button type="button" class="sub-tab-btn active" data-db-mode="summary" id="dbModeSummaryBtn" role="tab" aria-selected="true">Issuer Summary</button>
+        <button type="button" class="sub-tab-btn" data-db-mode="raw" id="dbModeRawBtn" role="tab" aria-selected="false">Raw Prints (CSV)</button>
       </nav>
-      <div class="topbar-utility-row">
-        <button id="sidebarToggle" class="icon-btn filter-toggle-btn mobile-only" type="button" aria-label="Watchlist &amp; Data Settings" title="Watchlist &amp; Data Settings">
-          <span aria-hidden="true">☰</span>
-          <span>Watchlist</span>
-        </button>
-        <div class="topbar-actions">
-          <div class="refresh-group">
-            <button id="refreshBtn" class="btn-refresh" type="button" title="Pull latest DTCC intraday Slice Reports via GitHub Actions">↻ Refresh Live</button>
-            <button id="refreshSettingsBtn" class="icon-btn" type="button" title="Configure GitHub token or manual refresh" aria-label="Refresh settings">⚙</button>
-          </div>
-          <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle color theme" title="Toggle Dark/Light theme">☀️</button>
-        </div>
-      </div>
     </div>
   </header>
 
@@ -308,10 +317,6 @@
             <h2>All-Issuers CDS Database</h2>
             <p class="view-subtitle" id="dbSubtitle">Check the Watchlist box on any row to include that issuer in Spread Trends and Latest Grid.</p>
           </div>
-          <div class="tv-seg db-mode-seg" id="dbViewModeSeg" role="tablist" aria-label="Database View Mode">
-            <button type="button" class="tv-btn active" data-db-mode="summary" id="dbModeSummaryBtn" role="tab" aria-selected="true">Issuer Summary</button>
-            <button type="button" class="tv-btn" data-db-mode="raw" id="dbModeRawBtn" role="tab" aria-selected="false">Raw Prints (CSV)</button>
-          </div>
         </div>
 
         <div class="kpi-strip" id="dbKpiStrip">
@@ -333,7 +338,18 @@
           </div>
         </div>
 
-        <div class="grid-controls db-controls">
+        <div class="db-filters-card" id="dbFiltersCard">
+          <div class="db-filters-header">
+            <button type="button" class="db-filters-toggle" id="dbFiltersToggle" aria-expanded="true" aria-controls="dbFiltersBody">
+              <span class="db-filters-title-group">
+                <span class="db-filters-title">Filters</span>
+                <span class="db-filters-badge hidden" id="dbFiltersActiveBadge">0 active</span>
+              </span>
+              <span class="db-filters-caret" aria-hidden="true">▾</span>
+            </button>
+            <button type="button" class="text-btn db-filters-reset hidden" id="dbFiltersResetBtn">Clear all</button>
+          </div>
+          <div class="grid-controls db-controls" id="dbFiltersBody">
           <div class="field">
             <label for="dbSearch">Search All Issuers</label>
             <input id="dbSearch" type="search" placeholder="Filter by issuer name…" autocomplete="off" />
@@ -457,6 +473,7 @@
             <input id="dbReportedSince" type="date" aria-label="Reported Since date" />
           </div>
         </div>
+        </div>
 
         <div class="table-section">
           <div class="table-header">
@@ -485,9 +502,11 @@
                   <option value="0">All</option>
                 </select>
               </label>
-              <button id="dbPrevPage" class="btn-secondary" type="button">← Prev</button>
-              <span id="dbPageInfo" class="page-info">Page 1 of 1</span>
-              <button id="dbNextPage" class="btn-secondary" type="button">Next →</button>
+              <div class="db-pager-group">
+                <button id="dbPrevPage" class="btn-secondary" type="button">← Prev</button>
+                <span id="dbPageInfo" class="page-info">Page 1 of 1</span>
+                <button id="dbNextPage" class="btn-secondary" type="button">Next →</button>
+              </div>
               <div class="wl-cols-wrap db-summary-only" id="dbSumColsWrap">
                 <button id="dbSumColsBtn" class="btn-secondary" type="button" aria-haspopup="true" aria-expanded="false" title="Show, hide, or add Performance columns">Columns ▾</button>
                 <div id="dbSumColsMenu" class="wl-cols-menu db-sum-cols-menu hidden" role="group" aria-label="Issuer Summary Columns">

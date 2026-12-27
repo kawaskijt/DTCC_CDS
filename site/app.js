@@ -728,6 +728,8 @@
       ufroFlags: new Set(),
     },
     dbOpenMenu: null,
+    dbFiltersOpen: !window.matchMedia("(max-width: 960px)").matches,
+    dbFiltersUserToggled: false,
     dbFilteredRows: [],
     dbTenors: [],
     dbSort: { col: "5Y", asc: false },
@@ -1340,11 +1342,33 @@
     listEl.scrollTop = prevScroll;
   }
 
+  function clampColsMenuToViewport(menuEl, btnEl) {
+    if (!menuEl || !btnEl) return;
+    menuEl.style.left = "";
+    menuEl.style.right = "";
+    const btnRect = btnEl.getBoundingClientRect();
+    const menuW = Math.min(menuEl.offsetWidth || 286, window.innerWidth - 16);
+    if (btnRect.right - menuW < 8) {
+      const targetLeft = Math.max(8, Math.min(btnRect.left, window.innerWidth - menuW - 8));
+      const offsetLeft = targetLeft - btnRect.left;
+      menuEl.style.left = `${Math.round(offsetLeft)}px`;
+      menuEl.style.right = "auto";
+    } else {
+      menuEl.style.left = "auto";
+      menuEl.style.right = "0px";
+    }
+  }
+
   function setDbSumColsOpen(open) {
     state.dbSumColsOpen = Boolean(open);
-    el("dbSumColsMenu")?.classList.toggle("hidden", !state.dbSumColsOpen);
-    el("dbSumColsBtn")?.setAttribute("aria-expanded", String(state.dbSumColsOpen));
-    if (state.dbSumColsOpen) renderDbSumColsMenu();
+    const menuEl = el("dbSumColsMenu");
+    const btnEl = el("dbSumColsBtn");
+    menuEl?.classList.toggle("hidden", !state.dbSumColsOpen);
+    btnEl?.setAttribute("aria-expanded", String(state.dbSumColsOpen));
+    if (state.dbSumColsOpen) {
+      renderDbSumColsMenu();
+      clampColsMenuToViewport(menuEl, btnEl);
+    }
   }
 
   function renderDbSumColsMenu() {
@@ -1760,6 +1784,10 @@
 
   function isMobileViewport() {
     return window.matchMedia("(max-width: 640px)").matches;
+  }
+
+  function isCompactViewport() {
+    return window.matchMedia("(max-width: 960px)").matches;
   }
 
   function destroyTvCharts() {
@@ -3666,12 +3694,80 @@
     state.dbGroupingSets = gSets;
   }
 
+  function setDbFiltersOpen(open) {
+    state.dbFiltersOpen = Boolean(open);
+    el("dbFiltersCard")?.classList.toggle("is-collapsed", !state.dbFiltersOpen);
+    el("dbFiltersToggle")?.setAttribute("aria-expanded", String(state.dbFiltersOpen));
+    if (!state.dbFiltersOpen && state.dbOpenMenu) {
+      setDbMultiOpen(null);
+    }
+  }
+
+  function updateDbFiltersSummary() {
+    const dbf = getDbFilters();
+    let count = 0;
+    if (dbf.searchQ) count += 1;
+    if (dbf.groupings.size) count += 1;
+    if (dbf.qualities.size) count += 1;
+    if (dbf.tenors.size) count += 1;
+    if (dbf.sources.size) count += 1;
+    if (dbf.ufroFlags.size) count += 1;
+    if (dbf.maxSpread > 0) count += 1;
+    if (dbf.reportedSince) count += 1;
+    const rawActionEl = el("dbRawAction");
+    if (rawActionEl) rawActionEl.classList.toggle("has-selection", dbf.actionFilter !== "all");
+    if (state.dbMode === "raw") {
+      if (dbf.actionFilter !== "all") count += 1;
+    } else if (dbf.minPrints > 1 || Boolean(dbf.minPrintsWindow)) {
+      count += 1;
+    }
+    const badge = el("dbFiltersActiveBadge");
+    if (badge) {
+      badge.textContent = `${count} active`;
+      badge.classList.toggle("hidden", count === 0);
+    }
+    el("dbFiltersResetBtn")?.classList.toggle("hidden", count === 0);
+  }
+
+  function resetAllDbFilters() {
+    const searchEl = el("dbSearch");
+    if (searchEl) searchEl.value = "";
+    const maxEl = el("dbMaxSpread");
+    if (maxEl) maxEl.value = "";
+    const sinceEl = el("dbReportedSince");
+    if (sinceEl) sinceEl.value = "";
+    const actionEl = el("dbRawAction");
+    if (actionEl) actionEl.value = "all";
+    const minPrintsEl = el("dbMinPrints");
+    if (minPrintsEl) minPrintsEl.value = "1";
+    const minWinEl = el("dbMinPrintsWindow");
+    if (minWinEl) minWinEl.value = "";
+    for (const key of Object.keys(state.dbMulti)) {
+      state.dbMulti[key].clear();
+    }
+    renderAllDbMultiDropdowns();
+    syncReportedSinceUi();
+    syncMinPrintsWindowUi();
+    state.dbPage = 1;
+    updateDbFiltersSummary();
+    renderDatabaseView();
+  }
+
   function setDbMultiOpen(keyOrNull) {
     state.dbOpenMenu = keyOrNull || null;
     for (const [key, meta] of Object.entries(DB_MULTI_META)) {
       const open = state.dbOpenMenu === key;
-      el(meta.menu)?.classList.toggle("hidden", !open);
-      el(meta.trigger)?.setAttribute("aria-expanded", String(open));
+      const menuEl = el(meta.menu);
+      const trigEl = el(meta.trigger);
+      menuEl?.classList.toggle("hidden", !open);
+      trigEl?.setAttribute("aria-expanded", String(open));
+      if (open && menuEl && trigEl) {
+        const rect = trigEl.getBoundingClientRect();
+        const menuMinW = Math.max(rect.width, 240);
+        menuEl.classList.toggle("align-right", rect.left + menuMinW > window.innerWidth - 10);
+      } else if (menuEl) {
+        menuEl.classList.remove("align-right");
+      }
     }
   }
 
@@ -4151,9 +4247,14 @@
 
   function setRawColsOpen(open) {
     state.rawColsOpen = Boolean(open);
-    el("dbRawColsMenu")?.classList.toggle("hidden", !state.rawColsOpen);
-    el("dbRawColsBtn")?.setAttribute("aria-expanded", String(state.rawColsOpen));
-    if (state.rawColsOpen) renderRawColsMenu();
+    const menuEl = el("dbRawColsMenu");
+    const btnEl = el("dbRawColsBtn");
+    menuEl?.classList.toggle("hidden", !state.rawColsOpen);
+    btnEl?.setAttribute("aria-expanded", String(state.rawColsOpen));
+    if (state.rawColsOpen) {
+      renderRawColsMenu();
+      clampColsMenuToViewport(menuEl, btnEl);
+    }
   }
 
   function renderRawColsMenu() {
@@ -4655,6 +4756,7 @@
       if (l4) l4.textContent = "On Watchlist";
     }
 
+    updateDbFiltersSummary();
     renderDatabaseView();
   }
 
@@ -4665,6 +4767,7 @@
     }
 
     const dbf = getDbFilters();
+    updateDbFiltersSummary();
     buildDatabaseRows(dbf);
 
     const filtered = state.dbAllRows.filter((r) => {
@@ -4711,6 +4814,7 @@
     }
 
     const dbf = getDbFilters();
+    updateDbFiltersSummary();
     buildDatabaseRows(dbf);
 
     const searchQ = dbf.searchQ;
@@ -4928,7 +5032,7 @@
           return `<td>${v !== null && v !== undefined ? escapeHtml(fmtLocalDateTime(v, { withYear: true, withSeconds: true })) : "—"}</td>`;
         }
         if (c.key === "issuer") {
-          return `<td class="raw-sticky-col${dCls}"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(iss)}</div></div></td>`;
+          return `<td class="raw-sticky-col${dCls}"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button><div class="issuer-name" title="${escapeHtml(iss)}">${escapeHtml(iss)}</div></div></td>`;
         }
         if (c.key === "ufro_flags") {
           const ambTip = isAmb ? "Ambiguous UFRO: Yes" : "Ambiguous UFRO: No";
@@ -5440,6 +5544,8 @@
     el("tabBtnTrends").classList.toggle("active", state.activeTab === "trends");
     el("tabBtnGrid").classList.toggle("active", state.activeTab === "grid");
     el("tabBtnDatabase").classList.toggle("active", state.activeTab === "database");
+    el("dbSubNav")?.classList.toggle("hidden", state.activeTab !== "database");
+    document.body.classList.toggle("has-subnav", state.activeTab === "database");
     el("viewTrends").classList.toggle("hidden", state.activeTab !== "trends");
     el("viewGrid").classList.toggle("hidden", state.activeTab !== "grid");
     el("viewDatabase").classList.toggle("hidden", state.activeTab !== "database");
@@ -5481,11 +5587,19 @@
     el("sidebarRailSettingsBtn")?.addEventListener("click", () => el("filterSettingsBtn")?.click());
 
     let lastMobile = isMobileViewport();
+    let lastCompact = isCompactViewport();
     let resizeTimer = null;
     window.addEventListener("resize", () => {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         const nowMobile = isMobileViewport();
+        const nowCompact = isCompactViewport();
+        if (nowCompact !== lastCompact) {
+          lastCompact = nowCompact;
+          if (!state.dbFiltersUserToggled) {
+            setDbFiltersOpen(!nowCompact);
+          }
+        }
         if (nowMobile !== lastMobile) {
           lastMobile = nowMobile;
           if (!nowMobile) closeSidebar();
@@ -6079,6 +6193,13 @@
     el("gridMetricMode").addEventListener("change", renderSummaryTable);
 
     // Database page controls
+    el("dbFiltersToggle")?.addEventListener("click", () => {
+      state.dbFiltersUserToggled = true;
+      setDbFiltersOpen(!state.dbFiltersOpen);
+    });
+    el("dbFiltersResetBtn")?.addEventListener("click", () => {
+      resetAllDbFilters();
+    });
     el("dbViewModeSeg")?.addEventListener("click", (ev) => {
       const btn = ev.target.closest("button[data-db-mode]");
       if (!btn || btn.dataset.dbMode === state.dbMode) return;
@@ -6589,6 +6710,7 @@
 
   async function init() {
     renderAllDbMultiDropdowns();
+    setDbFiltersOpen(state.dbFiltersOpen);
     applyTheme(state.theme);
     applySidebarCollapsed(state.sidebarCollapsed);
     bindEvents();

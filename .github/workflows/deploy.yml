@@ -122,7 +122,7 @@ jobs:
             if [ -n "${INPUT_DAYS_BACK}" ]; then
               DAYS_BACK="${INPUT_DAYS_BACK}"
             elif [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
-              HAS_META=$(python -c "import pandas as pd; df = pd.read_parquet('cache/archive/dtcc_cds_archive.parquet'); n=len(df); r_ok=('report_date' in df.columns and n>0 and df['report_date'].notna().mean()>=0.8); raw_cols=[c for c in df.columns if c.startswith('raw__')]; e_ok=(bool(raw_cols) and n>0 and df[raw_cols].notna().any(axis=1).mean()>=0.8); print('1' if (r_ok and e_ok) else '0')")
+              HAS_META=$(python -c "import pandas as pd; df = pd.read_parquet('cache/archive/dtcc_cds_archive.parquet'); n=len(df); r_ok=('report_date' in df.columns and n>0 and df['report_date'].notna().mean()>=0.8); raw_cols=[c for c in df.columns if c.startswith('raw__')]; e_ok=(bool(raw_cols) and n>0 and df[raw_cols].notna().any(axis=1).mean()>=0.8); p_ok=('clean_puf_pct' in df.columns and 'effective_recovery' in df.columns); print('1' if (r_ok and e_ok and p_ok) else '0')")
               if [ "${HAS_META}" = "1" ]; then
                 DAYS_BACK="14"
               else

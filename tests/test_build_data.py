@@ -42,9 +42,9 @@ def test_solve_par_spread_vec_cases():
     upf_zero = 0.0
 
     res = solve_par_spread_vec(
-        [upf_pos, upf_neg, upf_zero, -0.50, 0.05],
-        [100.0, 100.0, 100.0, 100.0, 100.0],
-        [5.0, 5.0, 5.0, 5.0, 0.10],
+        [upf_pos, upf_neg, upf_zero, -0.50, 0.05, 0.005],
+        [100.0, 100.0, 100.0, 100.0, 100.0, 100.0],
+        [5.0, 5.0, 5.0, 5.0, 0.02, 0.10],
     )
 
     assert np.isclose(res[0], 325.0, atol=0.05)
@@ -52,8 +52,14 @@ def test_solve_par_spread_vec_cases():
     assert np.isclose(res[2], 100.0, atol=0.01)
     # Infeasible huge negative upfront should return NaN rather than clamping to 1 bp
     assert np.isnan(res[3])
-    # Tenor <= 0.25 should return NaN
+    # Tenor < 0.05 should return NaN, while 0.10 is solvable
     assert np.isnan(res[4])
+    assert np.isfinite(res[5]) and res[5] > 0
+
+    # Vectorized recovery array support (Subordinated R=0.20 vs Senior R=0.40)
+    res_rec = solve_par_spread_vec([0.65, 0.65], [100.0, 100.0], [5.0, 5.0], recovery=[0.40, 0.20])
+    assert np.isnan(res_rec[0])  # infeasible at R=0.40
+    assert np.isfinite(res_rec[1]) and res_rec[1] > 2000.0  # solvable at R=0.20
 
 
 def test_normalize_coupon_bps():
@@ -1114,8 +1120,14 @@ def test_exact_isda_pts_upfront_guard(tmp_path: Path):
     pd.DataFrame(rows).to_csv(csv_path, index=False)
     df = parse_all_cds_csvs([csv_path])
 
-    pts_row = df[df["dissem_id"] == "PTS1"]
-    assert pts_row.empty or np.isnan(pts_row.iloc[0]["par_spread_bps"])
+    pts_row = df[df["dissem_id"] == "PTS1"].iloc[0]
+    # Native coupon_bps stays NaN for full provenance, while effective_coupon_bps is backfilled to 500 bps
+    assert pd.isna(pts_row["coupon_bps"])
+    assert np.isclose(pts_row["effective_coupon_bps"], 500.0)
+    assert bool(pts_row["coupon_inferred"]) is True
+    assert pts_row["pricing_source"] != "direct_spread"
+    assert pts_row["pricing_source"].startswith("ufro_")
+    assert np.isfinite(pts_row["par_spread_bps"]) and pts_row["par_spread_bps"] > 500.0
 
     real_row = df.loc[df["dissem_id"] == "REAL1Y"].iloc[0]
     assert real_row["pricing_source"] == "direct_spread"
@@ -2375,3 +2387,300 @@ def test_cross_currency_ufro_and_usd_notional_floor(tmp_path: Path):
     assert abs(by_id.loc["XCCY_OK", "par_spread_bps"] - 600.0) < 1.0
     assert by_id.loc["XCCY_MULTI", "pricing_source"] == "chum_bucket"
     assert by_id.loc["TINY_JPY", "pricing_source"] == "chum_bucket"
+
+
+def test_archive_safe_trs_purge_preserves_secd_nt_hy_cds(tmp_path: Path):
+    """Archive-safe TRS filter drops LX/BL loans, local-ccy TRS, and MODI resets while keeping SR SECD NT HY CDS."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        # Legacy Xerox/loan 1ST LIEN MODI TRS reset (no UPI FISN) -> purged
+        {
+            "Underlying Asset Name": "XEROX 1ST LIEN TL",
+            "UPI FISN": "",
+            "Underlier ID-Leg 1": "LX123456",
+            "Dissemination Identifier": "TRS_LX",
+            "Action type": "MODI",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:00:00Z",
+            "Expiration Date": "2030-06-30T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "",
+            "Spread-Leg 1": "0.0135",
+            "Spread notation-Leg 1": "3",
+        },
+        # Local currency sovereign TRS in BRL -> purged
+        {
+            "Underlying Asset Name": "Brazil Letras do Tesouro Nacional",
+            "UPI FISN": "",
+            "Dissemination Identifier": "TRS_BRL",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:01:00Z",
+            "Expiration Date": "2028-01-01T00:00:00Z",
+            "Notional amount-Leg 1": "25,000,000",
+            "Notional currency-Leg 1": "BRL",
+            "Fixed rate-Leg 1": "",
+            "Spread-Leg 1": "0.0075",
+            "Spread notation-Leg 1": "3",
+        },
+        # Legitimate HY CDS whose ISDA Ref Obl is SR SECD NT 144A -> MUST BE KEPT
+        {
+            "Underlying Asset Name": "American Airlines Group Inc.",
+            "UPI Underlier Name": "SR SECD NT 144A",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "AAL_KEEP",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:02:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "12000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    assert set(df["dissem_id"]) == {"AAL_KEEP"}
+    assert df.attrs["excluded_trs_count"] == 2
+
+
+def test_semicolon_ufro_uwin_extraction_and_ambiguous_rejection(tmp_path: Path):
+    """Single-UFRO UFRO;UWIN is extracted cleanly with provenance; UFRO;UFRO remains chum_bucket."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        {
+            "Underlying Asset Name": "LANXESS AKTIENGESELLSCHAFT",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "SEMI_OK",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-11-25T16:32:55Z",
+            "Effective Date": "2026-11-26",
+            "Expiration Date": "2030-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "141157.58;55189.38",
+            "Other payment type": "UFRO;UWIN",
+            "Other payment currency": "EUR;EUR",
+        },
+        {
+            "Underlying Asset Name": "Radiate Holdco LLC",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "SEMI_AMBIG",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-04T16:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "24109.52;617.98",
+            "Other payment type": "UFRO;UFRO",
+            "Other payment currency": "USD;USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+    ok = by_id.loc["SEMI_OK"]
+    assert ok["pricing_source"] != "chum_bucket"
+    assert np.isfinite(ok["par_spread_bps"]) and ok["par_spread_bps"] > 100.0
+    assert "raw__Other payment (Original Multi-Leg)" in df.columns
+    assert "UFRO;UWIN" in str(ok["raw__Other payment (Original Multi-Leg)"])
+    assert by_id.loc["SEMI_AMBIG", "pricing_source"] == "chum_bucket"
+
+
+def test_distressed_xerox_solver_and_traceability_roundtrip(tmp_path: Path):
+    """Distressed Xerox 65-91% UFRO solves consistently across 100/500bp, blank-coupon 0.0091, and capped $5M+."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_04.csv"
+    rows = [
+        # 5Y 100bp clean ~89.2%
+        {
+            "Underlying Asset Name": "XEROX CORPORATION",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "XRX_100",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-04T15:00:00Z",
+            "Effective Date": "2026-12-05",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "1780000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 5Y 500bp clean ~86.3%
+        {
+            "Underlying Asset Name": "XEROX CORPORATION",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "XRX_500",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-04T15:10:00Z",
+            "Effective Date": "2026-12-05",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "1722000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Real blank-coupon 0.0091 = 91 pts upfront on $2M 3Y (Dec 4 -> Dec 5 eff, 76d from Sep 21 -> acc100=0.2111%)
+        # $1,815,833 / $2,000,000 = 0.9079165 -> 0.91 - 0.002111 = 0.907889 (err100 ~ 0.00003!)
+        {
+            "Underlying Asset Name": "Xerox Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "XRX_BLANK91",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-04T13:34:33Z",
+            "Effective Date": "2026-12-05",
+            "Expiration Date": "2029-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "",
+            "Spread-Leg 1": "0.0091",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": "1815833.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Capped $5M+ Xerox print at ~86% upfront anchored by >5,000 bps uncapped pool
+        {
+            "Underlying Asset Name": "XEROX CORPORATION",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "XRX_CAP",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-04T15:20:00Z",
+            "Effective Date": "2026-12-05",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000+",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "4305000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+
+    for rid in ("XRX_100", "XRX_500", "XRX_BLANK91", "XRX_CAP"):
+        r = by_id.loc[rid]
+        assert np.isfinite(r["par_spread_bps"]) and r["par_spread_bps"] > 5000.0
+        assert np.isfinite(r["clean_puf_pct"]) and r["clean_puf_pct"] >= 80.0
+        assert np.isfinite(r["effective_recovery"]) and r["effective_recovery"] < 0.20
+
+    # Same issuer+seniority quoting recovery eliminates cross-coupon sawtoothing
+    assert by_id.loc["XRX_100", "effective_recovery"] == by_id.loc["XRX_500", "effective_recovery"]
+    # Blank-coupon 0.0091 inferred 100 bps coupon while keeping native coupon_bps NaN
+    assert pd.isna(by_id.loc["XRX_BLANK91", "coupon_bps"])
+    assert by_id.loc["XRX_BLANK91", "effective_coupon_bps"] == 100.0
+    assert bool(by_id.loc["XRX_BLANK91", "coupon_inferred"]) is True
+    # Capped $5M+ print verified by >5,000 bps distressed anchor pool
+    assert by_id.loc["XRX_CAP", "pricing_source"] == "ufro_capped_verified"
+
+    # Deterministic local regeneration check from (clean_puf_pct, effective_coupon_bps, tenor_yrs, effective_recovery)
+    regen = solve_par_spread_vec(
+        by_id["clean_puf_pct"].to_numpy(dtype=float) / 100.0,
+        by_id["effective_coupon_bps"].to_numpy(dtype=float),
+        by_id["tenor_yrs"].to_numpy(dtype=float),
+        r=0.042,
+        recovery=by_id["effective_recovery"].to_numpy(dtype=float),
+    )
+    assert np.allclose(regen, by_id["par_spread_bps"].to_numpy(dtype=float), atol=0.05)
+
+    dash = export_dashboard_json(df, tmp_path / "dash.json", days_back=14, files_processed=1)
+    raw = export_raw_prints_json(df, tmp_path / "raw.json")
+    assert all(k in dash["cols"] for k in ("puf", "er", "ec"))
+    assert all(k in raw["cols"] for k in ("clean_puf_pct", "effective_recovery", "effective_coupon_bps", "coupon_inferred"))
+
+
+def test_subordinated_recovery_priced_nova_and_lifecycle_unpriced(tmp_path: Path):
+    """is_sub solves at R=0.20; priced NOVA solves isolated from anchors; benign unpriced rows become lifecycle_unpriced."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        # Subordinated 5Y print at 40% clean upfront with 500bp coupon -> R=0.20
+        {
+            "Underlying Asset Name": "Barclays Bank PLC",
+            "UPI FISN": "NA/CDS Corp SN Sub",
+            "Dissemination Identifier": "SUB_20",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:00:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "800000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Priced NOVA with non-zero UFRO -> solves via UFRO (not chum_bucket)
+        {
+            "Underlying Asset Name": "Acme Novation Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "NOVA_PRICED",
+            "Action type": "NEWT",
+            "Event type": "NOVA",
+            "Execution Timestamp": "2026-12-18T14:05:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "-25000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # Unpriced NOVA -> lifecycle_unpriced
+        {
+            "Underlying Asset Name": "Acme Novation Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "NOVA_ZERO",
+            "Action type": "NEWT",
+            "Event type": "NOVA",
+            "Execution Timestamp": "2026-12-18T14:10:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        # Dummy $5 notional row -> lifecycle_unpriced
+        {
+            "Underlying Asset Name": "Dollar Tree, Inc.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "DUMMY_5",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:15:00Z",
+            "Expiration Date": "2027-05-31T00:00:00Z",
+            "Notional amount-Leg 1": "5",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "",
+            "Other payment amount": "0",
+            "Other payment type": "UFRO",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+    assert by_id.loc["SUB_20", "effective_recovery"] == 0.20
+    assert np.isfinite(by_id.loc["SUB_20", "par_spread_bps"])
+    assert by_id.loc["NOVA_PRICED", "pricing_source"] == "ufro_signed"
+    assert np.isfinite(by_id.loc["NOVA_PRICED", "par_spread_bps"])
+    assert by_id.loc["NOVA_ZERO", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["DUMMY_5", "pricing_source"] == "lifecycle_unpriced"

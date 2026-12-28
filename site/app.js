@@ -10,6 +10,127 @@
   const LIQUID_TENORS = ["1Y", "2Y", "3Y", "5Y", "7Y", "10Y"];
   const TENOR_YEARS = { "6M": 0.5, "1Y": 1, "2Y": 2, "3Y": 3, "4Y": 4, "5Y": 5, "7Y": 7, "10Y": 10, ">10Y": 15 };
   const SUBORDINATED_RECOVERY = 0.20;
+  const ISSUER_RECOVERY_OVERRIDES = {
+    XEROX: 0.20,
+    "ALTICE FINCO": 0.15,
+    CSC: 0.15,
+    "CSC HOLDINGS": 0.15,
+    HERTZ: 0.15,
+    IHEARTCOMMUNICATIONS: 0.15,
+  };
+  const ENTITY_TOKEN_EXPAND = {
+    MTR: "MOTOR",
+    CR: "CREDIT",
+    COMMS: "COMMUNICATIONS",
+    COMM: "COMMUNICATIONS",
+    CAP: "CAPITAL",
+    HLDGS: "HOLDINGS",
+    HLDG: "HOLDINGS",
+    INTL: "INTERNATIONAL",
+    FIN: "FINANCE",
+    SVCS: "SERVICES",
+    SVC: "SERVICE",
+    TECH: "TECHNOLOGY",
+    SYS: "SYSTEMS",
+    INDS: "INDUSTRIES",
+    MFG: "MANUFACTURING",
+    MGMT: "MANAGEMENT",
+    PRODS: "PRODUCTS",
+    PTNRS: "PARTNERS",
+    PROPS: "PROPERTIES",
+  };
+  const ENTITY_SUFFIX_RE =
+    /\s+(?:PUBLIC\s+LIMITED\s+COMPANY|DESIGNATED\s+ACTIVITY\s+COMPANY|CORPORATION|CORP|INCORPORATED|INC|LIMITED|LTD|COMPANY|CO|PLC|L\s*L\s*C|LLC|L\s*P|LP|LLP|N\s*V|NV|B\s*V|BV|S\s*A\s*R\s*L|SARL|S\s*A\s*S|SAS|S\s*P\s*A|SPA|S\s*A|SA|A\s*G|AG|A\s*S|AS|S\s*E|SE|GMBH|KGAA|DAC|AB|ASA|OYJ|AKTIENGESELLSCHAFT|AKTIEBOLAGET|AKTIEBOLAG|HOLDINGS?|GROUP|GRP|USA|U\s*S\s*A|U\s*S)$/;
+  const ENTITY_ALIAS_MAP = {
+    WHR: "WHIRLPOOL",
+    AMD: "ADVANCED MICRO DEVICES",
+    IBM: "INTERNATIONAL BUSINESS MACHINES",
+    NVDA: "NVIDIA",
+    INTC: "INTEL",
+    MSFT: "MICROSOFT",
+    AMZN: "AMAZON",
+    ORCL: "ORACLE",
+    NFLX: "NETFLIX",
+    DIS: "WALT DISNEY",
+    BA: "BOEING",
+    GM: "GENERAL MOTORS",
+    GE: "GENERAL ELECTRIC",
+    STLA: "STELLANTIS",
+    SFTBY: "SOFTBANK",
+    SFTBF: "SOFTBANK",
+    NEE: "NEXTERA ENERGY",
+    AVGO: "BROADCOM",
+    STM: "STMICROELECTRONICS",
+    TSM: "TAIWAN SEMICONDUCTOR MANUFACTURING",
+    TSMC: "TAIWAN SEMICONDUCTOR MANUFACTURING",
+    BABA: "ALIBABA",
+    VZ: "VERIZON COMMUNICATIONS",
+    CMCSA: "COMCAST",
+    JPM: "JPMORGAN CHASE",
+    BAC: "BANK OF AMERICA",
+    GS: "GOLDMAN SACHS",
+    MS: "MORGAN STANLEY",
+    WFC: "WELLS FARGO",
+    AXP: "AMERICAN EXPRESS",
+    COF: "CAPITAL ONE FINANCIAL",
+    PG: "PROCTER AND GAMBLE",
+    UNH: "UNITEDHEALTH",
+    CSCO: "CISCO SYSTEMS",
+    F: "FORD MOTOR",
+    XOM: "EXXON MOBIL",
+    CVX: "CHEVRON",
+  };
+  const ENTITY_ACRONYMS = new Set([
+    "IBM", "AMD", "RTX", "UBS", "CSX", "APA", "NVIDIA", "HP", "HPE", "GE", "GM",
+    "AT", "AES", "AIG", "AEP", "BBVA", "BNP", "BP", "BT", "CNA", "CNH", "CVS",
+    "DISH", "EOG", "EQT", "GMAC", "HSBC", "ING", "ITC", "JPM", "KPN", "LVMH",
+    "MGM", "MPT", "MTN", "NRG", "NXP", "OXY", "PNC", "PPG", "RBS", "RWE", "SAP",
+    "STM", "TDC", "TEVA", "TJX", "TSMC", "UPS", "VFC", "WPP", "YPF", "PLC", "LLC",
+    "LP", "NV", "BV", "SA", "AG", "SE", "AB", "DAC", "USA", "UK",
+  ]);
+  const entityKeyCache = new Map();
+  function resolveEntityKey(issuer) {
+    const raw = String(issuer || "").trim();
+    if (!raw) return "UNKNOWN";
+    const cached = entityKeyCache.get(raw);
+    if (cached !== undefined) return cached;
+
+    let s = raw.replace(/\s*\(Sub\)\s*$/i, "");
+    s = s.replace(/\/\s*The\s*$/i, "");
+    s = s.replace(/\bAT\s*&\s*T\b/gi, "AT AND T");
+    s = s.replace(/\bInc\.?\s+4T$/i, "Inc");
+    s = s.replace(/&/g, " AND ");
+    s = s.replace(/[.,;:'"/\\()\-]+/g, " ");
+    s = s.replace(/\s+/g, " ").trim().toUpperCase();
+    s = s.replace(/^THE\s+/, "");
+    s = s.replace(/\bSOCIETA\s+PER\s+AZIONI\b/g, "SPA");
+    s = s.replace(/\bSOCIEDAD\s+ANONIMA\b/g, "SA");
+    s = s.replace(/\bSOCIETE\s+ANONYME\b/g, "SA");
+    s = s.replace(/\bL\s+L\s+C\b/g, "LLC");
+    s = s.replace(/\bL\s+P\b/g, "LP");
+    s = s.replace(/\bN\s+V\b/g, "NV");
+    s = s.replace(/\bB\s+V\b/g, "BV");
+    s = s.replace(/\bS\s+A\s+R\s+L\b/g, "SARL");
+    s = s.replace(/\bS\s+P\s+A\b/g, "SPA");
+    s = s.replace(/\bS\s+A\s+S\b/g, "SAS");
+    s = s.replace(/\bS\s+A\b/g, "SA");
+    s = s.replace(/\bA\s+G\b/g, "AG");
+    s = s.replace(/\bS\s+E\b/g, "SE");
+
+    s = s
+      .split(" ")
+      .map((tok) => ENTITY_TOKEN_EXPAND[tok] || tok)
+      .join(" ");
+
+    let prev = null;
+    while (prev !== s) {
+      prev = s;
+      s = s.replace(ENTITY_SUFFIX_RE, "").trim();
+    }
+    const mapped = ENTITY_ALIAS_MAP[s] || s || raw.toUpperCase();
+    entityKeyCache.set(raw, mapped);
+    return mapped;
+  }
   const THEME_DEFAULT = { key: "corporate_other", label: "Corporate (Other)", recovery: 0.40, cls: "theme-corp" };
   const THEME_DEFS = [
     { key: "hyperscaler", label: "Hyperscaler", recovery: 0.40, cls: "theme-ai", pattern: /(?:^META$|\b(?:MICROSOFT|ALPHABET|GOOGLE|AMAZON|META PLATFORMS|ORACLE|APPLE INC|ALIBABA|BAIDU|TENCENT|OPENAI|ANTHROPIC|XAI)\b)/i },
@@ -26,10 +147,11 @@
     { key: "energy", label: "Energy & Oil/Gas", recovery: 0.42, cls: "theme-eng", pattern: /(?:VENTURE_GLOBAL|\b(?:PETROLEOS MEXICANOS|PEMEX|PETROBRAS|PETROLEO BRASILEIRO|EXXON|CHEVRON|CONOCOPHILLIPS|OCCIDENTAL PETROLEUM|DEVON ENERGY|EOG RESOURCES|PIONEER NATURAL|DIAMONDBACK|HESS CORP|APA CORP|APACHE|OVINTIV|MURPHY OIL|SM ENERGY|MARATHON OIL|MARATHON PETROLEUM|VALERO|PHILLIPS 66|HF SINCLAIR|PBF ENERGY|CHESAPEAKE|EXPAND ENERGY|EQT CORP|ANTERO|RANGE RESOURCES|SOUTHWESTERN ENERGY|COTERRA|PERMIAN RESOURCES|CHORD ENERGY|CIVITAS|MATADOR|HILCORP|VENTURE GLOBAL|CHENIERE|ENBRIDGE|KINDER MORGAN|WILLIAMS COMPANIES|TRANSCANADA|TC ENERGY|ONEOK|ENERGY TRANSFER|ENTERPRISE PRODUCTS|TARGA RESOURCES|PLAINS ALL AMERICAN|WESTERN MIDSTREAM|PEMBINA|HALLIBURTON|SCHLUMBERGER|SLB\b|BAKER HUGHES|TRANSOCEAN|VALARIS|NOBLE CORP|NABORS|WEATHERFORD|TECHNIPFMC|SAIPEM|SUBSEA 7|BP P\.L\.C|BP CAPITAL|SHELL PLC|ROYAL DUTCH SHELL|TOTALENERGIES|TOTAL SA|REPSOL|ENI S\.P\.A|EQUINOR|GALP|OMV AG|SUNCOR|CANADIAN NATURAL RESOURCES|CENOVUS|IMPERIAL OIL|SANTOS|WOODSIDE|INPEX|ARAMCO|QATARENERGY|ECOPETROL|YPF|PETROLEUM|OIL\s+&\s+GAS|PIPELINES|DRILLING|OFFSHORE))/i },
     { key: "healthcare", label: "Healthcare & Pharma", recovery: 0.35, cls: "theme-hc", pattern: /\b(?:HCA\b|TENET HEALTHCARE|COMMUNITY HEALTH SYSTEMS|UNIVERSAL HEALTH|LIFEPOINT|CHS\/COMMUNITY|SELECT MEDICAL|ACADIA HEALTHCARE|DAVITA|FRESENIUS|MEDLINE|BAXTER|BECTON DICKINSON|BOSTON SCIENTIFIC|MEDTRONIC|STRYKER|ABBOTT|ZIMMER BIOMET|EDWARDS LIFESCIENCES|ALCON|THERMO FISHER|DANAHER|AGILENT|ILLUMINA|IQVIA|QUEST DIAGNOSTICS|LABCORP|LABORATORY CORP|CVS HEALTH|UNITEDHEALTH|CIGNA|ELEVANCE|ANTHEM|HUMANA|CENTENE|MOLINA HEALTHCARE|MCKESSON|CARDINAL HEALTH|AMERISOURCEBERGEN|CENCORA|WALGREENS|PFIZER|AMGEN|ABBVIE|JOHNSON & JOHNSON|MERCK|ELI LILLY|BRISTOL-MYERS|GILEAD|BIOGEN|REGENERON|MODERNA|VERTEX|VIATRIS|ORGANON|ZOETIS|BAUSCH HEALTH|VALEANT|TEVA PHARMA|JAZZ PHARMA|PERRIGO|CATALENT|ASTRAZENECA|GLAXOSMITHKLINE|GSK\b|SANOFI|NOVARTIS|ROCHE\b|BAYER\b|NOVO NORDISK|TAKEDA|ASTELLAS|DAIICHI SANKYO|EISAI|GRIFOLS|NIDDA HEALTHCARE|STADA|LONZA|PHARMA|PHARMACEUTICAL|PHARMACEUTICALS|HEALTHCARE|BIOTECH|THERAPEUTICS|BIOSCIENCES|HOSPITALS?)/i },
     { key: "telecom_media", label: "Telecom & Media", recovery: 0.38, cls: "theme-tmt", pattern: /(?:IHEART|\b(?:AT&T|VERIZON|T-MOBILE|SPRINT|COMCAST|CHARTER COMM|CCO HOLDINGS|ALTICE|CSC HOLDINGS|CABLEVISION|DISH NETWORK|ECHOSTAR|DIRECTV|FRONTIER COMM|LUMEN TECH|CENTURYLINK|WINDSTREAM|CONSOLIDATED COMM|UNITI GROUP|COGENT|VIRGIN MEDIA|ZIGGO|LIBERTY GLOBAL|LIBERTY LATIN|VODAFONE|BRITISH TELECOM|BT GROUP|DEUTSCHE TELEKOM|ORANGE SA|TELEFONICA|TELECOM ITALIA|FIBERCOP|KONINKLIJKE KPN|KPN\b|SWISSCOM|TELIA|TELENOR|ELISA OYJ|CELLNEX|INWIT|ILIAD|SUNRISE HOLDCO|PROXIMUS|SFR\b|ROGERS COMM|BCE INC|BELL CANADA|TELUS|QUEBECOR|NTT|KDDI|RAKUTEN|SINGTEL|AMERICA MOVIL|MILLICOM|SES\b|EUTELSAT|INTELSAT|VIASAT|NETFLIX|WALT DISNEY|PARAMOUNT|VIACOM|WARNERMEDIA|WARNER BROS|DISCOVERY|FOX CORP|NBCUNIVERSAL|SONY|UNIVERSAL MUSIC|SPOTIFY|SIRIUS XM|CUMULUS|TEGNA|NEXSTAR|SINCLAIR BROADCAST|GRAY TELEVISION|UNIVISION|AMC NETWORKS|AMC ENTERTAINMENT|CINEMARK|WPP\b|OMNICOM|PUBLICIS|INTERPUBLIC|HAVAS|PEARSON|RELX|WOLTERS KLUWER|THOMSON REUTERS|NEWS CORP|NEW YORK TIMES|BERTELSMANN|VIVENDI|ITV PLC|PROSIEBENSAT|COX COMM|TELECOM|TELECOMMUNICATIONS|TELEKOM|BROADCASTING|MEDIA))/i },
-    { key: "tech_software", label: "Tech & Software", recovery: 0.38, cls: "theme-tech", pattern: /\b(?:SANMINA|JABIL|FLEX LTD|ARROW ELECTRONICS|AVNET|HP INC|HEWLETT PACKARD|MOTOROLA|NOKIA|ERICSSON|NEC CORP|FUJITSU|PANASONIC|HITACHI|TOSHIBA|CANON|RICOH|XEROX|PITNEY BOWES|UNISYS|DXC TECH|LEIDOS|SAIC|BOOZ ALLEN|ACCENTURE|CAPGEMINI|ATOS|WORLDLINE|NEXI|FISERV|FIDELITY NATIONAL INFO|GLOBAL PAYMENTS|PAYPAL|SALESFORCE|ADOBE|INTUIT|SERVICENOW|WORKDAY|AUTODESK|SYNOPSYS|CADENCE|CROWDSTRIKE|PALO ALTO NETWORKS|FORTINET|GEN DIGITAL|NORTONLIFELOCK|SYMANTEC|CLOUD SOFTWARE|CITRIX|TIBCO|VMWARE|OPEN TEXT|ION PLATFORM|AMADEUS|UBER TECH|LYFT|DOORDASH|SNAP INC|PINTEREST|EBAY|SOFTWARE|(?<!SPACE EXPLORATION\s)TECHNOLOGIES\b)/i },
+    { key: "office_print", label: "Commercial Print & Office", recovery: 0.32, cls: "theme-ind", pattern: /\b(?:XEROX|CANON|RICOH|PITNEY BOWES|KONICA MINOLTA|DIEBOLD NIXDORF|DONNELLEY|QUAD\/GRAPHICS)\b/i },
+    { key: "tech_software", label: "Tech & Software", recovery: 0.38, cls: "theme-tech", pattern: /\b(?:SANMINA|JABIL|FLEX LTD|ARROW ELECTRONICS|AVNET|HP INC|HEWLETT PACKARD|MOTOROLA|NOKIA|ERICSSON|NEC CORP|FUJITSU|PANASONIC|HITACHI|TOSHIBA|UNISYS|DXC TECH|LEIDOS|SAIC|BOOZ ALLEN|ACCENTURE|CAPGEMINI|ATOS|WORLDLINE|NEXI|FISERV|FIDELITY NATIONAL INFO|GLOBAL PAYMENTS|PAYPAL|SALESFORCE|ADOBE|INTUIT|SERVICENOW|WORKDAY|AUTODESK|SYNOPSYS|CADENCE|CROWDSTRIKE|PALO ALTO NETWORKS|FORTINET|GEN DIGITAL|NORTONLIFELOCK|SYMANTEC|CLOUD SOFTWARE|CITRIX|TIBCO|VMWARE|OPEN TEXT|ION PLATFORM|AMADEUS|UBER TECH|LYFT|DOORDASH|SNAP INC|PINTEREST|EBAY|SOFTWARE|(?<!SPACE EXPLORATION\s)TECHNOLOGIES\b)/i },
     { key: "retail_consumer", label: "Retail & Consumer", recovery: 0.30, cls: "theme-ret", pattern: /\b(?:WALMART|TARGET CORP|COSTCO|KROGER|ALBERTSONS|AHOLD DELHAIZE|CARREFOUR|CARRE\.|CARRF\b|CASINO GUICHARD|TESCO|SAINSBURY|BELLIS ACQUISITION|ASDA|MARKS AND SPENCER|MARKS & SPENCER|METRO AG|SEVEN & I|AEON CO|HOME DEPOT|LOWE.S|BEST BUY|AUTOZONE|O.REILLY AUTO|ADVANCE AUTO|TRACTOR SUPPLY|STAPLES|OFFICE DEPOT|KOHL.S|MACY.S|NORDSTROM|DILLARD.S|GAP INC|THE GAP|VICTORIA.S SECRET|BATH & BODY WORKS|L BRANDS|TJX|ROSS STORES|BURLINGTON|DOLLAR GENERAL|DOLLAR TREE|FIVE BELOW|FOOT LOCKER|DICK.S SPORTING|WAYFAIR|CHEWY|QVC|QRATE|NEXT PLC|KINGFISHER|INDITEX|FAST RETAILING|ADIDAS|PUMA|NIKE|VF CORP|PVH CORP|RALPH LAUREN|TAPESTRY|CAPRI HOLDINGS|LEVI STRAUSS|UNDER ARMOUR|HANESBRANDS|LVMH|KERING|HERMES|RICHEMONT|BURBERRY|ESSILORLUXOTTICA|WHIRLPOOL|ELECTROLUX|NEWELL BRANDS|MATTEL|HASBRO|LEGGETT & PLATT|TEMPUR SEALY|MOHAWK|PROCTER & GAMBLE|UNILEVER|HENKEL|COLGATE|KIMBERLY-CLARK|CLOROX|CHURCH & DWIGHT|RECKITT|ESTEE LAUDER|COTY|L.OREAL|BEIERSDORF|NESTLE|PEPSICO|COCA-COLA|MONDELEZ|KRAFT HEINZ|GENERAL MILLS|KELLOGG|KELLANOVA|CONAGRA|CAMPBELL|HERSHEY|MARS INC|SMUCKER|MCCORMICK|POST HOLDINGS|TYSON FOODS|PILGRIM.S PRIDE|HORMEL|LAMB WESTON|BUNGE|ARCHER-DANIELS|LOUIS DREYFUS|CARGILL|SUEDZUCKER|BARRY CALLEBAUT|DANONE|ASSOCIATED BRITISH FOODS|ANHEUSER-BUSCH|AB INBEV|MOLSON COORS|HEINEKEN|CARLSBERG|CONSTELLATION BRANDS|DIAGEO|PERNOD|BROWN-FORMAN|BACARDI|ALTRIA|PHILIP MORRIS|BRITISH AMERICAN TOBACCO|IMPERIAL BRANDS|JAPAN TOBACCO|SYSCO|US FOODS|PERFORMANCE FOOD|SUPERMARKETS?|RETAIL|FOODS|BEVERAGES?|BREWING|TOBACCO)/i },
     { key: "materials_mining", label: "Materials & Packaging", recovery: 0.38, cls: "theme-mat", pattern: /\b(?:DOMTAR|INTERNATIONAL PAPER|WESTROCK|SMURFIT|STORA ENSO|UPM-KYMMENE|NIPPON PAPER|OJI HOLDINGS|MONDI|PACKAGING CORP|GRAPHIC PACKAGING|ARDAGH|OI EUROPEAN|OWENS-ILLINOIS|O-I GLASS|BALL CORP|CROWN HOLDINGS|BERRY GLOBAL|SEALED AIR|AMCOR|APTARGROUP|SILGAN|SONOCO|PACTIV|NOVELIS|ALCOA|KAISER ALUMINUM|CENTURY ALUMINUM|ARCELORMITTAL|UNITED STATES STEEL|U\.S\. STEEL|NUCOR|STEEL DYNAMICS|CLEVELAND-CLIFFS|NIPPON STEEL|JFE HOLDINGS|POSCO|THYSSENKRUPP|SSAB|VOESTALPINE|FREEPORT-MCMORAN|NEWMONT|BARRICK|AGNICO EAGLE|KINROSS|ANGLOGOLD|GOLD FIELDS|SOUTHERN COPPER|ANTOFAGASTA|TECK RESOURCES|FIRST QUANTUM|LUNDIN MINING|RIO TINTO|BHP\b|VALE SA|VALE OVERSEAS|ANGLO AMERICAN|GLENCORE|SOUTH32|FORTESCUE|MOSAIC|NUTRIEN|CF INDUSTRIES|YARA|INEOS|DOW CHEMICAL|THE DOW\b|DUPONT|LYONDELLBASELL|WESTLAKE|OLIN CORP|CELANESE|EASTMAN CHEM|HUNTSMAN|ASHLAND|AVIENT|CHEMOURS|TRONOX|CABOT CORP|RPM INT|SHERWIN-WILLIAMS|PPG IND|AXALTA|AKZO NOBEL|BASF|COVESTRO|LANXESS|EVONIK|SOLVAY|SYENSQO|ARKEMA|CLARIANT|AIR LIQUIDE|LINDE|AIR PRODUCTS|ECOLAB|INTL FLAVORS|GIVAUDAN|DSM-FIRMENICH|SHIN-ETSU|MITSUBISHI CHEM|SUMITOMO CHEM|ASAHI KASEI|TORAY|HEIDELBERG MATERIALS|HEIDELBERGCEMENT|HOLCIM|LAFARGE|CEMEX|CRH PLC|SAINT-GOBAIN|VULCAN MATERIALS|MARTIN MARIETTA|EAGLE MATERIALS|OWENS CORNING|BUILDERS FIRSTSOURCE|STANDARD BUILDING|JAMES HARDIE|MASCO|FORTUNE BRANDS|LOUISIANA-PACIFIC|BOISE CASCADE|PACKAGING|CHEMICALS?|MINING|STEEL|ALUMINUM|CEMENT|PAPER)/i },
-    { key: "industrials", label: "Industrials & Aerospace", recovery: 0.38, cls: "theme-ind", pattern: /\b(?:SPACE EXPLORATION|SPACEX|BOEING|AIRBUS|LOCKHEED MARTIN|NORTHROP GRUMMAN|RAYTHEON|RTX\b|GENERAL DYNAMICS|L3HARRIS|HUNTINGTON INGALLS|TEXTRON|TRANSDIGM|SPIRIT AEROSYSTEMS|HOWMET|HEICO|BOMBARDIER|EMBRAER|ROLLS-ROYCE|BAE SYSTEMS|THALES|LEONARDO|SAFRAN|MTU AERO|RHEINMETALL|CATERPILLAR|DEERE|CNH INDUSTRIAL|AGCO|CUMMINS|PACCAR|TRATON|DAIMLER TRUCK|KOMATSU|KUBOTA|SANDVIK|ATLAS COPCO|EPIROC|HONEYWELL|GENERAL ELECTRIC|SIEMENS|ABB LTD|EMERSON|ROCKWELL|PARKER-HANNIFIN|ILLINOIS TOOL|DOVER CORP|FORTIVE|INGERSOLL RAND|XYLEM|CARRIER GLOBAL|OTIS WORLDWIDE|TRANE TECH|JOHNSON CONTROLS|LENNOX|REXEL|WESCO|GRAINGER|FASTENAL|UNITED RENTALS|ASHTEAD|HERC HOLDINGS|ALSTOM|WABTEC|KNORR-BREMSE|UNION PACIFIC|CSX CORP|NORFOLK SOUTHERN|BURLINGTON NORTHERN|BNSF|CANADIAN NATIONAL|CANADIAN PACIFIC|FEDEX|UNITED PARCEL SERVICE|UPS\b|DEUTSCHE POST|DHL\b|POSTNL|ROYAL MAIL|INTERNATIONAL DISTRIBUTIONS|DSV\b|KUEHNE|ROBINSON|XPO INC|GXO LOGISTICS|RYDER SYSTEM|MAERSK|CMA CGM|HAPAG-LLOYD|ZIM INTEGRATED|STENA|DONNELLEY|ADECCO|MANPOWER|RANDSTAD|SECURITAS|BRINK.S|WASTE MANAGEMENT|REPUBLIC SERVICES|WASTE CONNECTIONS|CLEAN HARBORS|STERICYCLE|GFL ENVIRONMENTAL|CINTAS|ARAMARK|COMPASS GROUP|SODEXO|ISS A\/S|RENTOKIL|VERISK|EQUIFAX|EXPERIAN|TRANSUNION|AEROSPACE|DEFENSE|RAILWAY|LOGISTICS|SHIPPING)/i },
+    { key: "industrials", label: "Industrials & Aerospace", recovery: 0.38, cls: "theme-ind", pattern: /\b(?:SPACE EXPLORATION|SPACEX|BOEING|AIRBUS|LOCKHEED MARTIN|NORTHROP GRUMMAN|RAYTHEON|RTX\b|GENERAL DYNAMICS|L3HARRIS|HUNTINGTON INGALLS|TEXTRON|TRANSDIGM|SPIRIT AEROSYSTEMS|HOWMET|HEICO|BOMBARDIER|EMBRAER|ROLLS-ROYCE|BAE SYSTEMS|THALES|LEONARDO|SAFRAN|MTU AERO|RHEINMETALL|CATERPILLAR|DEERE|CNH INDUSTRIAL|AGCO|CUMMINS|PACCAR|TRATON|DAIMLER TRUCK|KOMATSU|KUBOTA|SANDVIK|ATLAS COPCO|EPIROC|HONEYWELL|GENERAL ELECTRIC|SIEMENS|ABB LTD|EMERSON|ROCKWELL|PARKER-HANNIFIN|ILLINOIS TOOL|DOVER CORP|FORTIVE|INGERSOLL RAND|XYLEM|CARRIER GLOBAL|OTIS WORLDWIDE|TRANE TECH|JOHNSON CONTROLS|LENNOX|REXEL|WESCO|GRAINGER|FASTENAL|UNITED RENTALS|ASHTEAD|HERC HOLDINGS|ALSTOM|WABTEC|KNORR-BREMSE|UNION PACIFIC|CSX CORP|NORFOLK SOUTHERN|BURLINGTON NORTHERN|BNSF|CANADIAN NATIONAL|CANADIAN PACIFIC|FEDEX|UNITED PARCEL SERVICE|UPS\b|DEUTSCHE POST|DHL\b|POSTNL|ROYAL MAIL|INTERNATIONAL DISTRIBUTIONS|DSV\b|KUEHNE|ROBINSON|XPO INC|GXO LOGISTICS|RYDER SYSTEM|MAERSK|CMA CGM|HAPAG-LLOYD|ZIM INTEGRATED|STENA|ADECCO|MANPOWER|RANDSTAD|SECURITAS|BRINK.S|WASTE MANAGEMENT|REPUBLIC SERVICES|WASTE CONNECTIONS|CLEAN HARBORS|STERICYCLE|GFL ENVIRONMENTAL|CINTAS|ARAMARK|COMPASS GROUP|SODEXO|ISS A\/S|RENTOKIL|VERISK|EQUIFAX|EXPERIAN|TRANSUNION|AEROSPACE|DEFENSE|RAILWAY|LOGISTICS|SHIPPING)/i },
     { key: "financials", label: "Financials", recovery: 0.35, cls: "theme-fin", pattern: /\b(?:JPMORGAN|GOLDMAN SACHS|MORGAN STANLEY|BANK OF AMERICA|MERRILL LYNCH|CITIGROUP|CITIBANK|WELLS FARGO|U\.S\. BANCORP|PNC FINANCIAL|TRUIST|CAPITAL ONE|AMERICAN EXPRESS|DISCOVER FINANCIAL|SYNCHRONY|ALLY FINANCIAL|SLM CORP|NAVIENT|ONEMAIN|ARES CAPITAL|BLUE OWL|OWL ROCK|GOLUB|MAIN STREET CAPITAL|FS KKR|BLACKSTONE|BLACKROCK|KKR\b|APOLLO GLOBAL|CARLYLE|ARES MANAGEMENT|BROOKFIELD CORP|SANTANDER|BBVA|BANCO|BANK|BANCORP|BANCA|SPARKASSE|CAIXABANK|BNP PARIBAS|SOCIETE GENERALE|SG 5,250PCT|CREDIT AGRICOLE|BPCE|NATIXIS|COMMERZBANK|UNICREDIT|INTESA SANPAOLO|MEDIOBANCA|MONTE DEI PASCHI|UBS GROUP|UBS\b|CREDIT SUISSE|JULIUS BAER|BARCLAYS|HSBC|LLOYDS|NATWEST|STANDARD CHARTERED|NATIONWIDE BUILDING|ING GROEP|RABOBANK|ABN AMRO|KBC GROUP|DANSKE|NORDEA|SWEDBANK|HANDELSBANKEN|MACQUARIE|MITSUBISHI UFJ|SUMITOMO MITSUI|MIZUHO|NOMURA|DAIWA SECURITIES|BERKSHIRE HATHAWAY|CHARLES SCHWAB|FIDELITY|ROBINHOOD|CME GROUP|INTERCONTINENTAL EXCHANGE|NASDAQ|LONDON STOCK EXCHANGE|DEUTSCHE BOERSE|S&P GLOBAL|MOODY.S|MSCI|BLOCK FINANCIAL|BLOCK INC|ROCKET COMPANIES|PENNYMAC|UNITED WHOLESALE|MGIC|RADIAN GROUP|ESSENT|GENWORTH|ENACT HOLDINGS|METLIFE|PRUDENTIAL|AMERICAN INTERNATIONAL GROUP|AIG\b|CHUBB|TRAVELERS|ALLSTATE|PROGRESSIVE|HARTFORD|LINCOLN NATIONAL|PRINCIPAL FINANCIAL|VOYA|AFLAC|MANULIFE|SUN LIFE|GREAT-WEST|FAIRFAX|ALLIANZ|AXA\b|ASSICURAZIONI GENERALI|GENERALI|ZURICH INSURANCE|SWISS RE|MUENCHENER RUECK|MUNICH RE|HANNOVER RUECK|SCOR SE|AVIVA|LEGAL & GENERAL|PHOENIX GROUP|AEGON|NN GROUP|ASR NEDERLAND|CNP ASSURANCES|TOKIO MARINE|SOMPO|MS&AD|DAI-ICHI LIFE|PING AN|AIA GROUP|HUB INTERNATIONAL|MARSH & MCLENNAN|AON PLC|GALLAGHER|WILLIS TOWERS|ALLIANT HOLDINGS|BROWN & BROWN|INSURANCE|REINSURANCE|ASSURANCES|FINANCIAL SERVICES|BANCORPORATION)/i },
   ];
   const CORE_AI_THEME_KEYS = new Set([
@@ -57,27 +179,46 @@
         break;
       }
     }
-    const recovery = isSub ? SUBORDINATED_RECOVERY : matched.recovery;
+    const normKey = resolveEntityKey(base);
+    const overrideRec = !isSub && Object.prototype.hasOwnProperty.call(ISSUER_RECOVERY_OVERRIDES, normKey)
+      ? ISSUER_RECOVERY_OVERRIDES[normKey]
+      : null;
+    const recovery = isSub ? SUBORDINATED_RECOVERY : overrideRec !== null ? overrideRec : matched.recovery;
     const info = {
       themeKey: matched.key,
       theme: matched.label,
       themeCls: matched.cls,
       recovery,
       recoveryPct: Math.round(recovery * 100),
+      sectorRecovery: matched.recovery,
+      sectorRecoveryPct: Math.round(matched.recovery * 100),
+      hasRecoveryOverride: overrideRec !== null,
       isSub,
     };
     themeCache.set(key, info);
     return info;
   }
 
-  function computeImpliedDefaultPct(spreadBps, tenorKey, recovery) {
+  function computeImpliedDefaultPct(spreadBps, tenorKey, riskRecovery, solverRecovery = null) {
     const yrs = TENOR_YEARS[tenorKey];
     if (!yrs || spreadBps === null || spreadBps === undefined || !Number.isFinite(spreadBps) || spreadBps <= 0) {
       return null;
     }
-    const lgd = Math.max(0.05, 1 - recovery);
+    const effR =
+      solverRecovery !== null && solverRecovery !== undefined && Number.isFinite(solverRecovery) && solverRecovery < riskRecovery
+        ? solverRecovery
+        : riskRecovery;
+    const lgd = Math.max(0.05, 1 - effR);
     const pd = (1 - Math.exp(-((spreadBps / 10000) * yrs) / lgd)) * 100;
     return Number(pd.toFixed(2));
+  }
+
+  function fmtDistressedPufNote(puf, effRec) {
+    if (puf === null || puf === undefined || !Number.isFinite(puf) || puf < 50) return "";
+    const recTxt = effRec !== null && effRec !== undefined && Number.isFinite(effRec)
+      ? ` (Eff Rec ${Math.round(effRec * 100)}%)`
+      : "";
+    return `Clean PUF: ${fmtNum(puf, 1)}%${recTxt}`;
   }
 
   const THEME_ICONS = {
@@ -95,6 +236,7 @@
     energy: '<path d="M8 2.2S3.5 7 3.5 10a4.5 4.5 0 0 0 9 0C12.5 7 8 2.2 8 2.2z"/>',
     healthcare: '<path d="M2.2 8h2.6l1.5-3.2 2.4 6.4 1.5-3.2h3.6"/>',
     telecom_media: '<circle cx="8" cy="11.2" r="1.1" fill="currentColor" stroke="none"/><path d="M5.4 8.6a3.7 3.7 0 0 1 5.2 0M3.2 6.4a6.8 6.8 0 0 1 9.6 0M8 12.3V14"/>',
+    office_print: '<path d="M4.5 5.5V2.8h7v2.7M4.5 11.2H3a1 1 0 0 1-1-1V7a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 14 7v3.2a1 1 0 0 1-1 1h-1.5"/><rect x="4.5" y="9" width="7" height="4.5" rx=".6"/>',
     tech_software: '<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9.1 3.2 6.9 12.8"/>',
     retail_consumer: '<path d="M3.2 6h9.6l-.8 7.5H4L3.2 6z"/><path d="M5.8 6V4.6a2.2 2.2 0 0 1 4.4 0V6"/>',
     materials_mining: '<path d="M8 2 13.2 5v6L8 14l-5.2-3V5L8 2z"/><path d="M8 8v6M8 8l5.2-3M8 8 2.8 5"/>',
@@ -112,7 +254,10 @@
     if (iconOnly) {
       return `<span class="badge theme-badge wl-theme-icon-badge ${themeInfo.themeCls}" data-wl-theme-issuer="${escapeHtml(issuer)}" aria-label="${escapeHtml(themeInfo.theme)}">${themeIconSvg(themeInfo.themeKey)}</span>`;
     }
-    const tip = title ?? `Assumed Recovery: ${themeInfo.recoveryPct}%${themeInfo.isSub ? " (Subordinated)" : ""} · LGD ${100 - themeInfo.recoveryPct}%`;
+    const overrideNote = themeInfo.hasRecoveryOverride
+      ? ` (Issuer Debt-Stack Override; sector default ${themeInfo.sectorRecoveryPct}%)`
+      : "";
+    const tip = title ?? `Assumed Recovery: ${themeInfo.recoveryPct}%${themeInfo.isSub ? " (Subordinated)" : overrideNote} · LGD ${100 - themeInfo.recoveryPct}%`;
     return `<span class="badge theme-badge ${themeInfo.themeCls}" title="${escapeHtml(tip)}">${themeIconSvg(themeInfo.themeKey)}<span>${escapeHtml(themeInfo.theme)}</span></span>`;
   }
 
@@ -171,6 +316,7 @@
     ufro_capped_block_outlier: "#ef4444",
     ufro_capped_unanchored: "#64748b",
     bilateral_action: "#a855f7",
+    lifecycle_unpriced: "#64748b",
     chum_bucket: "#ec4899",
   };
   const SOURCE_LABELS = {
@@ -187,6 +333,7 @@
     ufro_capped_block_outlier: "Capped (Block Outlier)",
     ufro_capped_unanchored: "Capped (Unanchored)",
     bilateral_action: "Bilateral Action",
+    lifecycle_unpriced: "Lifecycle (Unpriced)",
     chum_bucket: "Chum Bucket",
   };
   const UNVERIFIED_CAPPED_UFRO_SOURCES = new Set([
@@ -195,12 +342,20 @@
     "ufro_capped_unanchored",
   ]);
   function isFlaggedCappedUfro(source, isCapped) {
-    if (source === "ufro_capped_verified" || source === "bilateral_action" || source === "chum_bucket") return false;
+    if (
+      source === "ufro_capped_verified" ||
+      source === "bilateral_action" ||
+      source === "lifecycle_unpriced" ||
+      source === "chum_bucket"
+    ) return false;
     if (UNVERIFIED_CAPPED_UFRO_SOURCES.has(source)) return true;
     return Boolean(isCapped && String(source || "").startsWith("ufro_"));
   }
   function isBilateralAction(source) {
     return source === "bilateral_action";
+  }
+  function isLifecycleUnpriced(source) {
+    return source === "lifecycle_unpriced";
   }
   function isChumBucket(source) {
     return source === "chum_bucket";
@@ -212,6 +367,7 @@
       Number.isFinite(spread) &&
       spread > 0 &&
       !isBilateralAction(source) &&
+      !isLifecycleUnpriced(source) &&
       !isChumBucket(source)
     );
   }
@@ -905,8 +1061,10 @@
   }
 
   function getFilters() {
+    const rawCap = (el("outlierCap").value || "").trim();
+    const parsedCap = rawCap === "" ? Infinity : Number(rawCap);
     return {
-      outlierCap: Math.max(200, Number(el("outlierCap").value) || 5000),
+      outlierCap: Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : Infinity,
       hideAmbiguous: el("hideAmbiguous").checked,
       hideCappedUfro: el("hideCappedUfro").checked,
       hideBilateral: el("hideBilateral") ? el("hideBilateral").checked : true,
@@ -917,7 +1075,7 @@
 
   function updateFilterSettingsIndicator(f) {
     const isCustom =
-      f.outlierCap !== 5000 ||
+      f.outlierCap !== 50000 ||
       !f.hideAmbiguous ||
       !f.hideCappedUfro ||
       !f.hideBilateral ||
@@ -985,6 +1143,10 @@
     const n = cols.s.length;
     const rows = new Array(n);
 
+    const pufCol = Array.isArray(cols.puf) ? cols.puf : null;
+    const erCol = Array.isArray(cols.er) ? cols.er : null;
+    const ecCol = Array.isArray(cols.ec) ? cols.ec : null;
+
     for (let k = 0; k < n; k++) {
       const tIdx = cols.t[k];
       const dStr = dates[cols.d[k]];
@@ -1001,6 +1163,9 @@
         spread: cols.s[k],
         notionalM: cols.n[k],
         coupon: cols.c[k],
+        puf: pufCol ? pufCol[k] : null,
+        effRec: erCol ? erCol[k] : null,
+        effCoupon: ecCol ? ecCol[k] : null,
         source: sources[cols.src[k]] || "unknown",
         isCapped: cols.cap[k] === 1,
       };
@@ -1041,7 +1206,7 @@
     const cleanRows = [];
     for (const r of state.rows) {
       if (f.hideBilateral && isBilateralAction(r.source)) continue;
-      if (f.hideChumBucket && isChumBucket(r.source)) continue;
+      if (f.hideChumBucket && (isChumBucket(r.source) || isLifecycleUnpriced(r.source))) continue;
       if (r.spread === null || r.spread === undefined || !Number.isFinite(r.spread) || r.spread < 0.5 || r.spread > f.outlierCap) continue;
       if (f.hideAmbiguous && r.source === "ufro_ambiguous") continue;
       if (f.hideCappedUfro && isFlaggedCappedUfro(r.source, r.isCapped)) continue;
@@ -1094,7 +1259,7 @@
         dm.get(r.date).push(r.spread);
       }
 
-      if (r.source !== "ufro_ambiguous" && !UNVERIFIED_CAPPED_UFRO_SOURCES.has(r.source) && !isBilateralAction(r.source) && !isChumBucket(r.source)) {
+      if (r.source !== "ufro_ambiguous" && !UNVERIFIED_CAPPED_UFRO_SOURCES.has(r.source) && !isBilateralAction(r.source) && !isLifecycleUnpriced(r.source) && !isChumBucket(r.source)) {
         trustedCountByIssuer.set(iss, (trustedCountByIssuer.get(iss) || 0) + 1);
         let tm = trustedTenorDateByIssuer.get(iss);
         if (!tm) {
@@ -1801,9 +1966,9 @@
     }
   }
 
-  function tvMetricVal(spreadBps, tenorKey, recovery) {
+  function tvMetricVal(spreadBps, tenorKey, recovery, solverRecovery = null) {
     if (state.tv.metric === "pd") {
-      return computeImpliedDefaultPct(spreadBps, tenorKey, recovery);
+      return computeImpliedDefaultPct(spreadBps, tenorKey, recovery, solverRecovery);
     }
     return Number.isFinite(spreadBps) && spreadBps > 0 ? spreadBps : null;
   }
@@ -1824,7 +1989,7 @@
   function buildDailyBars(rows, tenorKey, recovery) {
     const byDate = new Map();
     for (const r of rows) {
-      const val = tvMetricVal(r.spread, tenorKey, recovery);
+      const val = tvMetricVal(r.spread, tenorKey, recovery, r.effRec);
       if (val === null || !Number.isFinite(val) || val <= 0) continue;
       if (!byDate.has(r.date)) byDate.set(r.date, []);
       byDate.get(r.date).push({ ts: r.ts, val, notionalM: r.notionalM || 0 });
@@ -1882,7 +2047,7 @@
     let prev = -Infinity;
     for (const r of sorted) {
       const tInfo = classifyIssuerTheme(r.issuer);
-      const v = tvMetricVal(r.spread, tenorKey, tInfo.recovery);
+      const v = tvMetricVal(r.spread, tenorKey, tInfo.recovery, r.effRec);
       if (v === null || !Number.isFinite(v) || v <= 0) continue;
       let t = Math.floor(r.ts);
       if (t <= prev) t = prev + 1;
@@ -2289,7 +2454,7 @@
     const defaultMeta = {
       ...defaultRow,
       themeInfo: defaultTheme,
-      plotVal: tvMetricVal(defaultRow.spread, defaultTenor, defaultTheme.recovery),
+      plotVal: tvMetricVal(defaultRow.spread, defaultTenor, defaultTheme.recovery, defaultRow.effRec),
     };
 
     const renderTapeLegend = (meta) => {
@@ -2298,10 +2463,11 @@
       const col = multiTenor
         ? TV_TENOR_COLORS[metaTenor] || "#94a3b8"
         : SOURCE_COLORS[meta.source] || "#94a3b8";
-      const pdVal = computeImpliedDefaultPct(meta.spread, metaTenor, meta.themeInfo.recovery);
+      const pdVal = computeImpliedDefaultPct(meta.spread, metaTenor, meta.themeInfo.recovery, meta.effRec);
       const pdTxt = pdVal !== null ? (pdVal > 0 && pdVal < 0.05 ? "<0.1%" : `${fmtNum(pdVal, 1)}%`) : "—";
       const notTxt = meta.notionalM > 0 ? `$${meta.notionalM.toFixed(2)}M${meta.isCapped ? "+" : ""}` : "n/a";
-      const cpnTxt = meta.coupon !== null ? `${meta.coupon.toFixed(0)}bp cpn` : "n/a cpn";
+      const cpnTxt = meta.coupon !== null ? `${meta.coupon.toFixed(0)}bp cpn` : meta.effCoupon !== null && meta.effCoupon !== undefined ? `${meta.effCoupon.toFixed(0)}bp cpn*` : "n/a cpn";
+      const pufNote = fmtDistressedPufNote(meta.puf, meta.effRec);
       const tenorBadge = multiTenor
         ? `<span class="tv-tape-tenor" style="background:${col}">${escapeHtml(metaTenor)}</span>`
         : "";
@@ -2314,6 +2480,7 @@
         <span>Def: ${pdTxt}</span>
         <span>Vol: ${escapeHtml(notTxt)}</span>
         <span>${escapeHtml(cpnTxt)}</span>
+        ${pufNote ? `<span class="tv-metric-note">${escapeHtml(pufNote)}</span>` : ""}
         <span>${escapeHtml(sourceLabel(meta.source))}</span>
       </div>`;
     };
@@ -3299,7 +3466,7 @@
           const entry = tm.get(t);
           if (entry) {
             stripParts.push(`${t}: ${fmtNum(entry.spread, 0)}`);
-            const pd = computeImpliedDefaultPct(entry.spread, t, themeInfo.recovery);
+            const pd = computeImpliedDefaultPct(entry.spread, t, themeInfo.recovery, entry.effRec);
             if (pd !== null) {
               const pdTxt = pd > 0 && pd < 0.05 ? "<0.1%" : `${fmtNum(pd, 1)}%`;
               pdStripParts.push(`${t}: ${pdTxt}`);
@@ -3308,6 +3475,7 @@
         }
         const refEntry = tm.get("5Y") || lastRow;
         const qualityInfo = classifyTier(refEntry ? refEntry.spread : NaN);
+        const cardPufNote = fmtDistressedPufNote(lastRow.puf, lastRow.effRec);
 
         cards.push({
           issuer,
@@ -3316,6 +3484,8 @@
           sparkPoints,
           lastTs: lastRow.ts,
           coupon: lastRow.coupon,
+          effCoupon: lastRow.effCoupon,
+          pufNote: cardPufNote,
           source: lastRow.source,
           tenor: lastRow.tenor,
           trades: grp.length,
@@ -3341,9 +3511,12 @@
             const sign = item.delta >= 0 ? "+" : "";
             deltaHtml = `<span class="card-delta ${cls}">${sign}${fmtNum(item.delta, 1)} bps</span>`;
           }
-          const cpnTxt = item.coupon !== null ? `${item.coupon.toFixed(0)}bp cpn` : "n/a cpn";
+          const cpnTxt = item.coupon !== null ? `${item.coupon.toFixed(0)}bp cpn` : item.effCoupon !== null && item.effCoupon !== undefined ? `${item.effCoupon.toFixed(0)}bp cpn*` : "n/a cpn";
+          const overrideSuffix = item.themeInfo.hasRecoveryOverride
+            ? ` (Issuer Debt-Stack Override; sector default ${item.themeInfo.sectorRecoveryPct}%)`
+            : "";
           const cardBadges = [
-            themeBadgeHtml(item.themeInfo, { title: `Assumed Recovery: ${item.themeInfo.recoveryPct}%${item.themeInfo.isSub ? " (Subordinated)" : ""}` }),
+            themeBadgeHtml(item.themeInfo, { title: `Assumed Recovery: ${item.themeInfo.recoveryPct}%${item.themeInfo.isSub ? " (Subordinated)" : overrideSuffix}` }),
             `<span class="badge ${item.qualityInfo.tierCls}">${escapeHtml(item.qualityInfo.tier)}</span>`,
           ];
           if (isCoreAiIssuer(item.issuer)) cardBadges.push(`<span class="badge badge-core">Core AI</span>`);
@@ -3358,7 +3531,7 @@
               ${deltaHtml}
             </div>
             ${renderSparkline(item.sparkPoints, idx)}
-            <div class="card-meta">Last: ${fmtLocalDateTime(item.lastTs)} · ${cpnTxt} · ${item.trades} prints <span class="nowrap">(${escapeHtml(sourceLabel(item.source))})</span></div>
+            <div class="card-meta">Last: ${fmtLocalDateTime(item.lastTs)} · ${cpnTxt} · ${item.trades} prints <span class="nowrap">(${escapeHtml(sourceLabel(item.source))})</span>${item.pufNote ? ` · <span class="nowrap">${escapeHtml(item.pufNote)}</span>` : ""}</div>
             ${item.strip ? `<div class="card-strip">Curve (bps): ${escapeHtml(item.strip)}</div>` : ""}
             ${item.pdStrip ? `<div class="card-strip card-strip-pd">Default % (${item.themeInfo.recoveryPct}% rec): ${escapeHtml(item.pdStrip)}</div>` : ""}
           </article>`;
@@ -3383,7 +3556,7 @@
       for (const t of availTenors) {
         const entry = tm.get(t);
         row[t] = entry ? Number(entry.spread.toFixed(1)) : null;
-        row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery);
+        row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery, entry ? entry.effRec : null);
       }
       const refSpread = row["5Y"] !== undefined && row["5Y"] !== null ? row["5Y"] : meta.lastSpread;
       Object.assign(row, classifyTier(refSpread));
@@ -3570,6 +3743,7 @@
     "ufro_capped_block_outlier",
     "ufro_capped_unanchored",
     "bilateral_action",
+    "lifecycle_unpriced",
     "chum_bucket",
   ];
   const DB_UFRO_FLAG_OPTS = [
@@ -3984,11 +4158,14 @@
         acc = {
           byTenorDate: new Map(),
           byTenorLastTs: new Map(),
+          byTenorLastPuf: new Map(),
+          byTenorLastEffRec: new Map(),
           byDateCount: new Map(),
           byTenorDateCount: new Map(),
           lastTs: -Infinity,
           lastSpread: null,
           lastTenor: null,
+          lastEffRec: null,
           count: 0,
           volumeM: 0,
           hasCapped: false,
@@ -4029,6 +4206,7 @@
           acc.lastSpreadTs = r.ts;
           acc.lastSpread = r.spread;
           acc.lastTenor = r.tenor;
+          acc.lastEffRec = r.effRec !== null && r.effRec !== undefined && Number.isFinite(r.effRec) ? r.effRec : null;
         }
         if (TENOR_ORDER.includes(r.tenor)) {
           if (!acc.byTenorDate.has(r.tenor)) acc.byTenorDate.set(r.tenor, new Map());
@@ -4037,6 +4215,12 @@
           dm.get(r.date).push(r.spread);
           if (r.ts >= (acc.byTenorLastTs.get(r.tenor) ?? -Infinity)) {
             acc.byTenorLastTs.set(r.tenor, r.ts);
+            if (r.puf !== null && r.puf !== undefined && Number.isFinite(r.puf)) {
+              acc.byTenorLastPuf.set(r.tenor, r.puf);
+            }
+            if (r.effRec !== null && r.effRec !== undefined && Number.isFinite(r.effRec)) {
+              acc.byTenorLastEffRec.set(r.tenor, r.effRec);
+            }
           }
         }
       }
@@ -4123,8 +4307,12 @@
         const dailyMedians = sortedDays.map((d) => median(dm.get(d)));
         row._tenorSeries[t] = { dates: sortedDays, medians: dailyMedians };
         const latestMed = dailyMedians[dailyMedians.length - 1];
+        const effRecT = acc.byTenorLastEffRec.has(t) ? acc.byTenorLastEffRec.get(t) : null;
+        const pufT = acc.byTenorLastPuf.has(t) ? acc.byTenorLastPuf.get(t) : null;
         row[t] = Number.isFinite(latestMed) ? Number(latestMed.toFixed(1)) : null;
-        row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery);
+        row[`eff_rec_${t}`] = effRecT;
+        row[`puf_${t}`] = pufT;
+        row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery, effRecT);
         row[`last_trade_${t}`] = acc.byTenorLastTs.has(t) ? fmtLocalDateTime(acc.byTenorLastTs.get(t), { withYear: true }) : null;
         if (t === "5Y" && dailyMedians.length >= 2) {
           const prevMed = dailyMedians[dailyMedians.length - 2];
@@ -4150,7 +4338,8 @@
           : null;
       row.cds_tenor = cdsTenor;
       row.cds_spread = cdsSpread;
-      row.cds_pd = computeImpliedDefaultPct(cdsSpread, cdsTenor, themeInfo.recovery);
+      const cdsEffRec = row[`eff_rec_${cdsTenor}`] ?? acc.lastEffRec ?? null;
+      row.cds_pd = computeImpliedDefaultPct(cdsSpread, cdsTenor, themeInfo.recovery, cdsEffRec);
       rows.push(row);
     }
 
@@ -4178,6 +4367,9 @@
     { key: "issuer", label: "Issuer", kind: "dict", cls: "raw-sticky-col", derived: true },
     { key: "ufro_flags", label: "Data Flags", kind: "flags", cls: "ufro-flags-col", derived: true, title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
     { key: "par_spread_bps", label: "Solved Spread (bps)", kind: "num", num: true, dec: 2, derived: true },
+    { key: "clean_puf_pct", label: "Clean PUF (%)", kind: "num", num: true, dec: 2, derived: true, title: "Clean Points Upfront (%) used by the solver (signed; negative = tight of coupon)" },
+    { key: "effective_recovery", label: "Solver Rec", kind: "num", num: true, dec: 2, derived: true, title: "Effective quoting recovery used by solve_par_spread_vec" },
+    { key: "effective_coupon_bps", label: "Solver Coupon (bps)", kind: "num", num: true, dec: 1, derived: true, title: "Coupon used by solver (matches native coupon or ISDA/convention-inferred coupon when blank)" },
     { key: "pricing_source", label: "Pricing Source", kind: "src", derived: true },
     { key: "exact_5m_fingerprint", label: "Exact 5M Fingerprint", kind: "bool", derived: true },
     { key: "capped_notional_basis", label: "Capped Basis", kind: "dict", derived: true },
@@ -4469,6 +4661,9 @@
       exec_ts: new Array(n),
       event_ts: nulls(),
       par_spread_bps: new Array(n),
+      clean_puf_pct: nulls(),
+      effective_recovery: nulls(),
+      effective_coupon_bps: nulls(),
       tenor_yrs: nulls(),
       coupon_bps: new Array(n),
       other_pmt: nulls(),
@@ -4477,6 +4672,7 @@
       is_capped: new Array(n),
       exact_5m_fingerprint: zeros(),
       is_sub: zeros(),
+      coupon_inferred: zeros(),
       dissem_id: empties(),
       orig_id: empties(),
     };
@@ -4492,6 +4688,9 @@
       cols.notional_raw[i] = intern(dicts.notional_raw, notMap, notStr);
       cols.exec_ts[i] = r.ts;
       cols.par_spread_bps[i] = r.spread;
+      cols.clean_puf_pct[i] = r.puf ?? null;
+      cols.effective_recovery[i] = r.effRec ?? null;
+      cols.effective_coupon_bps[i] = r.effCoupon ?? null;
       cols.notional_usd_m[i] = r.notionalM && r.notionalM > 0 ? r.notionalM : null;
       cols.coupon_bps[i] = r.coupon;
       cols.is_capped[i] = r.isCapped ? 1 : 0;
@@ -4535,128 +4734,6 @@
       });
 
     return state.rawPrintsPromise;
-  }
-
-  const ENTITY_TOKEN_EXPAND = {
-    MTR: "MOTOR",
-    CR: "CREDIT",
-    COMMS: "COMMUNICATIONS",
-    COMM: "COMMUNICATIONS",
-    CAP: "CAPITAL",
-    HLDGS: "HOLDINGS",
-    HLDG: "HOLDINGS",
-    INTL: "INTERNATIONAL",
-    FIN: "FINANCE",
-    SVCS: "SERVICES",
-    SVC: "SERVICE",
-    TECH: "TECHNOLOGY",
-    SYS: "SYSTEMS",
-    INDS: "INDUSTRIES",
-    MFG: "MANUFACTURING",
-    MGMT: "MANAGEMENT",
-    PRODS: "PRODUCTS",
-    PTNRS: "PARTNERS",
-    PROPS: "PROPERTIES",
-  };
-
-  const ENTITY_SUFFIX_RE =
-    /\s+(?:PUBLIC\s+LIMITED\s+COMPANY|DESIGNATED\s+ACTIVITY\s+COMPANY|CORPORATION|CORP|INCORPORATED|INC|LIMITED|LTD|COMPANY|CO|PLC|L\s*L\s*C|LLC|L\s*P|LP|LLP|N\s*V|NV|B\s*V|BV|S\s*A\s*R\s*L|SARL|S\s*A\s*S|SAS|S\s*P\s*A|SPA|S\s*A|SA|A\s*G|AG|A\s*S|AS|S\s*E|SE|GMBH|KGAA|DAC|AB|ASA|OYJ|AKTIENGESELLSCHAFT|AKTIEBOLAGET|AKTIEBOLAG|HOLDINGS?|GROUP|GRP|USA|U\s*S\s*A|U\s*S)$/;
-
-  const ENTITY_ALIAS_MAP = {
-    WHR: "WHIRLPOOL",
-    AMD: "ADVANCED MICRO DEVICES",
-    IBM: "INTERNATIONAL BUSINESS MACHINES",
-    NVDA: "NVIDIA",
-    INTC: "INTEL",
-    MSFT: "MICROSOFT",
-    AMZN: "AMAZON",
-    ORCL: "ORACLE",
-    NFLX: "NETFLIX",
-    DIS: "WALT DISNEY",
-    BA: "BOEING",
-    GM: "GENERAL MOTORS",
-    GE: "GENERAL ELECTRIC",
-    STLA: "STELLANTIS",
-    SFTBY: "SOFTBANK",
-    SFTBF: "SOFTBANK",
-    NEE: "NEXTERA ENERGY",
-    AVGO: "BROADCOM",
-    STM: "STMICROELECTRONICS",
-    TSM: "TAIWAN SEMICONDUCTOR MANUFACTURING",
-    TSMC: "TAIWAN SEMICONDUCTOR MANUFACTURING",
-    BABA: "ALIBABA",
-    VZ: "VERIZON COMMUNICATIONS",
-    CMCSA: "COMCAST",
-    JPM: "JPMORGAN CHASE",
-    BAC: "BANK OF AMERICA",
-    GS: "GOLDMAN SACHS",
-    MS: "MORGAN STANLEY",
-    WFC: "WELLS FARGO",
-    AXP: "AMERICAN EXPRESS",
-    COF: "CAPITAL ONE FINANCIAL",
-    PG: "PROCTER AND GAMBLE",
-    UNH: "UNITEDHEALTH",
-    CSCO: "CISCO SYSTEMS",
-    F: "FORD MOTOR",
-    XOM: "EXXON MOBIL",
-    CVX: "CHEVRON",
-  };
-
-  const ENTITY_ACRONYMS = new Set([
-    "IBM", "AMD", "RTX", "UBS", "CSX", "APA", "NVIDIA", "HP", "HPE", "GE", "GM",
-    "AT", "AES", "AIG", "AEP", "BBVA", "BNP", "BP", "BT", "CNA", "CNH", "CVS",
-    "DISH", "EOG", "EQT", "GMAC", "HSBC", "ING", "ITC", "JPM", "KPN", "LVMH",
-    "MGM", "MPT", "MTN", "NRG", "NXP", "OXY", "PNC", "PPG", "RBS", "RWE", "SAP",
-    "STM", "TDC", "TEVA", "TJX", "TSMC", "UPS", "VFC", "WPP", "YPF", "PLC", "LLC",
-    "LP", "NV", "BV", "SA", "AG", "SE", "AB", "DAC", "USA", "UK",
-  ]);
-
-  const entityKeyCache = new Map();
-
-  function resolveEntityKey(issuer) {
-    const raw = String(issuer || "").trim();
-    if (!raw) return "UNKNOWN";
-    const cached = entityKeyCache.get(raw);
-    if (cached !== undefined) return cached;
-
-    let s = raw.replace(/\s*\(Sub\)\s*$/i, "");
-    s = s.replace(/\/\s*The\s*$/i, "");
-    s = s.replace(/\bAT\s*&\s*T\b/gi, "AT AND T");
-    s = s.replace(/\bInc\.?\s+4T$/i, "Inc");
-    s = s.replace(/&/g, " AND ");
-    s = s.replace(/[.,;:'"/\\()\-]+/g, " ");
-    s = s.replace(/\s+/g, " ").trim().toUpperCase();
-    s = s.replace(/^THE\s+/, "");
-    s = s.replace(/\bSOCIETA\s+PER\s+AZIONI\b/g, "SPA");
-    s = s.replace(/\bSOCIEDAD\s+ANONIMA\b/g, "SA");
-    s = s.replace(/\bSOCIETE\s+ANONYME\b/g, "SA");
-    s = s.replace(/\bL\s+L\s+C\b/g, "LLC");
-    s = s.replace(/\bL\s+P\b/g, "LP");
-    s = s.replace(/\bN\s+V\b/g, "NV");
-    s = s.replace(/\bB\s+V\b/g, "BV");
-    s = s.replace(/\bS\s+A\s+R\s+L\b/g, "SARL");
-    s = s.replace(/\bS\s+P\s+A\b/g, "SPA");
-    s = s.replace(/\bS\s+A\s+S\b/g, "SAS");
-    s = s.replace(/\bS\s+A\b/g, "SA");
-    s = s.replace(/\bA\s+G\b/g, "AG");
-    s = s.replace(/\bS\s+E\b/g, "SE");
-
-    s = s
-      .split(" ")
-      .map((tok) => ENTITY_TOKEN_EXPAND[tok] || tok)
-      .join(" ");
-
-    let prev = null;
-    while (prev !== s) {
-      prev = s;
-      s = s.replace(ENTITY_SUFFIX_RE, "").trim();
-    }
-    if (s === "AT AND T") {
-      // Keep canonical AT&T key
-    }
-    const mapped = ENTITY_ALIAS_MAP[s] || s || raw.toUpperCase();
-    entityKeyCache.set(raw, mapped);
-    return mapped;
   }
 
   function pickEntityDisplayName(memberNames, entityKey) {
@@ -4899,7 +4976,7 @@
 
       indices.push(idx);
       uniqIss.add(iIdx);
-      if (ten === "5Y" && spr !== null && Number.isFinite(spr) && spr > 0 && spr <= 5000 && !isBilateralAction(src) && !isChumBucket(src) && spr5y.length < 25000) spr5y.push(spr);
+      if (ten === "5Y" && spr !== null && Number.isFinite(spr) && spr > 0 && spr <= 50000 && !isBilateralAction(src) && !isLifecycleUnpriced(src) && !isChumBucket(src) && spr5y.length < 25000) spr5y.push(spr);
     }
 
     state.dbRawIndices = indices;
@@ -5190,7 +5267,7 @@
     if (!state.rawPrints || !state.dbRawIndices.length) return;
     const { dicts, cols } = state.rawPrints;
     const visibleSpecs = getActiveRawColSpecs();
-    const headers = visibleSpecs.map((c) => `"${c.label.replace(/"/g, '""')}"`);
+    const headers = [...visibleSpecs.map((c) => `"${c.label.replace(/"/g, '""')}"`), `"Distressed PUF Note"`];
     const lines = [headers.join(",")];
     const esc = (v) => {
       const s = v === null || v === undefined ? "" : String(v);
@@ -5202,6 +5279,9 @@
       const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
       const isBilat = isBilateralAction(src);
       const isChum = isChumBucket(src);
+      const pufVal = cols.clean_puf_pct?.[idx];
+      const erVal = cols.effective_recovery?.[idx];
+      const pufNote = fmtDistressedPufNote(pufVal, erVal);
       const vals = visibleSpecs.map((c) => {
         if (c.key === "exec_ts" || c.key === "event_ts") {
           const v = cols[c.key][idx];
@@ -5223,6 +5303,7 @@
         if (c.kind === "str") return esc(cols[c.key][idx]);
         return esc(dicts[c.key] && cols[c.key] ? dicts[c.key][cols[c.key][idx]] : "");
       });
+      vals.push(esc(pufNote));
       lines.push(vals.join(","));
     }
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -5808,7 +5889,7 @@
       if (ev.target === el("filterSettingsModal")) closeFilterModal();
     });
     el("resetFiltersBtn").addEventListener("click", () => {
-      el("outlierCap").value = "5000";
+      el("outlierCap").value = "50000";
       el("hideAmbiguous").checked = true;
       el("hideCappedUfro").checked = true;
       if (el("hideBilateral")) el("hideBilateral").checked = true;
@@ -6006,6 +6087,12 @@
       const tierInfo = classifyTier(spreadVal);
       const cCls = creditColorClass(spreadVal, pdVal);
       const lastTradeTxt = row[`last_trade_${tenor}`] || row.last_trade || "—";
+      const pufNote = fmtDistressedPufNote(row[`puf_${tenor}`], row[`eff_rec_${tenor}`]);
+      const recNote = row.hasRecoveryOverride
+        ? ` (Override; sector ${row.sectorRecoveryPct}%)`
+        : row.isSub
+        ? " (Subordinated)"
+        : "";
       wlTooltip.innerHTML = `<div class="wl-tooltip-header">
           <span class="wl-tooltip-title">${escapeHtml(iss)} · ${escapeHtml(tenor)}</span>
           <span class="badge ${tierInfo.tierCls}">${escapeHtml(tierInfo.tier)}</span>
@@ -6013,7 +6100,8 @@
         <div>CDS Spread: <span class="${cCls}"><b>${fmtNum(spreadVal, 1)} bps</b></span></div>
         <div>Inferred Default Odds: <span class="${cCls}">${escapeHtml(fmtPdText(pdVal))}</span></div>
         <div>Last Trade: <b>${escapeHtml(lastTradeTxt)}</b></div>
-        <div class="wl-tooltip-muted">Assumed Recovery: ${row.recoveryPct}%${row.isSub ? " (Subordinated)" : ""} · LGD ${100 - row.recoveryPct}%</div>`;
+        ${pufNote ? `<div class="wl-tooltip-muted">${escapeHtml(pufNote)}</div>` : ""}
+        <div class="wl-tooltip-muted">Assumed Recovery: ${row.recoveryPct}%${escapeHtml(recNote)} · LGD ${100 - row.recoveryPct}%</div>`;
       wlTooltip.classList.remove("hidden");
       positionWlTooltip(target);
     };
@@ -6021,11 +6109,16 @@
       const iss = target.getAttribute("data-wl-theme-issuer");
       const row = state.wlRowByIssuer.get(iss);
       if (!row) return;
+      const recNote = row.hasRecoveryOverride
+        ? ` (Issuer Debt-Stack Override; sector default ${row.sectorRecoveryPct}%)`
+        : row.isSub
+        ? " (Subordinated)"
+        : "";
       wlTooltip.innerHTML = `<div class="wl-tooltip-theme-head">
           <span class="groupings-theme-icon ${row.themeCls}">${themeIconSvg(row.themeKey)}</span>
           <span>${escapeHtml(row.theme)}</span>
         </div>
-        <div>Assumed Recovery: <b>${row.recoveryPct}%</b>${row.isSub ? " (Subordinated)" : ""}</div>
+        <div>Assumed Recovery: <b>${row.recoveryPct}%</b>${escapeHtml(recNote)}</div>
         <div class="wl-tooltip-muted">Loss Given Default (LGD): ${100 - row.recoveryPct}%</div>`;
       wlTooltip.classList.remove("hidden");
       positionWlTooltip(target);

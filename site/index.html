@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv30" />
+  <link rel="stylesheet" href="styles.css?v=tv31" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv30" defer></script>
+  <script src="app.js?v=tv31" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -136,7 +136,7 @@
               <li><strong>100–350 bps:</strong> Crossover / BB credit (elevated leverage or capex risk).</li>
               <li><strong>350–800 bps:</strong> High Yield (meaningful credit risk, e.g. Oracle ~380 bps).</li>
               <li><strong>&gt; 1,000 bps:</strong> Distressed (high implied multi-year default probability).</li>
-              <li><strong>Inferred Default %:</strong> Estimated via <code>PD(T) = 1 − exp(−(Spread × T) / (1 − R))</code> using empirical senior unsecured sector recoveries (<code>55%</code> Power/Utilities, <code>50%</code> AI Power IPPs, <code>48%</code> Data Center, <code>45%</code> Real Estate, <code>42%</code> Energy, <code>40%</code> Hyperscaler/Corp, <code>38%</code> Semiconductors/AI Hardware/Software/Telecom/Materials/Industrials, <code>36%</code> Auto, <code>35%</code> Financials/Healthcare, <code>30%</code> Neocloud/Retail, <code>28%</code> Airlines/Travel, <code>25%</code> Sovereign, and <code>20%</code> Subordinated <code>(Sub)</code>).</li>
+              <li><strong>Inferred Default %:</strong> Estimated via <code>PD(T) = 1 − exp(−(Spread × T) / (1 − R))</code> using empirical senior unsecured sector recoveries (<code>55%</code> Power/Utilities, <code>50%</code> AI Power IPPs, <code>48%</code> Data Center, <code>45%</code> Real Estate, <code>42%</code> Energy, <code>40%</code> Hyperscaler/Corp, <code>38%</code> Semiconductors/AI Hardware/Software/Telecom/Materials/Industrials, <code>36%</code> Auto, <code>35%</code> Financials/Healthcare, <code>32%</code> Commercial Print &amp; Office, <code>30%</code> Neocloud/Retail, <code>28%</code> Airlines/Travel, <code>25%</code> Sovereign, and <code>20%</code> Subordinated <code>(Sub)</code>). When an issuer has a debt-stack override or a distressed solver Effective Recovery below sector default, the lower LGD recovery is applied and shown in tooltips.</li>
             </ul>
           </div>
           <div class="guide-col">
@@ -598,8 +598,8 @@
 
       <div class="filter-modal-body">
         <div class="field">
-          <label for="outlierCap">Outlier cap (bps)</label>
-          <input id="outlierCap" type="number" min="200" max="25000" step="250" value="5000" />
+          <label for="outlierCap">Outlier cap (bps) <span class="field-hint">(0 or blank = no cap)</span></label>
+          <input id="outlierCap" type="number" min="0" max="100000" step="500" value="50000" placeholder="No cap" />
         </div>
 
         <label class="checkbox-row" title="Hides unsigned upfront (UFRO) prints where no direct spread, cross-coupon match, mathematical bound, or watchlist prior could prove whether the trade was wide or tight of the coupon.">

@@ -2683,4 +2683,237 @@ def test_subordinated_recovery_priced_nova_and_lifecycle_unpriced(tmp_path: Path
     assert by_id.loc["NOVA_PRICED", "pricing_source"] == "ufro_signed"
     assert np.isfinite(by_id.loc["NOVA_PRICED", "par_spread_bps"])
     assert by_id.loc["NOVA_ZERO", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["NOVA_ZERO", "flag_subflags"] == "unpriced:nova;unpriced:blank_std_cpn"
     assert by_id.loc["DUMMY_5", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["DUMMY_5", "flag_subflags"] == "unpriced:tiny_notional;unpriced:zero_fee"
+    assert by_id.loc["SUB_20", "flag_subflags"] == ""
+    assert by_id.loc["NOVA_PRICED", "flag_subflags"] == ""
+
+
+def test_flag_subflags_and_json_export(tmp_path: Path):
+    """All 5 lifecycle_unpriced scenarios, all 4 bilateral sub-types, chum_bucket, and JSON exports."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        # 1. Clean priced print -> flag_subflags == ""
+        {
+            "Underlying Asset Name": "Clean Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CLEAN_1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:00:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "-25000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 2. unpriced:nova
+        {
+            "Underlying Asset Name": "Nova Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "UNP_NOVA",
+            "Action type": "NEWT",
+            "Event type": "NOVA",
+            "Execution Timestamp": "2026-12-18T14:01:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "1,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        # 3. unpriced:tiny_notional (non-zero pmt so only tiny_notional triggers)
+        {
+            "Underlying Asset Name": "Tiny Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "UNP_TINY",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:02:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "5",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "2",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 4. unpriced:zero_fee
+        {
+            "Underlying Asset Name": "Zero Fee Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "UNP_ZERO",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:03:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "0",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 5. unpriced:expired (non-IMM blank cpn wouldn't trigger blank_std_cpn)
+        {
+            "Underlying Asset Name": "Expired Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "UNP_EXP",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:04:00Z",
+            "Event timestamp": "2026-12-18T14:04:00Z",
+            "Expiration Date": "2026-12-01T00:00:00Z",
+            "Notional amount-Leg 1": "1,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        # 6. unpriced:blank_std_cpn
+        {
+            "Underlying Asset Name": "Blank Fee Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "UNP_BLANK",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:05:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "3,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        # 7. Multi-match: unpriced:tiny_notional;unpriced:zero_fee
+        {
+            "Underlying Asset Name": "Multi Unp Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "UNP_MULTI",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:06:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "1",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "0",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # 8. Bilateral sub-types: MODI, TERM (action), EXER (event_type), REVI (action)
+        {
+            "Underlying Asset Name": "Bilat Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "BIL_MODI",
+            "Action type": "MODI",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:07:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+        },
+        {
+            "Underlying Asset Name": "Bilat Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "BIL_TERM",
+            "Action type": "TERM",
+            "Event type": "ETRM",
+            "Execution Timestamp": "2026-12-18T14:08:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+        },
+        {
+            "Underlying Asset Name": "Bilat Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "BIL_EXER",
+            "Action type": "NEWT",
+            "Event type": "EXER",
+            "Execution Timestamp": "2026-12-18T14:09:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+        },
+        {
+            "Underlying Asset Name": "Bilat Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "BIL_REVI",
+            "Action type": "REVI",
+            "Event type": "",
+            "Execution Timestamp": "2026-12-18T14:10:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+        },
+        # 9. Chum bucket (COMP event) -> flag_subflags == ""
+        {
+            "Underlying Asset Name": "Chum Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "CHUM_COMP",
+            "Action type": "NEWT",
+            "Event type": "COMP",
+            "Execution Timestamp": "2026-12-18T14:11:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+
+    assert by_id.loc["CLEAN_1", "flag_subflags"] == ""
+    assert by_id.loc["UNP_NOVA", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["UNP_NOVA", "flag_subflags"] == "unpriced:nova;unpriced:blank_std_cpn"
+    assert by_id.loc["UNP_TINY", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["UNP_TINY", "flag_subflags"] == "unpriced:tiny_notional"
+    assert by_id.loc["UNP_ZERO", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["UNP_ZERO", "flag_subflags"] == "unpriced:zero_fee"
+    assert by_id.loc["UNP_EXP", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["UNP_EXP", "flag_subflags"] == "unpriced:expired"
+    assert by_id.loc["UNP_BLANK", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["UNP_BLANK", "flag_subflags"] == "unpriced:blank_std_cpn"
+    assert by_id.loc["UNP_MULTI", "pricing_source"] == "lifecycle_unpriced"
+    assert by_id.loc["UNP_MULTI", "flag_subflags"] == "unpriced:tiny_notional;unpriced:zero_fee"
+    assert by_id.loc["BIL_MODI", "flag_subflags"] == "bilateral:modi"
+    assert by_id.loc["BIL_TERM", "flag_subflags"] == "bilateral:term"
+    assert by_id.loc["BIL_EXER", "flag_subflags"] == "bilateral:exer"
+    assert by_id.loc["BIL_REVI", "flag_subflags"] == "bilateral:revi"
+    assert by_id.loc["CHUM_COMP", "pricing_source"] == "chum_bucket"
+    assert by_id.loc["CHUM_COMP", "flag_subflags"] == ""
+
+    dash_path = tmp_path / "cds_data.json"
+    raw_path = tmp_path / "raw_prints.json"
+    dash = export_dashboard_json(df, out_json=dash_path, days_back=14, files_processed=1)
+    raw = export_raw_prints_json(df, out_json=raw_path)
+
+    assert "flag_subflag_labels" in dash["meta"]
+    assert "unpriced:nova" in dash["meta"]["flag_subflag_labels"]
+    assert "bilateral:modi" in dash["meta"]["flag_subflag_labels"]
+    assert "subflags" in dash and "sf" in dash["cols"]
+    assert len(dash["cols"]["sf"]) == dash["meta"]["total_prints"]
+    dash_sfs = {dash["subflags"][i] for i in dash["cols"]["sf"]}
+    assert "unpriced:tiny_notional;unpriced:zero_fee" in dash_sfs
+    assert "unpriced:expired" in dash_sfs
+
+    assert "flag_subflag_labels" in raw["meta"]
+    assert "flag_subflags" in raw["dicts"] and "flag_subflags" in raw["cols"]
+    assert len(raw["cols"]["flag_subflags"]) == raw["meta"]["total_prints"]
+    raw_by_id = {
+        raw["cols"]["dissem_id"][i]: raw["dicts"]["flag_subflags"][raw["cols"]["flag_subflags"][i]]
+        for i in range(raw["meta"]["total_prints"])
+    }
+    assert raw_by_id["UNP_MULTI"] == "unpriced:tiny_notional;unpriced:zero_fee"
+    assert raw_by_id["BIL_EXER"] == "bilateral:exer"
+    assert raw_by_id["CLEAN_1"] == ""
+    assert raw_by_id["CHUM_COMP"] == ""

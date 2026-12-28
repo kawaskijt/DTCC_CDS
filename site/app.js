@@ -372,6 +372,112 @@
     );
   }
 
+  const DATA_FLAG_DEFS = [
+    { key: "clean", label: "Clean (No Data Flags)", dotCls: "is-clean", children: [] },
+    {
+      key: "unpriced",
+      label: "Unpriced Prints",
+      dotCls: "is-unpriced",
+      children: [
+        { key: "unpriced:nova", label: "Unpriced Novation" },
+        { key: "unpriced:tiny_notional", label: "Tiny / Dummy Notional" },
+        { key: "unpriced:zero_fee", label: "Explicit Zero Fee & No Quote" },
+        { key: "unpriced:expired", label: "Already Expired" },
+        { key: "unpriced:blank_std_cpn", label: "Blank-Fee Std Coupon" },
+      ],
+    },
+    { key: "ambig", label: "Ambiguous UFRO", dotCls: "is-flag", children: [] },
+    { key: "capped", label: "Unverified Capped UFRO", dotCls: "is-capped", children: [] },
+    {
+      key: "bilateral",
+      label: "Bilateral Action Type",
+      dotCls: "is-bilateral",
+      children: [
+        { key: "bilateral:modi", label: "Modification (MODI)" },
+        { key: "bilateral:term", label: "Termination (TERM)" },
+        { key: "bilateral:exer", label: "Exercise (EXER)" },
+        { key: "bilateral:revi", label: "Revival (REVI)" },
+      ],
+    },
+    { key: "chum", label: "Chum Bucket", dotCls: "is-chum", children: [] },
+  ];
+  const DATA_FLAG_SUBFLAG_LABEL_FALLBACK = {};
+  for (const def of DATA_FLAG_DEFS) {
+    for (const ch of def.children || []) {
+      DATA_FLAG_SUBFLAG_LABEL_FALLBACK[ch.key] = ch.label;
+    }
+  }
+  function parseSubflagsStr(sfStr) {
+    if (!sfStr || typeof sfStr !== "string") return [];
+    const trimmed = sfStr.trim();
+    if (!trimmed) return [];
+    return trimmed.split(";").map((s) => s.trim()).filter(Boolean);
+  }
+  function getSubflagLabel(sfKey) {
+    const rawMap = state.raw?.meta?.flag_subflag_labels;
+    if (rawMap && Object.prototype.hasOwnProperty.call(rawMap, sfKey)) return rawMap[sfKey];
+    const rpMap = state.rawPrints?.meta?.flag_subflag_labels;
+    if (rpMap && Object.prototype.hasOwnProperty.call(rpMap, sfKey)) return rpMap[sfKey];
+    if (Object.prototype.hasOwnProperty.call(DATA_FLAG_SUBFLAG_LABEL_FALLBACK, sfKey)) {
+      return DATA_FLAG_SUBFLAG_LABEL_FALLBACK[sfKey];
+    }
+    const tail = sfKey.includes(":") ? sfKey.slice(sfKey.indexOf(":") + 1) : sfKey;
+    return tail
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (m) => m.toUpperCase());
+  }
+  function inferFallbackSubflags(source, action, eventType) {
+    if (source !== "bilateral_action") return [];
+    const act = String(action || "").toUpperCase();
+    const evt = String(eventType || "").toUpperCase();
+    const out = [];
+    if (act === "MODI") out.push("bilateral:modi");
+    if (act === "TERM" || evt === "TERM") out.push("bilateral:term");
+    if (act === "EXER" || evt === "EXER") out.push("bilateral:exer");
+    if (act === "REVI") out.push("bilateral:revi");
+    return out;
+  }
+  function getDynamicDataFlagTree() {
+    const tree = DATA_FLAG_DEFS.map((d) => ({
+      ...d,
+      children: (d.children || []).map((c) => ({ ...c, label: getSubflagLabel(c.key) })),
+    }));
+    const byParent = new Map(tree.map((d) => [d.key, d]));
+    const seen = new Set();
+    for (const d of tree) {
+      for (const c of d.children) seen.add(c.key);
+    }
+    const scanDict = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const entry of arr) {
+        for (const sf of parseSubflagsStr(entry)) {
+          if (seen.has(sf)) continue;
+          const sep = sf.indexOf(":");
+          if (sep <= 0) continue;
+          const parentKey = sf.slice(0, sep);
+          const parent = byParent.get(parentKey);
+          if (!parent) continue;
+          parent.children.push({ key: sf, label: getSubflagLabel(sf) });
+          seen.add(sf);
+        }
+      }
+    };
+    scanDict(state.raw?.subflags);
+    scanDict(state.rawPrints?.dicts?.flag_subflags);
+    return tree;
+  }
+  function computeFlagRank(hasAmbig, hasCapped, hasBilat, hasChum, hasUnpriced) {
+    return (
+      (hasAmbig ? 16 : 0) +
+      (hasCapped ? 8 : 0) +
+      (hasBilat ? 4 : 0) +
+      (hasChum ? 2 : 0) +
+      (hasUnpriced ? 1 : 0)
+    );
+  }
+  const DATA_FLAGS_HEADER_TITLE =
+    "Flags: Sky=Unpriced Prints · Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket";
+
   function sourceLabel(srcName) {
     return SOURCE_LABELS[srcName] || srcName;
   }
@@ -754,7 +860,7 @@
       label: "Core Summary",
       cols: [
         { key: "theme", label: "Theme", num: false, kind: "theme" },
-        { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", kind: "flags", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
+        { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", kind: "flags", title: DATA_FLAGS_HEADER_TITLE },
         { key: "tierRank", label: "Quality", num: false, kind: "tier" },
         { key: "volumeM", label: "Volume ($M)", num: true, kind: "vol", title: "Cumulative notional volume converted to USD ($M)" },
         { key: "total_prints", label: "Prints", num: true, kind: "int" },
@@ -1146,6 +1252,9 @@
     const pufCol = Array.isArray(cols.puf) ? cols.puf : null;
     const erCol = Array.isArray(cols.er) ? cols.er : null;
     const ecCol = Array.isArray(cols.ec) ? cols.ec : null;
+    const subflagsDict = Array.isArray(raw.subflags) ? raw.subflags : [];
+    const sfCol = Array.isArray(cols.sf) ? cols.sf : null;
+    const parsedSfCache = subflagsDict.map((s) => parseSubflagsStr(s));
 
     for (let k = 0; k < n; k++) {
       const tIdx = cols.t[k];
@@ -1154,6 +1263,9 @@
         rdCol && rdCol[k] >= 0 && rdCol[k] < reportDates.length
           ? reportDates[rdCol[k]]
           : dStr;
+      const sfIdx = sfCol ? sfCol[k] : -1;
+      const sfStr = sfIdx >= 0 && sfIdx < subflagsDict.length ? subflagsDict[sfIdx] : "";
+      const sfArr = sfIdx >= 0 && sfIdx < parsedSfCache.length ? parsedSfCache[sfIdx] : [];
       rows[k] = {
         issuer: issuers[cols.i[k]],
         date: dStr,
@@ -1167,6 +1279,8 @@
         effRec: erCol ? erCol[k] : null,
         effCoupon: ecCol ? ecCol[k] : null,
         source: sources[cols.src[k]] || "unknown",
+        subflagsStr: sfStr,
+        subflags: sfArr,
         isCapped: cols.cap[k] === 1,
       };
     }
@@ -3577,7 +3691,7 @@
     const cols = [
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col" },
       { key: "theme", label: "Theme", num: false },
-      { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
+      { key: "ufroFlagRank", label: "Data Flags", num: false, cls: "ufro-flags-col", title: DATA_FLAGS_HEADER_TITLE },
       { key: "tierRank", label: "Quality", num: false },
       ...(metricMode !== "pd"
         ? tableTenors.map((t) => ({ key: t, label: metricMode === "both" ? `${t} bps` : t, num: true, kind: "spread" }))
@@ -3666,7 +3780,7 @@
       const vals = [
         `"${String(r.issuer).replace(/"/g, '""')}"`,
         `"${String(r.theme).replace(/"/g, '""')}"`,
-        `"${[r.hasAmbigUfro ? "Ambiguous UFRO" : "", r.hasCappedUfro ? "Capped UFRO" : "", r.hasBilateral ? "Bilateral" : "", r.hasChum ? "Chum Bucket" : ""].filter(Boolean).join(" + ")}"`,
+        `"${[r.hasUnpriced ? "Unpriced Print" : "", r.hasAmbigUfro ? "Ambiguous UFRO" : "", r.hasCappedUfro ? "Capped UFRO" : "", r.hasBilateral ? "Bilateral" : "", r.hasChum ? "Chum Bucket" : ""].filter(Boolean).join(" + ")}"`,
         `"${String(r.tier).replace(/"/g, '""')}"`,
         `"${String(r.group).replace(/"/g, '""')}"`,
         r.recoveryPct,
@@ -3699,22 +3813,35 @@
 
   function ufroFlagsCellHtml(r) {
     const total = Math.max(0, r.total_prints || 0);
-    const fmtTip = (label, inView, rawTotal) => {
+    const fmtSubBreakdown = (parentKey) => {
+      const sc = r.subflagCounts;
+      if (!sc || !sc.size) return "";
+      const prefix = `${parentKey}:`;
+      const parts = [];
+      for (const [k, v] of sc.entries()) {
+        if (k.startsWith(prefix) && v > 0) parts.push(`${getSubflagLabel(k)}: ${v.toLocaleString()}`);
+      }
+      return parts.length ? ` — ${parts.join(", ")}` : "";
+    };
+    const fmtTip = (label, inView, rawTotal, parentKey = "") => {
       if (inView > 0) {
         const pct = total > 0 ? Math.round((inView / total) * 100) : 0;
-        return `${label}: ${inView.toLocaleString()} of ${total.toLocaleString()} prints in view (${pct}%)`;
+        const subTxt = parentKey ? fmtSubBreakdown(parentKey) : "";
+        return `${label}: ${inView.toLocaleString()} of ${total.toLocaleString()} prints in view (${pct}%)${subTxt}`;
       }
       if (rawTotal > 0) {
         return `${label}: 0 in view (${rawTotal.toLocaleString()} hidden by filter)`;
       }
       return `${label}: None in view`;
     };
+    const unpTip = fmtTip("Unpriced Prints (lifecycle_unpriced)", r.unpricedCount || 0, r.rawUnpricedCount || 0, "unpriced");
     const ambTip = fmtTip("Ambiguous UFRO", r.ambigUfroCount || 0, r.rawAmbigUfroCount || 0);
     const capTip = fmtTip("Unverified Capped UFRO", r.cappedUfroCount || 0, r.rawCappedUfroCount || 0);
-    const bilatTip = fmtTip("Bilateral Action Type (MODI/TERM/EXER/REVI)", r.bilateralCount || 0, r.rawBilateralCount || 0);
+    const bilatTip = fmtTip("Bilateral Action Type (MODI/TERM/EXER/REVI)", r.bilateralCount || 0, r.rawBilateralCount || 0, "bilateral");
     const chumTip = fmtTip("Chum Bucket (Corrupt / Uncalculable)", r.chumCount || 0, r.rawChumCount || 0);
     const flagSvg = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="ufro-flag-pole" d="M3.25 1.75v12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="ufro-flag-cloth" d="M3.5 2.5h8.25l-1.9 3 1.9 3H3.5z" stroke-linejoin="round"/></svg>`;
     return `<span class="ufro-flags-wrap">
+      <span class="ufro-flag-icon${r.hasUnpriced ? " is-active is-flag-unpriced" : ""}" title="${escapeHtml(unpTip)}" aria-label="${escapeHtml(unpTip)}">${flagSvg}</span>
       <span class="ufro-flag-icon${r.hasAmbigUfro ? " is-active" : ""}" title="${escapeHtml(ambTip)}" aria-label="${escapeHtml(ambTip)}">${flagSvg}</span>
       <span class="ufro-flag-icon${r.hasCappedUfro ? " is-active is-flag-capped" : ""}" title="${escapeHtml(capTip)}" aria-label="${escapeHtml(capTip)}">${flagSvg}</span>
       <span class="ufro-flag-icon${r.hasBilateral ? " is-active is-flag-bilateral" : ""}" title="${escapeHtml(bilatTip)}" aria-label="${escapeHtml(bilatTip)}">${flagSvg}</span>
@@ -3745,13 +3872,6 @@
     "bilateral_action",
     "lifecycle_unpriced",
     "chum_bucket",
-  ];
-  const DB_UFRO_FLAG_OPTS = [
-    { key: "clean", label: "Clean (No Data Flags)", dotCls: "is-clean" },
-    { key: "ambig", label: "Ambiguous UFRO", dotCls: "is-flag" },
-    { key: "capped", label: "Unverified Capped UFRO", dotCls: "is-capped" },
-    { key: "bilateral", label: "Bilateral Action Type", dotCls: "is-bilateral" },
-    { key: "chum", label: "Chum Bucket", dotCls: "is-chum" },
   ];
   const DB_MULTI_META = {
     groupings: { trigger: "dbMsGroupingsTrigger", summary: "dbMsGroupingsSummary", menu: "dbMsGroupingsMenu", list: "dbMsGroupingsList", allLabel: "All Groupings" },
@@ -3946,10 +4066,175 @@
     }
   }
 
+  function getDbFlagSelectionSummary(selSet) {
+    const tree = getDynamicDataFlagTree();
+    const labels = [];
+    const consumed = new Set();
+    for (const def of tree) {
+      const children = def.children || [];
+      if (children.length && (selSet.has(def.key) || children.every((c) => selSet.has(c.key)))) {
+        labels.push(def.label);
+        consumed.add(def.key);
+        for (const c of children) consumed.add(c.key);
+      } else if (selSet.has(def.key)) {
+        labels.push(def.label);
+        consumed.add(def.key);
+      } else {
+        for (const c of children) {
+          if (selSet.has(c.key)) {
+            labels.push(c.label);
+            consumed.add(c.key);
+          }
+        }
+      }
+    }
+    for (const k of selSet) {
+      if (!consumed.has(k)) labels.push(k.includes(":") ? getSubflagLabel(k) : k);
+    }
+    return labels;
+  }
+
+  function computeDbFlagCounts(dbf = getDbFilters()) {
+    const counts = {
+      clean: 0,
+      unpriced: 0,
+      ambig: 0,
+      capped: 0,
+      bilateral: 0,
+      chum: 0,
+      sub: new Map(),
+    };
+    const noFlagDbf = { ...dbf, ufroFlags: new Set() };
+    const recordPrint = (source, isCapped, subflags) => {
+      const isUnp = isLifecycleUnpriced(source);
+      const isAmb = source === "ufro_ambiguous";
+      const isCapU = isFlaggedCappedUfro(source, isCapped);
+      const isBilat = isBilateralAction(source);
+      const isChum = isChumBucket(source);
+      const isClean = !isUnp && !isAmb && !isCapU && !isBilat && !isChum;
+      if (isClean) counts.clean += 1;
+      if (isUnp) counts.unpriced += 1;
+      if (isAmb) counts.ambig += 1;
+      if (isCapU) counts.capped += 1;
+      if (isBilat) counts.bilateral += 1;
+      if (isChum) counts.chum += 1;
+      if (Array.isArray(subflags) && subflags.length) {
+        for (const sf of subflags) {
+          counts.sub.set(sf, (counts.sub.get(sf) || 0) + 1);
+        }
+      }
+    };
+
+    if (state.dbMode === "raw" && state.rawPrints) {
+      const { dicts, cols, count } = state.rawPrints;
+      const dIss = dicts.issuer;
+      const dTen = dicts.tenor_bucket;
+      const dSrc = dicts.pricing_source;
+      const dAct = dicts.action;
+      const dEvt = dicts.event_type;
+      const dAsset = dicts.asset_name;
+      const dUpiU = dicts.upi_underlier;
+      const dUid = dicts.underlier_id;
+      const dUpi = dicts.upi;
+      const dRep = dicts.report_date;
+      const dSf = dicts.flag_subflags;
+
+      const cIss = cols.issuer;
+      const cTen = cols.tenor_bucket;
+      const cSrc = cols.pricing_source;
+      const cAct = cols.action;
+      const cEvt = cols.event_type;
+      const cCap = cols.is_capped;
+      const cSpr = cols.par_spread_bps;
+      const cAsset = cols.asset_name;
+      const cUpiU = cols.upi_underlier;
+      const cUid = cols.underlier_id;
+      const cUpi = cols.upi;
+      const cRep = cols.report_date;
+      const cDis = cols.dissem_id;
+      const cExecTs = cols.exec_ts;
+      const cEvTs = cols.event_ts;
+      const cSf = cols.flag_subflags;
+      const needRepDate = Boolean(noFlagDbf.reportedSince);
+      const searchQ = noFlagDbf.searchQ;
+      const actionFilter = noFlagDbf.actionFilter;
+      const parsedSf = Array.isArray(dSf) ? dSf.map((s) => parseSubflagsStr(s)) : null;
+
+      const issOk = new Uint8Array(dIss.length);
+      for (let i = 0; i < dIss.length; i++) {
+        const iss = dIss[i];
+        const dbRow = state.dbRowByIssuer.get(iss);
+        const tierKey = dbRow ? dbRow.tierKey : "na";
+        issOk[i] = matchesDbIssuerFilters(iss, tierKey, noFlagDbf) ? 1 : 0;
+      }
+
+      for (let idx = 0; idx < count; idx++) {
+        const iIdx = cIss[idx];
+        if (!issOk[iIdx]) continue;
+        const ten = dTen[cTen[idx]];
+        const src = dSrc[cSrc[idx]];
+        const spr = cSpr[idx];
+        let repDate = "";
+        if (needRepDate) {
+          repDate = dRep[cRep[idx]];
+          if (!repDate) {
+            const tsFallback = cEvTs?.[idx] ?? cExecTs?.[idx];
+            if (tsFallback !== null && tsFallback !== undefined && Number.isFinite(tsFallback)) {
+              repDate = new Date(tsFallback * 1000).toISOString().slice(0, 10);
+            }
+          }
+        }
+        if (!matchesDbPrintFilter(ten, src, cCap[idx] === 1, spr, repDate, noFlagDbf)) continue;
+        if (actionFilter === "newt" && dAct[cAct[idx]] !== "NEWT") continue;
+        else if (actionFilter === "amended" && dAct[cAct[idx]] !== "CORR") continue;
+        else if (actionFilter === "bilateral") {
+          const a = dAct[cAct[idx]];
+          if (!["MODI", "TERM", "EXER", "REVI"].includes(a)) continue;
+        }
+        if (searchQ) {
+          const hit =
+            dIss[iIdx].toLowerCase().includes(searchQ) ||
+            dAsset[cAsset[idx]].toLowerCase().includes(searchQ) ||
+            dUpiU[cUpiU[idx]].toLowerCase().includes(searchQ) ||
+            dUid[cUid[idx]].toLowerCase().includes(searchQ) ||
+            cDis[idx].toLowerCase().includes(searchQ) ||
+            dUpi[cUpi[idx]].toLowerCase().includes(searchQ) ||
+            dRep[cRep[idx]].toLowerCase().includes(searchQ);
+          if (!hit) continue;
+        }
+        const sfs = parsedSf && cSf
+          ? parsedSf[cSf[idx]]
+          : inferFallbackSubflags(src, dAct[cAct[idx]], dEvt ? dEvt[cEvt[idx]] : "");
+        recordPrint(src, cCap[idx] === 1, sfs);
+      }
+      return counts;
+    }
+
+    const searchQ = noFlagDbf.searchQ;
+    const issOkCache = new Map();
+    for (const r of state.rows || []) {
+      if (searchQ && !r.issuer.toLowerCase().includes(searchQ)) continue;
+      let okIss = issOkCache.get(r.issuer);
+      if (okIss === undefined) {
+        const dbRow = state.dbRowByIssuer.get(r.issuer);
+        okIss = matchesDbIssuerFilters(r.issuer, dbRow ? dbRow.tierKey : "na", noFlagDbf);
+        issOkCache.set(r.issuer, okIss);
+      }
+      if (!okIss) continue;
+      if (!matchesDbPrintFilter(r.tenor, r.source, r.isCapped, r.spread, r.reportDate || r.date, noFlagDbf)) continue;
+      recordPrint(r.source, r.isCapped, r.subflags);
+    }
+    return counts;
+  }
+
   function getDbMultiItemLabel(key, val) {
     if (key === "groupings") return getGroupingLabel(val);
     if (key === "quality") return DB_QUALITY_OPTS.find((d) => d.key === val)?.label || val;
-    if (key === "ufroFlags") return DB_UFRO_FLAG_OPTS.find((d) => d.key === val)?.label || val;
+    if (key === "ufroFlags") {
+      const def = DATA_FLAG_DEFS.find((d) => d.key === val);
+      if (def) return def.label;
+      return getSubflagLabel(val);
+    }
     return val;
   }
 
@@ -3964,6 +4249,9 @@
     if (sumEl) {
       if (!selSet.size) {
         sumEl.textContent = meta.allLabel;
+      } else if (key === "ufroFlags") {
+        const effLabels = getDbFlagSelectionSummary(selSet);
+        sumEl.textContent = effLabels.length <= 2 ? effLabels.join(", ") : `${effLabels.length} selected`;
       } else if (selSet.size <= 2) {
         sumEl.textContent = [...selSet].map((v) => getDbMultiItemLabel(key, v)).join(", ");
       } else {
@@ -4035,15 +4323,50 @@
         </label>`
       ).join("");
     } else if (key === "ufroFlags") {
-      listEl.innerHTML = DB_UFRO_FLAG_OPTS.map(
-        (d) => `<label class="groupings-option">
+      const tree = getDynamicDataFlagTree();
+      const flagCounts = computeDbFlagCounts(getDbFilters());
+      const parts = [];
+      for (const d of tree) {
+        const children = d.children || [];
+        const parentCount = flagCounts[d.key] || 0;
+        const childCountsSum = children.reduce((acc, ch) => acc + (flagCounts.sub.get(ch.key) || 0), 0);
+        const isMultiOverlap = children.length > 0 && childCountsSum > parentCount;
+        const parentChecked =
+          selSet.has(d.key) || (children.length > 0 && children.every((c) => selSet.has(c.key)));
+        const countTip = isMultiOverlap
+          ? `${parentCount.toLocaleString()} unique prints (sub-flags sum to ${childCountsSum.toLocaleString()} because prints can match multiple sub-flags)`
+          : `${parentCount.toLocaleString()} prints`;
+        parts.push(`<label class="groupings-option" data-flag-parent="${escapeHtml(d.key)}">
           <span class="groupings-opt-main">
-            <input type="checkbox" value="${escapeHtml(d.key)}" ${selSet.has(d.key) ? "checked" : ""} />
+            <input type="checkbox" value="${escapeHtml(d.key)}" data-flag-role="${children.length ? "parent" : "leaf"}" ${parentChecked ? "checked" : ""} />
             <span class="db-ufro-dot ${d.dotCls}" aria-hidden="true"></span>
             <span class="groupings-opt-label">${escapeHtml(d.label)}</span>
           </span>
-        </label>`
-      ).join("");
+          <span class="groupings-opt-count" title="${escapeHtml(countTip)}">(${parentCount.toLocaleString()})</span>
+        </label>`);
+        for (const ch of children) {
+          const chCount = flagCounts.sub.get(ch.key) || 0;
+          const chChecked = selSet.has(d.key) || selSet.has(ch.key);
+          parts.push(`<label class="groupings-option is-subflag" data-parent-flag="${escapeHtml(d.key)}">
+            <span class="groupings-opt-main">
+              <input type="checkbox" value="${escapeHtml(ch.key)}" data-flag-role="child" data-parent-key="${escapeHtml(d.key)}" ${chChecked ? "checked" : ""} />
+              <span class="groupings-opt-label">${escapeHtml(ch.label)}</span>
+            </span>
+            <span class="groupings-opt-count">(${chCount.toLocaleString()})</span>
+          </label>`);
+        }
+      }
+      listEl.innerHTML = parts.join("");
+      for (const d of tree) {
+        const children = d.children || [];
+        if (!children.length) continue;
+        const parentCb = listEl.querySelector(`input[data-flag-role="parent"][value="${d.key}"]`);
+        if (!parentCb) continue;
+        const selKids = children.filter((c) => selSet.has(c.key)).length;
+        const allKids = selSet.has(d.key) || selKids === children.length;
+        parentCb.checked = allKids;
+        parentCb.indeterminate = !allKids && selKids > 0;
+      }
     }
     listEl.scrollTop = prevScroll;
   }
@@ -4088,23 +4411,33 @@
     };
   }
 
-  function matchesDbPrintFilter(tenor, source, isCapped, spread, reportDate, dbf) {
+  function matchesDbPrintFilter(tenor, source, isCapped, spread, reportDate, dbf, subflags = []) {
     if (dbf.reportedSince && (!reportDate || reportDate < dbf.reportedSince)) return false;
     if (dbf.tenors.size && !dbf.tenors.has(tenor)) return false;
     if (dbf.sources.size && !dbf.sources.has(source)) return false;
     if (dbf.maxSpread > 0 && (spread === null || spread === undefined || !Number.isFinite(spread) || spread < 0.5 || spread > dbf.maxSpread)) return false;
     if (dbf.ufroFlags.size) {
+      const isUnp = isLifecycleUnpriced(source);
       const isAmb = source === "ufro_ambiguous";
       const isCapU = isFlaggedCappedUfro(source, isCapped);
       const isBilat = isBilateralAction(source);
       const isChum = isChumBucket(source);
-      const isClean = !isAmb && !isCapU && !isBilat && !isChum;
-      const ok =
+      const isClean = !isUnp && !isAmb && !isCapU && !isBilat && !isChum;
+      let ok =
         (dbf.ufroFlags.has("clean") && isClean) ||
+        (dbf.ufroFlags.has("unpriced") && isUnp) ||
         (dbf.ufroFlags.has("ambig") && isAmb) ||
         (dbf.ufroFlags.has("capped") && isCapU) ||
         (dbf.ufroFlags.has("bilateral") && isBilat) ||
         (dbf.ufroFlags.has("chum") && isChum);
+      if (!ok && Array.isArray(subflags) && subflags.length) {
+        for (const sf of subflags) {
+          if (dbf.ufroFlags.has(sf)) {
+            ok = true;
+            break;
+          }
+        }
+      }
       if (!ok) return false;
     }
     return true;
@@ -4128,16 +4461,18 @@
   function computeRawFlagCounts(allRows = state.rows) {
     const rawFlagsByIssuer = new Map();
     for (const r of allRows) {
+      const isUnp = isLifecycleUnpriced(r.source);
       const isAmb = r.source === "ufro_ambiguous";
       const isCapU = isFlaggedCappedUfro(r.source, r.isCapped);
       const isBilat = isBilateralAction(r.source);
       const isChum = isChumBucket(r.source);
-      if (!isAmb && !isCapU && !isBilat && !isChum) continue;
+      if (!isUnp && !isAmb && !isCapU && !isBilat && !isChum) continue;
       let rf = rawFlagsByIssuer.get(r.issuer);
       if (!rf) {
-        rf = { rawAmbig: 0, rawCapU: 0, rawBilat: 0, rawChum: 0 };
+        rf = { rawUnpriced: 0, rawAmbig: 0, rawCapU: 0, rawBilat: 0, rawChum: 0 };
         rawFlagsByIssuer.set(r.issuer, rf);
       }
+      if (isUnp) rf.rawUnpriced += 1;
       if (isAmb) rf.rawAmbig += 1;
       if (isCapU) rf.rawCapU += 1;
       if (isBilat) rf.rawBilat += 1;
@@ -4169,10 +4504,12 @@
           count: 0,
           volumeM: 0,
           hasCapped: false,
+          unpricedCount: 0,
           ambigUfroCount: 0,
           cappedUfroCount: 0,
           bilateralCount: 0,
           chumCount: 0,
+          subflagCounts: new Map(),
           srcCounts: new Map(),
         };
         byIssuer.set(r.issuer, acc);
@@ -4192,10 +4529,16 @@
       }
       if (r.notionalM && r.notionalM > 0) acc.volumeM += r.notionalM;
       if (r.isCapped) acc.hasCapped = true;
+      if (isLifecycleUnpriced(r.source)) acc.unpricedCount += 1;
       if (r.source === "ufro_ambiguous") acc.ambigUfroCount += 1;
       if (isFlaggedCappedUfro(r.source, r.isCapped)) acc.cappedUfroCount += 1;
       if (isBilateralAction(r.source)) acc.bilateralCount += 1;
       if (isChumBucket(r.source)) acc.chumCount += 1;
+      if (Array.isArray(r.subflags) && r.subflags.length) {
+        for (const sf of r.subflags) {
+          acc.subflagCounts.set(sf, (acc.subflagCounts.get(sf) || 0) + 1);
+        }
+      }
       acc.srcCounts.set(r.source, (acc.srcCounts.get(r.source) || 0) + 1);
       if (r.ts >= acc.lastTs) {
         acc.lastTs = r.ts;
@@ -4232,10 +4575,12 @@
     for (const [issuer, acc] of byIssuer.entries()) {
       const themeInfo = classifyIssuerTheme(issuer);
       const rf = rawFlagsByIssuer.get(issuer);
+      const unpricedCount = acc.unpricedCount;
       const ambigUfroCount = acc.ambigUfroCount;
       const cappedUfroCount = acc.cappedUfroCount;
       const bilateralCount = acc.bilateralCount;
       const chumCount = acc.chumCount;
+      const hasUnpriced = unpricedCount > 0;
       const hasAmbigUfro = ambigUfroCount > 0;
       const hasCappedUfro = cappedUfroCount > 0;
       const hasBilateral = bilateralCount > 0;
@@ -4247,23 +4592,23 @@
         chg5y: null,
         volumeM: Number(acc.volumeM.toFixed(2)),
         hasCapped: acc.hasCapped,
+        unpricedCount,
         ambigUfroCount,
         cappedUfroCount,
         bilateralCount,
         chumCount,
+        subflagCounts: acc.subflagCounts,
+        rawUnpricedCount: rf ? rf.rawUnpriced : 0,
         rawAmbigUfroCount: rf ? rf.rawAmbig : 0,
         rawCappedUfroCount: rf ? rf.rawCapU : 0,
         rawBilateralCount: rf ? rf.rawBilat : 0,
         rawChumCount: rf ? rf.rawChum : 0,
+        hasUnpriced,
         hasAmbigUfro,
         hasCappedUfro,
         hasBilateral,
         hasChum,
-        ufroFlagRank:
-          (hasAmbigUfro ? 8 : 0) +
-          (hasCappedUfro ? 4 : 0) +
-          (hasBilateral ? 2 : 0) +
-          (hasChum ? 1 : 0),
+        ufroFlagRank: computeFlagRank(hasAmbigUfro, hasCappedUfro, hasBilateral, hasChum, hasUnpriced),
         total_prints: acc.count,
         primary_source: "",
         last_trade_ts: acc.lastTs,
@@ -4348,7 +4693,7 @@
 
   function buildDatabaseRows(dbf = getDbFilters()) {
     const dbPrintRows = state.rows.filter((r) =>
-      matchesDbPrintFilter(r.tenor, r.source, r.isCapped, r.spread, r.reportDate || r.date, dbf)
+      matchesDbPrintFilter(r.tenor, r.source, r.isCapped, r.spread, r.reportDate || r.date, dbf, r.subflags)
     );
     const agg = aggregateIssuerRows(dbPrintRows);
     state.dbAllRows = agg.rows;
@@ -4365,7 +4710,8 @@
     { key: "event_ts", label: "Event Timestamp", kind: "ts" },
     { key: "report_date", label: "Report Date", kind: "dict", derived: true },
     { key: "issuer", label: "Issuer", kind: "dict", cls: "raw-sticky-col", derived: true },
-    { key: "ufro_flags", label: "Data Flags", kind: "flags", cls: "ufro-flags-col", derived: true, title: "Flags: Red=Ambiguous UFRO · Orange=Unverified Capped UFRO · Purple=Bilateral Action · Pink=Chum Bucket" },
+    { key: "ufro_flags", label: "Data Flags", kind: "flags", cls: "ufro-flags-col", derived: true, title: DATA_FLAGS_HEADER_TITLE },
+    { key: "flag_subflags", label: "Data Sub-Flags", kind: "subflags", derived: true, title: "Granular sub-flag reason(s) explaining why a Data Flag was applied" },
     { key: "par_spread_bps", label: "Solved Spread (bps)", kind: "num", num: true, dec: 2, derived: true },
     { key: "clean_puf_pct", label: "Clean PUF (%)", kind: "num", num: true, dec: 2, derived: true, title: "Clean Points Upfront (%) used by the solver (signed; negative = tight of coupon)" },
     { key: "effective_recovery", label: "Solver Rec", kind: "num", num: true, dec: 2, derived: true, title: "Effective quoting recovery used by solve_par_spread_vec" },
@@ -4497,6 +4843,11 @@
     if (!state.rawPrints) return "{}";
     const { dicts, cols } = state.rawPrints;
     const src = dicts.pricing_source[cols.pricing_source[idx]] || "";
+    const act = dicts.action?.[cols.action?.[idx]] || "";
+    const evt = dicts.event_type?.[cols.event_type?.[idx]] || "";
+    const sfRaw = dicts.flag_subflags && cols.flag_subflags ? dicts.flag_subflags[cols.flag_subflags[idx]] : "";
+    const sfKeys = sfRaw ? parseSubflagsStr(sfRaw) : inferFallbackSubflags(src, act, evt);
+    const isUnp = isLifecycleUnpriced(src);
     const isAmb = src === "ufro_ambiguous";
     const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
     const isBilat = isBilateralAction(src);
@@ -4511,11 +4862,15 @@
       }
       if (c.key === "ufro_flags") {
         return {
+          unpriced_print: isUnp,
           ambiguous_ufro: isAmb,
           capped_ufro: isCapU,
           bilateral_action: isBilat,
           chum_bucket: isChum,
         };
+      }
+      if (c.key === "flag_subflags") {
+        return sfKeys.length ? sfKeys.map((k) => getSubflagLabel(k)) : null;
       }
       if (c.key === "is_sub" || c.key === "exact_5m_fingerprint") {
         return Boolean(cols[c.key]?.[idx]);
@@ -4596,6 +4951,7 @@
       event_type: [""],
       tenor_bucket: [],
       pricing_source: [],
+      flag_subflags: [""],
       capped_notional_basis: [""],
       notional_raw: [],
       notional_ccy: [""],
@@ -4630,6 +4986,7 @@
     const repMap = mkMap(dicts.report_date);
     const tenMap = mkMap(dicts.tenor_bucket);
     const srcMap = mkMap(dicts.pricing_source);
+    const sfMap = mkMap(dicts.flag_subflags);
     const notMap = mkMap(dicts.notional_raw);
 
     const zeros = () => new Array(n).fill(0);
@@ -4643,6 +5000,7 @@
       event_type: zeros(),
       tenor_bucket: new Array(n),
       pricing_source: new Array(n),
+      flag_subflags: zeros(),
       capped_notional_basis: zeros(),
       notional_raw: new Array(n),
       notional_ccy: zeros(),
@@ -4684,6 +5042,7 @@
       cols.report_date[i] = intern(dicts.report_date, repMap, r.reportDate || r.date || "");
       cols.tenor_bucket[i] = intern(dicts.tenor_bucket, tenMap, r.tenor);
       cols.pricing_source[i] = intern(dicts.pricing_source, srcMap, r.source);
+      cols.flag_subflags[i] = intern(dicts.flag_subflags, sfMap, r.subflagsStr || "");
       const notStr = r.notionalM && r.notionalM > 0 ? `$${r.notionalM.toFixed(2)}M${r.isCapped ? "+" : ""}` : "";
       cols.notional_raw[i] = intern(dicts.notional_raw, notMap, notStr);
       cols.exec_ts[i] = r.ts;
@@ -4847,6 +5206,7 @@
     const dbf = getDbFilters();
     updateDbFiltersSummary();
     buildDatabaseRows(dbf);
+    renderDbMultiDropdown("ufroFlags");
 
     const filtered = state.dbAllRows.filter((r) => {
       if (dbf.searchQ && !r.issuer.toLowerCase().includes(dbf.searchQ)) return false;
@@ -4894,6 +5254,7 @@
     const dbf = getDbFilters();
     updateDbFiltersSummary();
     buildDatabaseRows(dbf);
+    renderDbMultiDropdown("ufroFlags");
 
     const searchQ = dbf.searchQ;
     const actionFilter = dbf.actionFilter;
@@ -4902,16 +5263,19 @@
     const dTen = dicts.tenor_bucket;
     const dSrc = dicts.pricing_source;
     const dAct = dicts.action;
+    const dEvt = dicts.event_type;
     const dAsset = dicts.asset_name;
     const dUpiU = dicts.upi_underlier;
     const dUid = dicts.underlier_id;
     const dUpi = dicts.upi;
     const dRep = dicts.report_date;
+    const dSf = dicts.flag_subflags;
 
     const cIss = cols.issuer;
     const cTen = cols.tenor_bucket;
     const cSrc = cols.pricing_source;
     const cAct = cols.action;
+    const cEvt = cols.event_type;
     const cCap = cols.is_capped;
     const cSpr = cols.par_spread_bps;
     const cAsset = cols.asset_name;
@@ -4922,7 +5286,9 @@
     const cDis = cols.dissem_id;
     const cExecTs = cols.exec_ts;
     const cEvTs = cols.event_ts;
+    const cSf = cols.flag_subflags;
     const needRepDate = Boolean(dbf.reportedSince);
+    const parsedSfDict = Array.isArray(dSf) ? dSf.map((s) => parseSubflagsStr(s)) : null;
 
     // Precompute per-issuer grouping & quality mask for fast filtering over 130k+ prints
     const issOk = new Uint8Array(dIss.length);
@@ -4953,7 +5319,10 @@
           }
         }
       }
-      if (!matchesDbPrintFilter(ten, src, cCap[idx] === 1, spr, repDate, dbf)) continue;
+      const sfs = parsedSfDict && cSf
+        ? parsedSfDict[cSf[idx]]
+        : inferFallbackSubflags(src, dAct[cAct[idx]], dEvt ? dEvt[cEvt[idx]] : "");
+      if (!matchesDbPrintFilter(ten, src, cCap[idx] === 1, spr, repDate, dbf, sfs)) continue;
 
       if (actionFilter === "newt" && dAct[cAct[idx]] !== "NEWT") continue;
       else if (actionFilter === "amended" && dAct[cAct[idx]] !== "CORR") continue;
@@ -4993,11 +5362,12 @@
     const { dicts, cols } = state.rawPrints;
     if (colKey === "ufro_flags") {
       const src = dicts.pricing_source[cols.pricing_source[idx]];
-      return (
-        (src === "ufro_ambiguous" ? 8 : 0) +
-        (isFlaggedCappedUfro(src, cols.is_capped[idx] === 1) ? 4 : 0) +
-        (isBilateralAction(src) ? 2 : 0) +
-        (isChumBucket(src) ? 1 : 0)
+      return computeFlagRank(
+        src === "ufro_ambiguous",
+        isFlaggedCappedUfro(src, cols.is_capped[idx] === 1),
+        isBilateralAction(src),
+        isChumBucket(src),
+        isLifecycleUnpriced(src)
       );
     }
     if (colKey === "is_sub" || colKey === "exact_5m_fingerprint") return cols[colKey]?.[idx] || 0;
@@ -5016,7 +5386,7 @@
     const visibleSpecs = getActiveRawColSpecs();
     const sortSpec = allSpecs.find((c) => c.key === dbRawSort.col) || visibleSpecs[0];
     const dir = dbRawSort.asc ? 1 : -1;
-    const isStrSort = sortSpec.kind === "dict" || sortSpec.kind === "str" || sortSpec.kind === "src";
+    const isStrSort = sortSpec.kind === "dict" || sortSpec.kind === "str" || sortSpec.kind === "src" || sortSpec.kind === "subflags";
     const key = sortSpec.key;
 
     if (indices.length > 1) {
@@ -5027,17 +5397,35 @@
         indices.sort((a, b) => {
           const sa = dSrc[cSrc[a]];
           const sb = dSrc[cSrc[b]];
-          const va =
-            (sa === "ufro_ambiguous" ? 8 : 0) +
-            (isFlaggedCappedUfro(sa, cCap[a] === 1) ? 4 : 0) +
-            (isBilateralAction(sa) ? 2 : 0) +
-            (isChumBucket(sa) ? 1 : 0);
-          const vb =
-            (sb === "ufro_ambiguous" ? 8 : 0) +
-            (isFlaggedCappedUfro(sb, cCap[b] === 1) ? 4 : 0) +
-            (isBilateralAction(sb) ? 2 : 0) +
-            (isChumBucket(sb) ? 1 : 0);
+          const va = computeFlagRank(
+            sa === "ufro_ambiguous",
+            isFlaggedCappedUfro(sa, cCap[a] === 1),
+            isBilateralAction(sa),
+            isChumBucket(sa),
+            isLifecycleUnpriced(sa)
+          );
+          const vb = computeFlagRank(
+            sb === "ufro_ambiguous",
+            isFlaggedCappedUfro(sb, cCap[b] === 1),
+            isBilateralAction(sb),
+            isChumBucket(sb),
+            isLifecycleUnpriced(sb)
+          );
           return (va - vb) * dir;
+        });
+      } else if (sortSpec.kind === "subflags") {
+        const dSf = dicts.flag_subflags;
+        const cSf = cols.flag_subflags;
+        const labelCache = Array.isArray(dSf)
+          ? dSf.map((s) => parseSubflagsStr(s).map((k) => getSubflagLabel(k)).join("; "))
+          : [];
+        indices.sort((a, b) => {
+          const va = cSf ? (labelCache[cSf[a]] || "") : "";
+          const vb = cSf ? (labelCache[cSf[b]] || "") : "";
+          if (!va && !vb) return 0;
+          if (!va) return 1;
+          if (!vb) return -1;
+          return va.localeCompare(vb) * dir;
         });
       } else if (isStrSort) {
         const dArr = dicts[key];
@@ -5097,11 +5485,20 @@
 
     const renderRawPrintRow = (idx, isMember, isLastMember = false) => {
       const src = dicts.pricing_source[cols.pricing_source[idx]];
+      const act = dicts.action?.[cols.action?.[idx]] || "";
+      const evt = dicts.event_type?.[cols.event_type?.[idx]] || "";
       const iss = dicts.issuer[cols.issuer[idx]];
+      const sfRaw = dicts.flag_subflags && cols.flag_subflags ? dicts.flag_subflags[cols.flag_subflags[idx]] : "";
+      const sfKeys = sfRaw ? parseSubflagsStr(sfRaw) : inferFallbackSubflags(src, act, evt);
+      const isUnp = isLifecycleUnpriced(src);
       const isAmb = src === "ufro_ambiguous";
       const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
       const isBilat = isBilateralAction(src);
       const isChum = isChumBucket(src);
+      const fmtSfTip = (prefix) => {
+        const hits = sfKeys.filter((k) => k.startsWith(`${prefix}:`)).map((k) => getSubflagLabel(k));
+        return hits.length ? ` — ${hits.join(", ")}` : "";
+      };
       const copyCell = `<td class="raw-copy-col"><button type="button" class="raw-copy-btn" data-raw-idx="${idx}" title="Copy all print attributes as JSON" aria-label="Copy print as JSON">${RAW_COPY_SVG}</button></td>`;
       const cells = visibleSpecs.map((c) => {
         const dCls = c.derived ? " raw-derived-col" : "";
@@ -5113,19 +5510,33 @@
           return `<td class="raw-sticky-col${dCls}"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button><div class="issuer-name" title="${escapeHtml(iss)}">${escapeHtml(iss)}</div></div></td>`;
         }
         if (c.key === "ufro_flags") {
+          const unpTip = isUnp ? `Unpriced Print: Yes${fmtSfTip("unpriced")}` : "Unpriced Print: No";
           const ambTip = isAmb ? "Ambiguous UFRO: Yes" : "Ambiguous UFRO: No";
           const capTip = isCapU ? "Unverified Capped UFRO: Yes" : "Unverified Capped UFRO: No";
-          const bilatTip = isBilat ? "Bilateral Action Type: Yes" : "Bilateral Action Type: No";
+          const bilatTip = isBilat ? `Bilateral Action Type: Yes${fmtSfTip("bilateral")}` : "Bilateral Action Type: No";
           const chumTip = isChum ? "Chum Bucket: Yes" : "Chum Bucket: No";
           return `<td class="ufro-flags-col${dCls}"><span class="ufro-flags-wrap">
-            <span class="ufro-flag-icon${isAmb ? " is-active" : ""}" title="${ambTip}">${RAW_FLAG_SVG}</span>
-            <span class="ufro-flag-icon${isCapU ? " is-active is-flag-capped" : ""}" title="${capTip}">${RAW_FLAG_SVG}</span>
-            <span class="ufro-flag-icon${isBilat ? " is-active is-flag-bilateral" : ""}" title="${bilatTip}">${RAW_FLAG_SVG}</span>
-            <span class="ufro-flag-icon${isChum ? " is-active is-flag-chum" : ""}" title="${chumTip}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isUnp ? " is-active is-flag-unpriced" : ""}" title="${escapeHtml(unpTip)}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isAmb ? " is-active" : ""}" title="${escapeHtml(ambTip)}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isCapU ? " is-active is-flag-capped" : ""}" title="${escapeHtml(capTip)}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isBilat ? " is-active is-flag-bilateral" : ""}" title="${escapeHtml(bilatTip)}">${RAW_FLAG_SVG}</span>
+            <span class="ufro-flag-icon${isChum ? " is-active is-flag-chum" : ""}" title="${escapeHtml(chumTip)}">${RAW_FLAG_SVG}</span>
           </span></td>`;
         }
+        if (c.key === "flag_subflags") {
+          if (!sfKeys.length) return `<td class="${dCls.trim()}">—</td>`;
+          const pills = sfKeys
+            .map((k) => {
+              const pCls = k.startsWith("unpriced:") ? " is-unpriced" : k.startsWith("bilateral:") ? " is-bilateral" : "";
+              return `<span class="raw-subflag-pill${pCls}" title="${escapeHtml(k)}">${escapeHtml(getSubflagLabel(k))}</span>`;
+            })
+            .join("");
+          return `<td class="${dCls.trim()}"><span class="raw-subflag-list">${pills}</span></td>`;
+        }
         if (c.key === "pricing_source") {
-          const pCls = isBilat
+          const pCls = isUnp
+            ? " is-unpriced"
+            : isBilat
             ? " is-bilateral"
             : isChum
             ? " is-chum"
@@ -5275,6 +5686,11 @@
     };
     for (const idx of state.dbRawIndices) {
       const src = dicts.pricing_source[cols.pricing_source[idx]];
+      const act = dicts.action?.[cols.action?.[idx]] || "";
+      const evt = dicts.event_type?.[cols.event_type?.[idx]] || "";
+      const sfRaw = dicts.flag_subflags && cols.flag_subflags ? dicts.flag_subflags[cols.flag_subflags[idx]] : "";
+      const sfKeys = sfRaw ? parseSubflagsStr(sfRaw) : inferFallbackSubflags(src, act, evt);
+      const isUnp = isLifecycleUnpriced(src);
       const isAmb = src === "ufro_ambiguous";
       const isCapU = isFlaggedCappedUfro(src, cols.is_capped[idx] === 1);
       const isBilat = isBilateralAction(src);
@@ -5289,11 +5705,15 @@
         }
         if (c.key === "ufro_flags") {
           const flags = [];
+          if (isUnp) flags.push("Unpriced Print");
           if (isAmb) flags.push("Ambiguous UFRO");
           if (isCapU) flags.push("Capped UFRO");
           if (isBilat) flags.push("Bilateral");
           if (isChum) flags.push("Chum Bucket");
           return esc(flags.join(" + "));
+        }
+        if (c.key === "flag_subflags") {
+          return esc(sfKeys.map((k) => getSubflagLabel(k)).join("; "));
         }
         if (c.key === "is_sub" || c.key === "exact_5m_fingerprint") return cols[c.key]?.[idx] ? "Yes" : "No";
         if (c.kind === "num") {
@@ -5587,7 +6007,7 @@
         if (c.kind === "issuer") return esc(r.issuer);
         if (c.kind === "theme") return esc(r.theme);
         if (c.kind === "flags") {
-          return esc([r.hasAmbigUfro ? "Ambiguous UFRO" : "", r.hasCappedUfro ? "Capped UFRO" : "", r.hasBilateral ? "Bilateral" : "", r.hasChum ? "Chum Bucket" : ""].filter(Boolean).join(" + "));
+          return esc([r.hasUnpriced ? "Unpriced Print" : "", r.hasAmbigUfro ? "Ambiguous UFRO" : "", r.hasCappedUfro ? "Capped UFRO" : "", r.hasBilateral ? "Bilateral" : "", r.hasChum ? "Chum Bucket" : ""].filter(Boolean).join(" + "));
         }
         if (c.kind === "tier") return esc(r.tier);
         if (c.kind === "spread") return r[c.key] !== null && r[c.key] !== undefined ? r[c.key] : "";
@@ -6352,8 +6772,41 @@
         const cb = ev.target.closest('input[type="checkbox"]');
         if (!cb) return;
         const val = cb.value;
-        if (cb.checked) state.dbMulti[key].add(val);
-        else state.dbMulti[key].delete(val);
+        if (key === "ufroFlags") {
+          const selSet = state.dbMulti.ufroFlags;
+          const role = cb.getAttribute("data-flag-role");
+          const tree = getDynamicDataFlagTree();
+          if (role === "parent") {
+            const parentDef = tree.find((d) => d.key === val);
+            if (cb.checked) {
+              selSet.add(val);
+              for (const ch of parentDef?.children || []) selSet.add(ch.key);
+            } else {
+              selSet.delete(val);
+              for (const ch of parentDef?.children || []) selSet.delete(ch.key);
+            }
+          } else if (role === "child") {
+            const parentKey = cb.getAttribute("data-parent-key");
+            const parentDef = tree.find((d) => d.key === parentKey);
+            if (cb.checked) {
+              selSet.add(val);
+              if (parentDef && parentDef.children.every((ch) => selSet.has(ch.key))) {
+                selSet.add(parentKey);
+              }
+            } else {
+              selSet.delete(val);
+              if (parentKey) selSet.delete(parentKey);
+            }
+          } else if (cb.checked) {
+            selSet.add(val);
+          } else {
+            selSet.delete(val);
+          }
+        } else if (cb.checked) {
+          state.dbMulti[key].add(val);
+        } else {
+          state.dbMulti[key].delete(val);
+        }
         renderDbMultiDropdown(key);
         state.dbPage = 1;
         renderDatabaseView();

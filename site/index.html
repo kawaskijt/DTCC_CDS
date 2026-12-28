@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv31" />
+  <link rel="stylesheet" href="styles.css?v=tv32" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv31" defer></script>
+  <script src="app.js?v=tv32" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -617,9 +617,9 @@
           <span>Hide Bilateral Action Type prints <span class="info-pill" title="Flags MODI, TERM, EXER, and REVI action types. Kept in Database for audit while excluded from spread charts.">?</span></span>
         </label>
 
-        <label class="checkbox-row" title="Hides Chum Bucket prints — corrupted, broken, compression/novation, or uncalculable rows kept in Database for auditing.">
+        <label class="checkbox-row" title="Hides Chum Bucket and Unpriced Prints — corrupted, broken, compression, or benign unpriced lifecycle rows kept in Database for auditing.">
           <input id="hideChumBucket" type="checkbox" checked />
-          <span>Hide Chum Bucket prints <span class="info-pill" title="Catch-all flag for unusable/uncalculable prints (e.g. blank-coupon guarded rows, COMP/ETRM/NOVA, non-IMM unquoted trades).">?</span></span>
+          <span>Hide Chum Bucket &amp; Unpriced prints <span class="info-pill" title="Excludes Chum Bucket (corrupt, COMP/ETRM, uncalculable) and Unpriced Prints (unpriced NOVA, tiny notional, zero fee, expired, blank-fee std coupon) from spread charts while keeping them in Database.">?</span></span>
         </label>
 
         <div class="field">

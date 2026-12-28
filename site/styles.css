@@ -766,6 +766,31 @@ input {
   background: var(--bg-hover);
 }
 
+.groupings-option.is-subflag {
+  padding-left: 1.75rem;
+  font-size: 0.75rem;
+  position: relative;
+}
+
+.groupings-option.is-subflag::before {
+  content: "";
+  position: absolute;
+  left: 0.98rem;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border);
+}
+
+.groupings-option.is-subflag .groupings-opt-label {
+  color: var(--text-muted);
+}
+
+#dbMsUfroFlagsMenu {
+  min-width: 285px;
+  max-width: calc(100vw - 24px);
+}
+
 .groupings-opt-main {
   display: inline-flex;
   align-items: center;
@@ -2121,7 +2146,7 @@ tbody tr:hover {
 }
 
 .ufro-flags-col {
-  width: 112px;
+  width: 128px;
   text-align: center !important;
   white-space: nowrap;
 }
@@ -2158,6 +2183,24 @@ tbody tr:hover {
 .ufro-flag-icon.is-active .ufro-flag-cloth {
   fill: #ef4444;
   stroke: #ef4444;
+}
+
+.ufro-flag-icon.is-active.is-flag-unpriced {
+  color: #38bdf8;
+}
+
+.ufro-flag-icon.is-active.is-flag-unpriced .ufro-flag-cloth {
+  fill: #38bdf8;
+  stroke: #38bdf8;
+}
+
+[data-theme="light"] .ufro-flag-icon.is-active.is-flag-unpriced {
+  color: #0284c7;
+}
+
+[data-theme="light"] .ufro-flag-icon.is-active.is-flag-unpriced .ufro-flag-cloth {
+  fill: #0284c7;
+  stroke: #0284c7;
 }
 
 .ufro-flag-icon.is-active.is-flag-capped {
@@ -2436,6 +2479,50 @@ tbody tr:hover {
   color: #c084fc;
 }
 
+.raw-src-pill.is-unpriced {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+
+[data-theme="light"] .raw-src-pill.is-unpriced {
+  color: #0369a1;
+}
+
+.raw-subflag-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: nowrap;
+}
+
+.raw-subflag-pill {
+  display: inline-block;
+  padding: 0.06rem 0.34rem;
+  border-radius: 4px;
+  font-size: 0.67rem;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.raw-subflag-pill.is-unpriced {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.raw-subflag-pill.is-bilateral {
+  background: rgba(168, 85, 247, 0.14);
+  color: #c084fc;
+}
+
+[data-theme="light"] .raw-subflag-pill.is-unpriced {
+  color: #0369a1;
+}
+
+[data-theme="light"] .raw-subflag-pill.is-bilateral {
+  color: #7e22ce;
+}
+
 .raw-src-pill.is-chum {
   background: rgba(236, 72, 153, 0.16);
   color: #f472b6;
@@ -2445,7 +2532,51 @@ tbody tr:hover {
   color: #7e22ce;
 }
 
-[data-theme="light"] .raw-src-pill.is-chum {
+[data-theme="light"] .raw-src-pill.is-unpriced {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+
+[data-theme="light"] .raw-src-pill.is-unpriced {
+  color: #0369a1;
+}
+
+.raw-subflag-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: nowrap;
+}
+
+.raw-subflag-pill {
+  display: inline-block;
+  padding: 0.06rem 0.34rem;
+  border-radius: 4px;
+  font-size: 0.67rem;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.raw-subflag-pill.is-unpriced {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.raw-subflag-pill.is-bilateral {
+  background: rgba(168, 85, 247, 0.14);
+  color: #c084fc;
+}
+
+[data-theme="light"] .raw-subflag-pill.is-unpriced {
+  color: #0369a1;
+}
+
+[data-theme="light"] .raw-subflag-pill.is-bilateral {
+  color: #7e22ce;
+}
+
+.raw-src-pill.is-chum {
   color: #be185d;
 }
 
@@ -2803,6 +2934,10 @@ tbody tr.is-watched:hover {
 
 .db-ufro-dot.is-clean {
   background: #10b981;
+}
+
+.db-ufro-dot.is-unpriced {
+  background: #38bdf8;
 }
 
 .db-ufro-dot.is-flag {

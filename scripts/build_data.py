@@ -145,6 +145,20 @@ SOURCE_ORDER = [
     "chum_bucket",
 ]
 FLAGGED_NULL_SPREAD_SOURCES = {"bilateral_action", "lifecycle_unpriced", "chum_bucket"}
+FLAG_SUBFLAG_ORDER: tuple[tuple[str, str], ...] = (
+    # Unpriced Prints (lifecycle_unpriced) — 5 benign scenarios (multi-match allowed)
+    ("unpriced:nova", "Unpriced Novation"),
+    ("unpriced:tiny_notional", "Tiny / Dummy Notional"),
+    ("unpriced:zero_fee", "Explicit Zero Fee & No Quote"),
+    ("unpriced:expired", "Already Expired"),
+    ("unpriced:blank_std_cpn", "Blank-Fee Std Coupon"),
+    # Bilateral Action Type (bilateral_action)
+    ("bilateral:modi", "Modification (MODI)"),
+    ("bilateral:term", "Termination (TERM)"),
+    ("bilateral:exer", "Exercise (EXER)"),
+    ("bilateral:revi", "Revival (REVI)"),
+)
+FLAG_SUBFLAG_LABELS: dict[str, str] = dict(FLAG_SUBFLAG_ORDER)
 DEFAULT_ICE_DIR = Path("data/ice_settlements")
 
 NON_CDS_LOCAL_CCYS = {"ZMW", "NGN", "EGP", "ILS", "CLP", "CLF", "BRL", "UGX", "INR", "CNY"}
@@ -2843,8 +2857,34 @@ def process_cds_dataframe(
         par_bps[is_chum_final] = np.nan
         src[is_chum_final] = "chum_bucket"
 
+    # Build extensible semicolon-delimited flag sub-flag keys in canonical FLAG_SUBFLAG_ORDER
+    action_arr = df["action"].to_numpy(dtype=object)
+    event_arr = df["event_type"].to_numpy(dtype=object)
+    is_bilat_modi = is_bilateral & (action_arr == "MODI")
+    is_bilat_term = is_bilateral & ((action_arr == "TERM") | (event_arr == "TERM"))
+    is_bilat_exer = is_bilateral & ((action_arr == "EXER") | (event_arr == "EXER"))
+    is_bilat_revi = is_bilateral & (action_arr == "REVI")
+
+    subflag_masks: list[tuple[str, np.ndarray]] = [
+        ("unpriced:nova", is_lifecycle_unpriced & is_unpriced_nova),
+        ("unpriced:tiny_notional", is_lifecycle_unpriced & is_tiny_notional),
+        ("unpriced:zero_fee", is_lifecycle_unpriced & is_zero_pmt_no_quote),
+        ("unpriced:expired", is_lifecycle_unpriced & is_expired_no_quote),
+        ("unpriced:blank_std_cpn", is_lifecycle_unpriced & is_blank_fee_std_cpn),
+        ("bilateral:modi", is_bilat_modi),
+        ("bilateral:term", is_bilat_term),
+        ("bilateral:exer", is_bilat_exer),
+        ("bilateral:revi", is_bilat_revi),
+    ]
+    subflag_lists: list[list[str]] = [[] for _ in range(n)]
+    for sf_key, sf_mask in subflag_masks:
+        for row_i in np.flatnonzero(sf_mask):
+            subflag_lists[row_i].append(sf_key)
+    subflag_strs = [";".join(items) if items else "" for items in subflag_lists]
+
     df["par_spread_bps"] = par_bps
     df["pricing_source"] = src
+    df["flag_subflags"] = pd.Series(subflag_strs, index=df.index, dtype="object")
     df["exact_5m_fingerprint"] = exact_5m_fp
     df["capped_notional_basis"] = cap_basis
     df["clean_puf_pct"] = clean_puf_pct
@@ -2969,6 +3009,13 @@ def export_dashboard_json(
     src_counts = {s: int((valid["pricing_source"] == s).sum()) for s in SOURCE_ORDER}
     s_meta = slice_meta or {}
 
+    if "flag_subflags" in valid.columns:
+        sf_strs = [str(v).strip() if pd.notna(v) else "" for v in valid["flag_subflags"].tolist()]
+    else:
+        sf_strs = [""] * len(valid)
+    subflags_dict = sorted(set(sf_strs))
+    sf_idx_map = {v: idx for idx, v in enumerate(subflags_dict)}
+
     rdate_norm = (
         valid["report_date"].map(_normalize_report_date)
         if "report_date" in valid.columns
@@ -3006,6 +3053,7 @@ def export_dashboard_json(
             "tenors": TENOR_ORDER,
             "sources": SOURCE_ORDER,
             "source_counts": src_counts,
+            "flag_subflag_labels": FLAG_SUBFLAG_LABELS,
             "fx_rates_to_usd": eff_fx_rates,
             "fx_source": fx_m.get("fx_source"),
             "fx_as_of": fx_m.get("fx_as_of"),
@@ -3013,6 +3061,7 @@ def export_dashboard_json(
         "issuers": issuers,
         "dates": dates,
         "report_dates": report_dates,
+        "subflags": subflags_dict,
         "cols": {
             "i": [issuer_idx_map[x] for x in valid["issuer"].tolist()],
             "d": [date_idx_map[x] for x in date_strs.tolist()],
@@ -3038,6 +3087,7 @@ def export_dashboard_json(
                 for v in pd.to_numeric(valid["effective_coupon_bps"], errors="coerce").tolist()
             ] if "effective_coupon_bps" in valid.columns else [None] * len(valid),
             "src": [src_idx_map[x] for x in valid["pricing_source"].tolist()],
+            "sf": [sf_idx_map[x] for x in sf_strs],
             "cap": [1 if bool(x) else 0 for x in valid["is_capped"].tolist()],
         },
     }
@@ -3078,6 +3128,7 @@ def export_raw_prints_json(df: pd.DataFrame, out_json: Path) -> dict:
         "event_type",
         "tenor_bucket",
         "pricing_source",
+        "flag_subflags",
         "capped_notional_basis",
         "notional_raw",
         "notional_ccy",
@@ -3179,6 +3230,7 @@ def export_raw_prints_json(df: pd.DataFrame, out_json: Path) -> dict:
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "total_prints": int(len(valid)),
             "total_issuers": int(valid["issuer"].nunique()),
+            "flag_subflag_labels": FLAG_SUBFLAG_LABELS,
         },
         "extra_native_cols": extra_native_cols,
         "dicts": dicts,

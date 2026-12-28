@@ -102,6 +102,9 @@ jobs:
           gh release download data-archive \
             --pattern "dtcc_cds_archive.parquet" \
             --dir cache/archive || echo "No existing data-archive release found; will run full 366d backfill."
+          gh release download data-archive \
+            --pattern "ice_settlements_archive.parquet" \
+            --dir cache/archive || echo "No existing ice_settlements_archive.parquet found; will seed from data/ice_settlements."
 
       - name: Fetch DTCC SEC reports and build dashboard JSON
         if: steps.schedule_gate.outputs.should_run == 'true'
@@ -116,6 +119,7 @@ jobs:
               --include-slices \
               --cache-dir cache \
               --archive-parquet cache/archive/dtcc_cds_archive.parquet \
+              --ice-archive-parquet cache/archive/ice_settlements_archive.parquet \
               --out-json site/data/cds_data.json
             echo "SHOULD_UPLOAD_ARCHIVE=false" >> "$GITHUB_ENV"
           else
@@ -132,12 +136,19 @@ jobs:
             else
               DAYS_BACK="366"
             fi
+            echo "Refreshing ICE Clear Credit EOD settlements archive..."
+            python scripts/fetch_ice_settlements.py \
+              --out-dir cache/ice_settlements \
+              --seed-dir data/ice_settlements \
+              --archive-parquet cache/archive/ice_settlements_archive.parquet \
+              --soft-fail
             echo "Running cumulative + live slice build with --days-back ${DAYS_BACK}"
             python scripts/build_data.py \
               --days-back "${DAYS_BACK}" \
               --include-slices \
               --cache-dir cache \
               --archive-parquet cache/archive/dtcc_cds_archive.parquet \
+              --ice-archive-parquet cache/archive/ice_settlements_archive.parquet \
               --out-json site/data/cds_data.json
             echo "SHOULD_UPLOAD_ARCHIVE=true" >> "$GITHUB_ENV"
           fi
@@ -154,11 +165,18 @@ jobs:
         run: |
           if gh release view data-archive >/dev/null 2>&1; then
             gh release upload data-archive cache/archive/dtcc_cds_archive.parquet --clobber
+            if [ -f "cache/archive/ice_settlements_archive.parquet" ]; then
+              gh release upload data-archive cache/archive/ice_settlements_archive.parquet --clobber
+            fi
           else
+            ASSETS="cache/archive/dtcc_cds_archive.parquet"
+            if [ -f "cache/archive/ice_settlements_archive.parquet" ]; then
+              ASSETS="${ASSETS} cache/archive/ice_settlements_archive.parquet"
+            fi
             gh release create data-archive \
               --title "DTCC CDS Rolling Archive" \
-              --notes "Automated rolling multi-year archive of cleaned DTCC SEC single-name CDS prints. Updated automatically by GitHub Actions." \
-              cache/archive/dtcc_cds_archive.parquet
+              --notes "Automated rolling multi-year archive of cleaned DTCC SEC single-name CDS prints and ICE Clear Credit EOD settlements. Updated automatically by GitHub Actions." \
+              ${ASSETS}
           fi
 
       - name: Stamp cache-busting asset versions

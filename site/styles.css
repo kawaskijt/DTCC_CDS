@@ -786,8 +786,62 @@ input {
   color: var(--text-muted);
 }
 
+.groupings-parent-row {
+  padding-right: 0.45rem;
+}
+
+.groupings-parent-label {
+  flex: 1 1 auto;
+  cursor: pointer;
+}
+
+.groupings-opt-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.flag-accordion-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.flag-accordion-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.flag-accordion-caret {
+  font-size: 0.78rem;
+}
+
+.db-alt-cell {
+  cursor: help;
+}
+
+td.db-alt-cell:hover {
+  background: rgba(59, 130, 246, 0.09);
+}
+
+.db-metric-seg {
+  flex-shrink: 0;
+}
+
 #dbMsUfroFlagsMenu {
-  min-width: 285px;
+  min-width: 295px;
   max-width: calc(100vw - 24px);
 }
 
@@ -3583,6 +3637,7 @@ td.pd-col {
     gap: 0.4rem;
   }
 
+  .db-table-actions:not(.summary-table-actions) .db-metric-seg,
   .db-table-actions:not(.summary-table-actions) .db-group-check,
   .db-table-actions:not(.summary-table-actions) .db-raw-group-control,
   .db-table-actions:not(.summary-table-actions) .db-pagesize-inline {

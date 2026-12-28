@@ -922,33 +922,81 @@ def _norm_entity_key(name: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def load_ice_eod_priors(
+def _load_raw_ice_eod_frame(
     ice_dir: Path = DEFAULT_ICE_DIR,
-    risk_free_rate: float = 0.042,
-    recovery: float = 0.40,
-) -> dict[tuple[str, bool], tuple[float, float, float]]:
-    """Load ICE Clear Credit 5Y single-name EOD settlement snapshots as optional anchor priors.
-
-    Returns {(norm_entity_key, is_sub): (par_spread_bps, tenor_yrs, clearing_ts_sec)}.
-    """
-    if not ice_dir.exists():
-        return {}
-    csv_paths = sorted(ice_dir.glob("icc_single_names_*.csv"))
-    if not csv_paths:
-        return {}
-
+    ice_archive_parquet: Path | None = None,
+) -> pd.DataFrame:
+    """Load and deduplicate ICE Clear Credit EOD settlement snapshots from Parquet and/or CSV."""
     frames: list[pd.DataFrame] = []
-    for p in csv_paths:
+    seen_files: set[Path] = set()
+
+    if ice_archive_parquet is not None and ice_archive_parquet.exists():
+        resolved = ice_archive_parquet.resolve()
+        seen_files.add(resolved)
         try:
-            frames.append(pd.read_csv(p))
+            frames.append(pd.read_parquet(ice_archive_parquet))
         except Exception:
-            continue
+            pass
+
+    if ice_dir.exists():
+        for p in sorted(ice_dir.glob("*.parquet")):
+            resolved = p.resolve()
+            if resolved in seen_files:
+                continue
+            seen_files.add(resolved)
+            try:
+                frames.append(pd.read_parquet(p))
+            except Exception:
+                continue
+        for p in sorted(ice_dir.glob("icc_single_names_*.csv")):
+            resolved = p.resolve()
+            if resolved in seen_files:
+                continue
+            seen_files.add(resolved)
+            try:
+                frames.append(pd.read_csv(p))
+            except Exception:
+                continue
+
     if not frames:
-        return {}
+        return pd.DataFrame()
 
     ice = pd.concat(frames, ignore_index=True)
     needed = {"clearing_date", "name", "eod_price", "coupon_bps", "maturity_date", "seniority"}
     if not needed.issubset(ice.columns):
+        return pd.DataFrame()
+
+    ice["clearing_date"] = ice["clearing_date"].fillna("").astype(str).str.strip()
+    ice = ice[ice["clearing_date"] != ""].copy()
+    if ice.empty:
+        return pd.DataFrame()
+
+    if "instrument_name" in ice.columns:
+        ice["instrument_name"] = ice["instrument_name"].fillna("").astype(str).str.strip()
+        dedup_cols = ["clearing_date", "instrument_name"]
+    else:
+        dedup_cols = ["clearing_date", "name", "seniority", "coupon_bps", "maturity_date"]
+
+    ice = (
+        ice.drop_duplicates(subset=dedup_cols, keep="last")
+        .reset_index(drop=True)
+    )
+    return ice
+
+
+def load_ice_eod_priors(
+    ice_dir: Path = DEFAULT_ICE_DIR,
+    risk_free_rate: float = 0.042,
+    recovery: float = 0.40,
+    ice_archive_parquet: Path | None = None,
+) -> dict[tuple[str, bool], tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Load ICE Clear Credit single-name EOD settlement snapshots as time-series anchor priors.
+
+    Returns {(norm_entity_key, is_sub): (clearing_ts_arr, par_spread_bps_arr, tenor_yrs_arr)}
+    with 1D float64 arrays sorted ascending by clearing_ts_arr.
+    """
+    ice = _load_raw_ice_eod_frame(ice_dir=ice_dir, ice_archive_parquet=ice_archive_parquet)
+    if ice.empty:
         return {}
 
     clr_dt = pd.to_datetime(ice["clearing_date"], utc=True, errors="coerce")
@@ -962,12 +1010,15 @@ def load_ice_eod_priors(
     ice["_ten_yrs"] = ten_yrs
     ice["_upf_pct"] = upf_pct
     ice["_cpn_bps"] = cpn_bps
+    ice["_clr_day"] = clr_dt.dt.strftime("%Y-%m-%d").fillna("")
     ice["_clr_ts"] = (clr_dt - pd.Timestamp("1970-01-01", tz="UTC")).dt.total_seconds()
     ice["_std_cpn"] = cpn_bps.isin([100.0, 500.0])
 
-    # Assign issuer+seniority-consistent quoting recovery (subordinated=0.20, distressed dual-coupon/step-down)
+    # Assign issuer+seniority+clearing_date-consistent quoting recovery
     rec_arr = np.where(ice["_is_sub"].to_numpy(dtype=bool), min(0.20, float(recovery)), float(recovery))
-    for (ekey, is_sub_flag), grp in ice.groupby(["_key", "_is_sub"], sort=False):
+    for (_ekey, is_sub_flag, _clr_day), grp in ice.groupby(["_key", "_is_sub", "_clr_day"], sort=False):
+        if not _ekey or not _clr_day:
+            continue
         base_r = min(0.20, float(recovery)) if bool(is_sub_flag) else float(recovery)
         u_vals = grp["_upf_pct"].to_numpy(dtype=float)
         u_fin = u_vals[np.isfinite(u_vals) & (u_vals > 0.0) & (u_vals < 0.98)]
@@ -1007,14 +1058,29 @@ def load_ice_eod_priors(
     if valid.empty:
         return {}
 
-    priors: dict[tuple[str, bool], tuple[float, float, float]] = {}
-    for (ekey, is_sub), grp in valid.groupby(["_key", "_is_sub"], sort=False):
+    daily_rows: list[tuple[str, bool, float, float, float]] = []
+    for (ekey, is_sub, clr_ts), grp in valid.groupby(["_key", "_is_sub", "_clr_ts"], sort=False):
         std_grp = grp[grp["_std_cpn"]]
         use = std_grp if not std_grp.empty else grp
-        priors[(str(ekey), bool(is_sub))] = (
+        daily_rows.append((
+            str(ekey),
+            bool(is_sub),
+            float(clr_ts),
             float(np.median(use["_par_bps"].to_numpy(dtype=float))),
             float(np.median(use["_ten_yrs"].to_numpy(dtype=float))),
-            float(np.max(use["_clr_ts"].to_numpy(dtype=float))),
+        ))
+
+    by_key: dict[tuple[str, bool], list[tuple[float, float, float]]] = defaultdict(list)
+    for ekey, is_sub, clr_ts, med_s, med_t in daily_rows:
+        by_key[(ekey, is_sub)].append((clr_ts, med_s, med_t))
+
+    priors: dict[tuple[str, bool], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for ck, entries in by_key.items():
+        entries.sort(key=lambda x: x[0])
+        priors[ck] = (
+            np.array([x[0] for x in entries], dtype=float),
+            np.array([x[1] for x in entries], dtype=float),
+            np.array([x[2] for x in entries], dtype=float),
         )
     return priors
 
@@ -1316,27 +1382,15 @@ def _load_ice_eod_recovery_hints(
     ice_dir: Path = DEFAULT_ICE_DIR,
     risk_free_rate: float = 0.042,
     recovery: float = 0.40,
+    ice_archive_parquet: Path | None = None,
 ) -> dict[tuple[str, bool], float]:
     """Return distressed (norm_entity_key, is_sub) -> calibrated quoting R from ICE EOD settlements."""
-    if not ice_dir.exists():
-        return {}
-    csv_paths = sorted(ice_dir.glob("icc_single_names_*.csv"))
-    if not csv_paths:
-        return {}
-    frames: list[pd.DataFrame] = []
-    for p in csv_paths:
-        try:
-            frames.append(pd.read_csv(p))
-        except Exception:
-            continue
-    if not frames:
-        return {}
-    ice = pd.concat(frames, ignore_index=True)
-    needed = {"clearing_date", "name", "eod_price", "coupon_bps", "maturity_date", "seniority"}
-    if not needed.issubset(ice.columns):
+    ice = _load_raw_ice_eod_frame(ice_dir=ice_dir, ice_archive_parquet=ice_archive_parquet)
+    if ice.empty:
         return {}
     clr_dt = pd.to_datetime(ice["clearing_date"], utc=True, errors="coerce")
     mat_dt = pd.to_datetime(ice["maturity_date"], utc=True, errors="coerce")
+    ice["_clr_day"] = clr_dt.dt.strftime("%Y-%m-%d").fillna("")
     ice["_ten_yrs"] = (mat_dt - clr_dt).dt.days / 365.25
     ice["_upf_pct"] = (100.0 - pd.to_numeric(ice["eod_price"], errors="coerce")) / 100.0
     ice["_cpn_bps"] = pd.to_numeric(ice["coupon_bps"], errors="coerce")
@@ -1354,37 +1408,34 @@ def _load_ice_eod_recovery_hints(
         u_max = float(np.max(u_fin))
         if u_max < (1.0 - base_r - 0.05):
             continue
-        dual_r: float | None = None
-        g100 = grp[(grp["_cpn_bps"] == 100.0) & np.isfinite(grp["_upf_pct"]) & np.isfinite(grp["_ten_yrs"])]
-        g500 = grp[(grp["_cpn_bps"] == 500.0) & np.isfinite(grp["_upf_pct"]) & np.isfinite(grp["_ten_yrs"])]
-        if not g100.empty and not g500.empty:
-            m100 = float(np.median(g100["_upf_pct"].to_numpy(dtype=float)))
-            m500 = float(np.median(g500["_upf_pct"].to_numpy(dtype=float)))
-            m_t = float(np.median(np.concatenate([g100["_ten_yrs"].to_numpy(dtype=float), g500["_ten_yrs"].to_numpy(dtype=float)])))
-            dual_r = _implied_dual_coupon_recovery(m100, m500, m_t, r=risk_free_rate)
+        # Isolate dual-coupon (100 vs 500 bps) inversions within each clearing date
+        dual_r_vals: list[float] = []
+        for _day, day_grp in grp.groupby("_clr_day", sort=False):
+            if not _day:
+                continue
+            g100 = day_grp[(day_grp["_cpn_bps"] == 100.0) & np.isfinite(day_grp["_upf_pct"]) & np.isfinite(day_grp["_ten_yrs"])]
+            g500 = day_grp[(day_grp["_cpn_bps"] == 500.0) & np.isfinite(day_grp["_upf_pct"]) & np.isfinite(day_grp["_ten_yrs"])]
+            if not g100.empty and not g500.empty:
+                m100 = float(np.median(g100["_upf_pct"].to_numpy(dtype=float)))
+                m500 = float(np.median(g500["_upf_pct"].to_numpy(dtype=float)))
+                m_t = float(np.median(np.concatenate([g100["_ten_yrs"].to_numpy(dtype=float), g500["_ten_yrs"].to_numpy(dtype=float)])))
+                dr = _implied_dual_coupon_recovery(m100, m500, m_t, r=risk_free_rate)
+                if dr is not None:
+                    dual_r_vals.append(dr)
+        dual_r: float | None = float(np.median(dual_r_vals)) if dual_r_vals else None
         out[(str(ekey), bool(is_sub_flag))] = _compute_distressed_entity_recovery(
             u_max, base_r, bool(is_sub_flag), dual_r=dual_r
         )
     return out
 
 
-def _load_ice_eod_coupon_conventions(ice_dir: Path = DEFAULT_ICE_DIR) -> dict[tuple[str, bool], float]:
+def _load_ice_eod_coupon_conventions(
+    ice_dir: Path = DEFAULT_ICE_DIR,
+    ice_archive_parquet: Path | None = None,
+) -> dict[tuple[str, bool], float]:
     """Return unanimous standard coupon (100 or 500 bps) per (norm_entity_key, is_sub) from ICE EOD."""
-    if not ice_dir.exists():
-        return {}
-    csv_paths = sorted(ice_dir.glob("icc_single_names_*.csv"))
-    if not csv_paths:
-        return {}
-    frames: list[pd.DataFrame] = []
-    for p in csv_paths:
-        try:
-            frames.append(pd.read_csv(p))
-        except Exception:
-            continue
-    if not frames:
-        return {}
-    ice = pd.concat(frames, ignore_index=True)
-    if not {"name", "coupon_bps", "seniority"}.issubset(ice.columns):
+    ice = _load_raw_ice_eod_frame(ice_dir=ice_dir, ice_archive_parquet=ice_archive_parquet)
+    if ice.empty:
         return {}
     cpn = pd.to_numeric(ice["coupon_bps"], errors="coerce")
     ice = ice[cpn.isin([100.0, 500.0])].copy()
@@ -1626,10 +1677,26 @@ def _resolve_ufro_spreads(
             ice_cache[ck] = entry
         if entry is None:
             return None
+        if isinstance(entry[0], np.ndarray):
+            ts_arr, s_arr, ten_arr = entry
+            if len(ts_arr) == 0:
+                return None
+            pos = int(np.searchsorted(ts_arr, t_i))
+            best_idx = -1
+            best_diff = float("inf")
+            for cand in (pos - 1, pos):
+                if 0 <= cand < len(ts_arr):
+                    diff = abs(t_i - float(ts_arr[cand]))
+                    if diff < best_diff:
+                        best_diff = diff
+                        best_idx = cand
+            if best_idx < 0 or best_diff > 45.0 * 86_400.0:
+                return None
+            return float(s_arr[best_idx]), float(ten_arr[best_idx])
         ice_s, ice_t, ice_ts = entry
-        if abs(t_i - ice_ts) > 45.0 * 86_400.0:
+        if abs(t_i - float(ice_ts)) > 45.0 * 86_400.0:
             return None
-        return ice_s, ice_t
+        return float(ice_s), float(ice_t)
 
     def _build_anchor_maps(
         mask: np.ndarray,
@@ -2409,15 +2476,20 @@ def process_cds_dataframe(
     df: pd.DataFrame,
     risk_free_rate: float = 0.042,
     recovery: float = 0.40,
-    ice_priors: dict[tuple[str, bool], tuple[float, float, float]] | None = None,
+    ice_priors: dict[tuple[str, bool], tuple] | None = None,
     fx_rates_to_usd: dict[str, float] | None = None,
+    ice_archive_parquet: Path | None = None,
 ) -> pd.DataFrame:
     """Deduplicate, enforce lifecycle hygiene, resolve issuers, filter bursts, and compute par spreads."""
     if df.empty:
         return pd.DataFrame()
 
     if ice_priors is None:
-        ice_priors = load_ice_eod_priors(risk_free_rate=risk_free_rate, recovery=recovery)
+        ice_priors = load_ice_eod_priors(
+            risk_free_rate=risk_free_rate,
+            recovery=recovery,
+            ice_archive_parquet=ice_archive_parquet,
+        )
 
     df = df.copy()
     for col in ARCHIVE_RAW_COLS:
@@ -2580,7 +2652,7 @@ def process_cds_dataframe(
             elif c500 / tot >= 0.90:
                 unanimous_cpn_map[ck] = 500.0
     if ice_priors:
-        ice_cpn_map = _load_ice_eod_coupon_conventions()
+        ice_cpn_map = _load_ice_eod_coupon_conventions(ice_archive_parquet=ice_archive_parquet)
         for ck, cv in ice_cpn_map.items():
             unanimous_cpn_map.setdefault(ck, cv)
 
@@ -2747,7 +2819,15 @@ def process_cds_dataframe(
                 dk = (td_vals_cal[i], str(df["tenor_bucket"].iloc[i]))
                 dual_pairs_by_entity[ck][dk].append((float(eff_cpn[i]), float(u_cand), float(ten_vals_cal[i])))
 
-    ice_rec_hints = _load_ice_eod_recovery_hints(risk_free_rate=risk_free_rate, recovery=recovery) if ice_priors else {}
+    ice_rec_hints = (
+        _load_ice_eod_recovery_hints(
+            risk_free_rate=risk_free_rate,
+            recovery=recovery,
+            ice_archive_parquet=ice_archive_parquet,
+        )
+        if ice_priors
+        else {}
+    )
     entity_eff_r: dict[tuple[str, bool], float] = {}
     for ck, u_list in cand_u_by_entity.items():
         base_r = min(0.20, float(recovery)) if ck[1] else float(recovery)
@@ -2903,8 +2983,9 @@ def parse_all_cds_csvs(
     risk_free_rate: float = 0.042,
     recovery: float = 0.40,
     existing_archive: pd.DataFrame | None = None,
-    ice_priors: dict[tuple[str, bool], tuple[float, float, float]] | None = None,
+    ice_priors: dict[tuple[str, bool], tuple] | None = None,
     fx_rates_to_usd: dict[str, float] | None = None,
+    ice_archive_parquet: Path | None = None,
 ) -> pd.DataFrame:
     """Parse DTCC SEC Cumulative CDS CSV files, optionally merging with an existing Parquet archive."""
     new_raw = _load_raw_cds_frames(paths) if paths else pd.DataFrame(columns=ARCHIVE_RAW_COLS)
@@ -2935,6 +3016,7 @@ def parse_all_cds_csvs(
         recovery=recovery,
         ice_priors=ice_priors,
         fx_rates_to_usd=fx_rates_to_usd,
+        ice_archive_parquet=ice_archive_parquet,
     )
 
 
@@ -3266,6 +3348,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional persistent rolling Parquet archive to load, merge, and update atomically",
     )
+    parser.add_argument(
+        "--ice-archive-parquet",
+        type=Path,
+        default=None,
+        help="Optional rolling Parquet archive of ICE Clear Credit EOD settlement snapshots",
+    )
     parser.add_argument("--out-parquet", type=Path, default=None, help="Optional Parquet output path")
     parser.add_argument("--include-slices", action="store_true", help="Overlay intraday DTCC slice reports on top of cumulative data")
     parser.add_argument(
@@ -3327,6 +3415,7 @@ def main(argv: list[str] | None = None) -> int:
             recovery=args.recovery,
             existing_archive=existing_archive,
             fx_rates_to_usd=fx_rates,
+            ice_archive_parquet=args.ice_archive_parquet,
         )
 
         if args.archive_parquet is not None and not base_df.empty:
@@ -3351,6 +3440,7 @@ def main(argv: list[str] | None = None) -> int:
                 recovery=args.recovery,
                 existing_archive=base_df,
                 fx_rates_to_usd=fx_rates,
+                ice_archive_parquet=args.ice_archive_parquet,
             )
         else:
             final_df = base_df

@@ -849,6 +849,7 @@
   const WL_VALID_COL_KEYS = new Set(WL_COL_DEFS.map((c) => c.key));
 
   const DB_SUM_COLS_KEY = "dtcc_db_sum_cols_v1";
+  const DB_METRIC_MODE_KEY = "dtcc_db_metric_mode";
   const DB_PERF_COLS_KEY = "dtcc_db_perf_cols_v1";
   const DB_DEFAULT_PERF_COLS = [
     { id: "perf_db_5y_1d_bps", tenor: "5Y", window: "1D", unit: "bps" },
@@ -926,6 +927,30 @@
     }
   }
 
+  function loadDbMetricMode() {
+    try {
+      const v = localStorage.getItem(DB_METRIC_MODE_KEY);
+      if (v === "spread" || v === "pd" || v === "both") return v;
+    } catch (_) {
+      // Ignore storage errors
+    }
+    return "both";
+  }
+
+  function saveDbMetricMode() {
+    try {
+      localStorage.setItem(DB_METRIC_MODE_KEY, state.dbMetricMode);
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function syncDbMetricSegUi() {
+    document.querySelectorAll("#dbMetricSeg .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.dbMetric === state.dbMetricMode);
+    });
+  }
+
   function getPerfColsForTarget(target) {
     return target === "wl" ? state.wlPerfCols : state.dbPerfCols;
   }
@@ -990,6 +1015,8 @@
       ufroFlags: new Set(),
     },
     dbOpenMenu: null,
+    dbExpandedFlagParents: new Set(),
+    dbMetricMode: loadDbMetricMode(),
     dbFiltersOpen: !window.matchMedia("(max-width: 960px)").matches,
     dbFiltersUserToggled: false,
     dbFilteredRows: [],
@@ -4336,23 +4363,42 @@
         const countTip = isMultiOverlap
           ? `${parentCount.toLocaleString()} unique prints (sub-flags sum to ${childCountsSum.toLocaleString()} because prints can match multiple sub-flags)`
           : `${parentCount.toLocaleString()} prints`;
-        parts.push(`<label class="groupings-option" data-flag-parent="${escapeHtml(d.key)}">
-          <span class="groupings-opt-main">
-            <input type="checkbox" value="${escapeHtml(d.key)}" data-flag-role="${children.length ? "parent" : "leaf"}" ${parentChecked ? "checked" : ""} />
-            <span class="db-ufro-dot ${d.dotCls}" aria-hidden="true"></span>
-            <span class="groupings-opt-label">${escapeHtml(d.label)}</span>
-          </span>
-          <span class="groupings-opt-count" title="${escapeHtml(countTip)}">(${parentCount.toLocaleString()})</span>
-        </label>`);
-        for (const ch of children) {
-          const chCount = flagCounts.sub.get(ch.key) || 0;
-          const chChecked = selSet.has(d.key) || selSet.has(ch.key);
-          parts.push(`<label class="groupings-option is-subflag" data-parent-flag="${escapeHtml(d.key)}">
-            <span class="groupings-opt-main">
-              <input type="checkbox" value="${escapeHtml(ch.key)}" data-flag-role="child" data-parent-key="${escapeHtml(d.key)}" ${chChecked ? "checked" : ""} />
-              <span class="groupings-opt-label">${escapeHtml(ch.label)}</span>
+        if (children.length) {
+          const isExpanded = state.dbExpandedFlagParents.has(d.key);
+          parts.push(`<div class="groupings-option groupings-parent-row" data-flag-parent="${escapeHtml(d.key)}">
+            <label class="groupings-opt-main groupings-parent-label">
+              <input type="checkbox" value="${escapeHtml(d.key)}" data-flag-role="parent" ${parentChecked ? "checked" : ""} />
+              <span class="db-ufro-dot ${d.dotCls}" aria-hidden="true"></span>
+              <span class="groupings-opt-label">${escapeHtml(d.label)}</span>
+            </label>
+            <span class="groupings-opt-right">
+              <span class="groupings-opt-count" title="${escapeHtml(countTip)}">(${parentCount.toLocaleString()})</span>
+              <button type="button" class="flag-accordion-btn${isExpanded ? " is-open" : ""}" data-flag-expand="${escapeHtml(d.key)}" aria-expanded="${isExpanded}" title="${isExpanded ? "Hide" : "Show"} ${children.length} sub-flags" aria-label="Toggle ${escapeHtml(d.label)} sub-flags">
+                <span class="flag-accordion-caret" aria-hidden="true">${isExpanded ? "▾" : "▸"}</span>
+              </button>
             </span>
-            <span class="groupings-opt-count">(${chCount.toLocaleString()})</span>
+          </div>`);
+          const childRows = [];
+          for (const ch of children) {
+            const chCount = flagCounts.sub.get(ch.key) || 0;
+            const chChecked = selSet.has(d.key) || selSet.has(ch.key);
+            childRows.push(`<label class="groupings-option is-subflag" data-parent-flag="${escapeHtml(d.key)}">
+              <span class="groupings-opt-main">
+                <input type="checkbox" value="${escapeHtml(ch.key)}" data-flag-role="child" data-parent-key="${escapeHtml(d.key)}" ${chChecked ? "checked" : ""} />
+                <span class="groupings-opt-label">${escapeHtml(ch.label)}</span>
+              </span>
+              <span class="groupings-opt-count">(${chCount.toLocaleString()})</span>
+            </label>`);
+          }
+          parts.push(`<div class="flag-subflags-panel${isExpanded ? "" : " hidden"}" data-flag-panel="${escapeHtml(d.key)}">${childRows.join("")}</div>`);
+        } else {
+          parts.push(`<label class="groupings-option" data-flag-parent="${escapeHtml(d.key)}">
+            <span class="groupings-opt-main">
+              <input type="checkbox" value="${escapeHtml(d.key)}" data-flag-role="leaf" ${parentChecked ? "checked" : ""} />
+              <span class="db-ufro-dot ${d.dotCls}" aria-hidden="true"></span>
+              <span class="groupings-opt-label">${escapeHtml(d.label)}</span>
+            </span>
+            <span class="groupings-opt-count" title="${escapeHtml(countTip)}">(${parentCount.toLocaleString()})</span>
           </label>`);
         }
       }
@@ -5176,6 +5222,7 @@
     }
     const notice = el("dbRawNotice");
     if (notice && !isRaw) notice.classList.add("hidden");
+    el("dbMetricTooltip")?.classList.add("hidden");
 
     const l1 = el("dbKpiLabel1");
     const l2 = el("dbKpiLabel2");
@@ -5767,10 +5814,21 @@
       { key: "watched", label: "Watchlist", num: false, cls: "watch-col", kind: "watched" },
       { key: "issuer", label: "Issuer", num: false, cls: "issuer-col", kind: "issuer" },
     ];
+    const metricMode = state.dbMetricMode || "both";
+    const activeSpreadKeys = TENOR_ORDER.filter((t) => availSet.has(t) && state.dbSumCols.has(t));
+    const activePdKeys = TENOR_ORDER.filter((t) => availSet.has(t) && state.dbSumCols.has(`pd_${t}`));
+    const forceSpread = metricMode === "spread" && activeSpreadKeys.length === 0;
+    const forcePd = metricMode === "pd" && activePdKeys.length === 0;
+
     let insertedPerf = false;
     let insertedPrints = false;
     for (const c of orderedDefs) {
-      if (!state.dbSumCols.has(c.key)) continue;
+      if (metricMode === "spread" && (c.kind === "pd" || c.kind === "rec")) continue;
+      if (metricMode === "pd" && c.kind === "spread") continue;
+      const keepForced =
+        (forceSpread && c.kind === "spread") ||
+        (forcePd && (c.kind === "pd" || c.kind === "rec"));
+      if (!keepForced && !state.dbSumCols.has(c.key)) continue;
       if (!insertedPerf && (c.key === "volumeM" || c.key === "total_prints" || c.key === "primary_source" || c.key === "last_trade_ts")) {
         cols.push(...activePerfCols);
         insertedPerf = true;
@@ -5836,10 +5894,22 @@
         if (c.kind === "flags") return `<td class="ufro-flags-col">${ufroFlagsCellHtml(r)}</td>`;
         if (c.kind === "tier") return `<td><span class="badge ${r.tierCls}">${escapeHtml(r.tier)}</span></td>`;
         if (c.kind === "spread") {
-          return `<td class="num">${r[c.key] !== null && r[c.key] !== undefined ? fmtNum(r[c.key], 1) : "—"}</td>`;
+          const val = r[c.key];
+          if (val === null || val === undefined) return `<td class="num">—</td>`;
+          if (state.dbMetricMode === "spread") {
+            return `<td class="num db-alt-cell" data-db-alt-issuer="${escapeHtml(r.issuer)}" data-db-alt-tenor="${escapeHtml(c.tenor)}" data-db-alt-showing="spread">${fmtNum(val, 1)}</td>`;
+          }
+          return `<td class="num">${fmtNum(val, 1)}</td>`;
         }
         if (c.kind === "rec") return `<td class="num rec-col">${r.recoveryPct}%</td>`;
-        if (c.kind === "pd") return `<td class="num pd-col">${fmtPdCell(r[c.key], r[c.tenor])}</td>`;
+        if (c.kind === "pd") {
+          const val = r[c.key];
+          if (val === null || val === undefined) return `<td class="num pd-col">—</td>`;
+          if (state.dbMetricMode === "pd") {
+            return `<td class="num pd-col db-alt-cell" data-db-alt-issuer="${escapeHtml(r.issuer)}" data-db-alt-tenor="${escapeHtml(c.tenor)}" data-db-alt-showing="pd">${fmtPdCell(val, r[c.tenor])}</td>`;
+          }
+          return `<td class="num pd-col">${fmtPdCell(val, r[c.tenor])}</td>`;
+        }
         if (c.kind === "perf") return renderPerfCellHtml(r, c.perf);
         if (c.kind === "prints") return renderPrintCellHtml(r, c.printCol);
         if (c.kind === "vol") {
@@ -6058,6 +6128,7 @@
     el("viewTrends").classList.toggle("hidden", state.activeTab !== "trends");
     el("viewGrid").classList.toggle("hidden", state.activeTab !== "grid");
     el("viewDatabase").classList.toggle("hidden", state.activeTab !== "database");
+    if (state.activeTab !== "database") el("dbMetricTooltip")?.classList.add("hidden");
     if (updateHash) {
       history.replaceState(null, "", `#${state.activeTab}`);
     }
@@ -6097,6 +6168,7 @@
 
     el("mainScroll")?.addEventListener("scroll", () => {
       if (state.perfPopover) closePerfEditPopover();
+      el("dbMetricTooltip")?.classList.add("hidden");
     }, { passive: true });
 
     const topbarEl = document.querySelector(".topbar");
@@ -6768,6 +6840,19 @@
         ev.stopPropagation();
         setDbMultiOpen(state.dbOpenMenu === key ? null : key);
       });
+      if (key === "ufroFlags") {
+        el(meta.list)?.addEventListener("click", (ev) => {
+          const expBtn = ev.target.closest("button[data-flag-expand]");
+          if (!expBtn) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const pKey = expBtn.getAttribute("data-flag-expand");
+          if (!pKey) return;
+          if (state.dbExpandedFlagParents.has(pKey)) state.dbExpandedFlagParents.delete(pKey);
+          else state.dbExpandedFlagParents.add(pKey);
+          renderDbMultiDropdown("ufroFlags");
+        });
+      }
       el(meta.list)?.addEventListener("change", (ev) => {
         const cb = ev.target.closest('input[type="checkbox"]');
         if (!cb) return;
@@ -6949,6 +7034,80 @@
         renderDatabaseTable();
       }
     });
+    el("dbMetricSeg")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-db-metric]");
+      if (!btn) return;
+      const mode = btn.dataset.dbMetric;
+      if (mode !== "spread" && mode !== "pd" && mode !== "both") return;
+      if (mode === state.dbMetricMode) return;
+      state.dbMetricMode = mode;
+      saveDbMetricMode();
+      el("dbMetricTooltip")?.classList.add("hidden");
+      if (mode === "pd" && TENOR_ORDER.includes(state.dbSort.col)) {
+        state.dbSort.col = `pd_${state.dbSort.col}`;
+      } else if (mode === "spread") {
+        if (state.dbSort.col.startsWith("pd_")) {
+          state.dbSort.col = state.dbSort.col.slice(3);
+        } else if (state.dbSort.col === "recoveryPct") {
+          state.dbSort.col = state.dbTenors.includes("5Y") ? "5Y" : (state.dbTenors[0] || "5Y");
+        }
+      }
+      syncDbMetricSegUi();
+      renderDatabaseTable();
+    });
+
+    const dbMetricTip = el("dbMetricTooltip");
+    const hideDbMetricTooltip = () => dbMetricTip?.classList.add("hidden");
+    const positionDbMetricTooltip = (target) => {
+      if (!dbMetricTip) return;
+      const rect = target.getBoundingClientRect();
+      const tw = dbMetricTip.offsetWidth || 210;
+      const th = dbMetricTip.offsetHeight || 54;
+      let left = rect.left + rect.width / 2 - tw / 2;
+      left = Math.min(Math.max(8, left), window.innerWidth - tw - 8);
+      let top = rect.top - th - 8;
+      if (top < 8) top = Math.min(window.innerHeight - th - 8, rect.bottom + 8);
+      dbMetricTip.style.left = `${left.toFixed(0)}px`;
+      dbMetricTip.style.top = `${top.toFixed(0)}px`;
+    };
+    const showDbMetricTooltip = (target) => {
+      if (!dbMetricTip || state.dbMode !== "summary" || state.dbMetricMode === "both") {
+        hideDbMetricTooltip();
+        return;
+      }
+      const iss = target.getAttribute("data-db-alt-issuer");
+      const tenor = target.getAttribute("data-db-alt-tenor");
+      const showing = target.getAttribute("data-db-alt-showing");
+      const row = state.dbRowByIssuer.get(iss);
+      if (!row || !tenor) return;
+      const sprVal = row[tenor];
+      const pdVal = row[`pd_${tenor}`];
+      const cCls = creditColorClass(sprVal, pdVal);
+      if (showing === "pd") {
+        dbMetricTip.innerHTML = `<div class="wl-tooltip-title">${escapeHtml(row.issuer)} · ${escapeHtml(tenor)}</div>
+          <div>${escapeHtml(tenor)} CDS Spread: <span class="${cCls}"><b>${fmtNum(sprVal, 1)} bps</b></span></div>`;
+      } else {
+        const effR = row[`eff_rec_${tenor}`];
+        const usedRecPct =
+          effR !== null && effR !== undefined && Number.isFinite(effR) && effR < row.recovery
+            ? Math.round(effR * 100)
+            : row.recoveryPct;
+        dbMetricTip.innerHTML = `<div class="wl-tooltip-title">${escapeHtml(row.issuer)} · ${escapeHtml(tenor)}</div>
+          <div>${escapeHtml(tenor)} Implied Default: <span class="${cCls}"><b>${escapeHtml(fmtPdText(pdVal))}</b></span></div>
+          <div class="wl-tooltip-muted">Assumed Recovery: ${usedRecPct}%</div>`;
+      }
+      dbMetricTip.classList.remove("hidden");
+      positionDbMetricTooltip(target);
+    };
+    el("dbTableBody")?.addEventListener("pointerover", (ev) => {
+      const cell = ev.target.closest(".db-alt-cell[data-db-alt-issuer]");
+      if (cell) showDbMetricTooltip(cell);
+    });
+    el("dbTableBody")?.addEventListener("pointerout", (ev) => {
+      if (ev.target.closest(".db-alt-cell[data-db-alt-issuer]")) hideDbMetricTooltip();
+    });
+    el("dbTableWrap")?.addEventListener("scroll", hideDbMetricTooltip, { passive: true });
+
     el("dbGroupByEntityCb")?.addEventListener("change", (ev) => {
       state.dbGroupMode = ev.target.checked ? "entity" : "none";
       state.dbCollapsedGroups.clear();
@@ -7279,6 +7438,7 @@
 
   async function init() {
     renderAllDbMultiDropdowns();
+    syncDbMetricSegUi();
     setDbFiltersOpen(state.dbFiltersOpen);
     applyTheme(state.theme);
     applySidebarCollapsed(state.sidebarCollapsed);

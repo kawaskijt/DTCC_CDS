@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv32" />
+  <link rel="stylesheet" href="styles.css?v=tv33" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv32" defer></script>
+  <script src="app.js?v=tv33" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -480,6 +480,11 @@
           <div class="table-header">
             <h3 id="dbResultMeta">All Issuers</h3>
             <div class="db-table-actions">
+              <div class="tv-seg db-metric-seg db-summary-only" id="dbMetricSeg" role="group" aria-label="Issuer Summary Spread Display">
+                <button type="button" class="tv-btn" data-db-metric="spread" title="Display CDS Spreads (bps) — hover values for Implied Default %">bps</button>
+                <button type="button" class="tv-btn" data-db-metric="pd" title="Display Implied Default % — hover values for CDS Spread (bps)">Def %</button>
+                <button type="button" class="tv-btn active" data-db-metric="both" title="Display both CDS Spreads (bps) and Implied Default %">Both</button>
+              </div>
               <label class="db-group-check db-summary-only" for="dbGroupByEntityCb" title="Group spelling variants of the same entity under one banner">
                 <input id="dbGroupByEntityCb" type="checkbox" />
                 <span>Group by Entity</span>
@@ -637,6 +642,7 @@
   </div>
 
   <div id="wlSpreadTooltip" class="wl-tooltip hidden" role="tooltip"></div>
+  <div id="dbMetricTooltip" class="wl-tooltip hidden" role="tooltip"></div>
   <div id="perfEditPopover" class="perf-popover hidden" role="dialog" aria-label="Edit Performance Column"></div>
 </body>
 </html>

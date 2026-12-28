@@ -2917,3 +2917,229 @@ def test_flag_subflags_and_json_export(tmp_path: Path):
     assert raw_by_id["BIL_EXER"] == "bilateral:exer"
     assert raw_by_id["CLEAN_1"] == ""
     assert raw_by_id["CHUM_COMP"] == ""
+
+
+def test_ice_timeseries_priors_parquet_merge_and_regime_shift(tmp_path: Path):
+    """Multi-date ICE archive matches each DTCC print to its nearest clearing date within +-45 days."""
+    from build_data import load_ice_eod_priors
+
+    ice_dir = tmp_path / "ice_csvs"
+    ice_dir.mkdir()
+    ice_arch = tmp_path / "ice_settlements_archive.parquet"
+
+    # June 2026: tight IG regime (~85 bps on 100bp coupon -> eod_price ~100.7)
+    jun_df = pd.DataFrame(
+        [
+            {
+                "clearing_date": "2026-06-15",
+                "name": "Regime Shift Corp",
+                "instrument_name": "RSC.SNRFOR.USD.XR14.100.2031-06-20",
+                "eod_price": 100.65,
+                "ticker": "RSC",
+                "seniority": "SNRFOR",
+                "currency": "USD",
+                "doc_clause": "XR14",
+                "coupon_bps": 100.0,
+                "maturity_date": "2031-06-20",
+            },
+            {
+                # Duplicate row with older price -> superseded by keep="last" CSV below if same key
+                "clearing_date": "2026-12-15",
+                "name": "Regime Shift Corp",
+                "instrument_name": "RSC.SNRFOR.USD.XR14.100.2031-12-20",
+                "eod_price": 99.0,
+                "ticker": "RSC",
+                "seniority": "SNRFOR",
+                "currency": "USD",
+                "doc_clause": "XR14",
+                "coupon_bps": 100.0,
+                "maturity_date": "2031-12-20",
+            },
+        ]
+    )
+    jun_df.to_parquet(ice_arch, index=False)
+
+    # December 2026 CSV: wide HY regime (500bp coupon at ~103.5 -> ~415 bps) overrides duplicate above
+    dec_csv = ice_dir / "icc_single_names_2026-12-15.csv"
+    pd.DataFrame(
+        [
+            {
+                "clearing_date": "2026-12-15",
+                "name": "Regime Shift Corp",
+                "instrument_name": "RSC.SNRFOR.USD.XR14.100.2031-12-20",
+                "eod_price": 87.50,
+                "ticker": "RSC",
+                "seniority": "SNRFOR",
+                "currency": "USD",
+                "doc_clause": "XR14",
+                "coupon_bps": 100.0,
+                "maturity_date": "2031-12-20",
+            },
+            {
+                "clearing_date": "2026-12-15",
+                "name": "Regime Shift Corp",
+                "instrument_name": "RSC.SNRFOR.USD.XR14.500.2031-12-20",
+                "eod_price": 103.50,
+                "ticker": "RSC",
+                "seniority": "SNRFOR",
+                "currency": "USD",
+                "doc_clause": "XR14",
+                "coupon_bps": 500.0,
+                "maturity_date": "2031-12-20",
+            },
+        ]
+    ).to_csv(dec_csv, index=False)
+
+    priors = load_ice_eod_priors(ice_dir=ice_dir, ice_archive_parquet=ice_arch)
+    key = ("REGIME SHIFT", False)
+    assert key in priors
+    ts_arr, s_arr, t_arr = priors[key]
+    assert isinstance(ts_arr, np.ndarray) and len(ts_arr) == 2
+    assert ts_arr[0] < ts_arr[1]
+    # June spread is tight (< 100 bps); December spread is wide (> 350 bps)
+    assert s_arr[0] < 100.0
+    assert s_arr[1] > 350.0
+
+    # Build 3 unsigned dual-branch 500bp UFRO prints on Regime Shift Corp:
+    # - June 2026 -> anchors to tight June branch (~85 bps)
+    # - September 2026 (>45d from both June 15 and Dec 15) -> ufro_ambiguous
+    # - December 2026 -> anchors to wide December branch (~415 bps)
+    dtcc_csv = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        {
+            "Underlying Asset Name": "Regime Shift Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ICE_JUN",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-06-18T15:00:00Z",
+            "Effective Date": "2026-06-19",
+            "Expiration Date": "2031-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "300000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        {
+            "Underlying Asset Name": "Regime Shift Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ICE_GAP",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-09-15T15:00:00Z",
+            "Effective Date": "2026-09-16",
+            "Expiration Date": "2031-06-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "300000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        {
+            "Underlying Asset Name": "Regime Shift Corp",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "ICE_DEC",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T15:00:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "70000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(dtcc_csv, index=False)
+    df = parse_all_cds_csvs([dtcc_csv], ice_priors=priors, ice_archive_parquet=ice_arch)
+    by_id = df.set_index("dissem_id")
+
+    assert by_id.loc["ICE_JUN", "pricing_source"] == "ufro_anchored"
+    assert by_id.loc["ICE_JUN", "par_spread_bps"] < 200.0
+    assert by_id.loc["ICE_GAP", "pricing_source"] == "ufro_ambiguous"
+    assert by_id.loc["ICE_DEC", "pricing_source"] == "ufro_anchored"
+    assert by_id.loc["ICE_DEC", "par_spread_bps"] > 350.0
+
+
+def test_fetch_ice_settlements_archive_update_and_soft_fail(tmp_path: Path, monkeypatch):
+    """fetch_ice_settlements merges seed CSV + new rows atomically and exits 0 under --soft-fail."""
+    import fetch_ice_settlements as fis
+
+    seed_dir = tmp_path / "seed"
+    out_dir = tmp_path / "out"
+    arch_path = tmp_path / "archive" / "ice_settlements_archive.parquet"
+    seed_dir.mkdir()
+
+    # Existing seed CSV with 2026-12-21
+    pd.DataFrame(
+        [
+            {
+                "clearing_date": "2026-12-21",
+                "name": "Acme Corp",
+                "instrument_name": "ACME.SNRFOR.USD.XR14.100.2031-12-20",
+                "eod_price": 100.5,
+                "ticker": "ACME",
+                "seniority": "SNRFOR",
+                "currency": "USD",
+                "doc_clause": "XR14",
+                "coupon_bps": 100,
+                "maturity_date": "2031-12-20",
+            }
+        ]
+    ).to_csv(seed_dir / "icc_single_names_2026-12-21.csv", index=False)
+
+    fake_records = [
+        {
+            "clearingDate": "2026-12-26",
+            "name": "Acme Corp",
+            "instrumentName": "ACME.SNRFOR.USD.XR14.100.2031-12-20",
+            "eodPrice": 100.25,
+        }
+    ]
+    assert fis._resolve_snapshot_tag(fake_records, None) == "2026-12-26"
+
+    monkeypatch.setattr(fis, "fetch_records", lambda timeout=30: fake_records)
+    rc = fis.main(
+        [
+            "--out-dir", str(out_dir),
+            "--seed-dir", str(seed_dir),
+            "--archive-parquet", str(arch_path),
+        ]
+    )
+    assert rc == 0
+    assert (out_dir / "icc_single_names_2026-12-26.csv").exists()
+    assert arch_path.exists()
+    arch_df = pd.read_parquet(arch_path)
+    assert len(arch_df) == 2
+    assert set(arch_df["clearing_date"]) == {"2026-12-21", "2026-12-26"}
+
+    # Re-running with the same record must deduplicate cleanly
+    rc2 = fis.main(
+        [
+            "--out-dir", str(out_dir),
+            "--seed-dir", str(seed_dir),
+            "--archive-parquet", str(arch_path),
+        ]
+    )
+    assert rc2 == 0
+    assert len(pd.read_parquet(arch_path)) == 2
+
+    # Soft-fail returns 0 on network error
+    def _boom(timeout=30):
+        raise RuntimeError("Simulated ICE outage")
+
+    monkeypatch.setattr(fis, "fetch_records", _boom)
+    rc3 = fis.main(
+        [
+            "--out-dir", str(out_dir),
+            "--seed-dir", str(seed_dir),
+            "--archive-parquet", str(arch_path),
+            "--soft-fail",
+        ]
+    )
+    assert rc3 == 0

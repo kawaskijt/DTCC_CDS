@@ -3109,6 +3109,7 @@
       }
     }
     switchTab("trends");
+    el("mainScroll")?.scrollTo({ top: 0, behavior: "smooth" });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -5017,7 +5018,7 @@
       return `<th class="${thCls}" data-dbsort="${escapeHtml(c.key)}" title="${escapeHtml(tipText)}">${escapeHtml(c.label)}${arrow}</th>`;
     }).join("")}</tr>`;
 
-    const renderRawPrintRow = (idx, isMember) => {
+    const renderRawPrintRow = (idx, isMember, isLastMember = false) => {
       const src = dicts.pricing_source[cols.pricing_source[idx]];
       const iss = dicts.issuer[cols.issuer[idx]];
       const isAmb = src === "ufro_ambiguous";
@@ -5073,7 +5074,8 @@
         const tdCls = [c.num ? "num" : "", c.derived ? "raw-derived-col" : ""].filter(Boolean).join(" ");
         return `<td${tdCls ? ` class="${tdCls}"` : ""}>${v ? escapeHtml(v) : "—"}</td>`;
       }).join("");
-      return `<tr${isMember ? ' class="db-entity-member-row"' : ""}>${copyCell}${cells}</tr>`;
+      const trCls = [isMember ? "db-entity-member-row" : "", isMember && isLastMember ? "db-entity-member-last" : ""].filter(Boolean).join(" ");
+      return `<tr${trCls ? ` class="${trCls}"` : ""}>${copyCell}${cells}</tr>`;
     };
 
     if (state.dbGroupMode === "entity" || state.dbGroupMode === "issuer") {
@@ -5150,7 +5152,8 @@
         </tr>`);
       };
 
-      for (const item of pageItems) {
+      for (let i = 0; i < pageItems.length; i++) {
+        const item = pageItems[i];
         if (item.kind === "banner") {
           emitBanner(item.grp, false, true);
           lastGroupKey = item.grp.key;
@@ -5159,7 +5162,9 @@
             emitBanner(item.grp, !item.isFirst, false);
             lastGroupKey = item.grp.key;
           }
-          htmlParts.push(renderRawPrintRow(item.idx, true));
+          const nextItem = pageItems[i + 1];
+          const isLastMember = !nextItem || nextItem.kind === "banner" || nextItem.grp.key !== item.grp.key;
+          htmlParts.push(renderRawPrintRow(item.idx, true, isLastMember));
         }
       }
       tbody.innerHTML = htmlParts.join("");
@@ -5309,11 +5314,15 @@
 
     state.dbFilteredRows = sorted;
 
-    const renderSummaryRow = (r, isMember) => {
+    const renderSummaryRow = (r, isMember, isLastMember = false) => {
       const isWatched = state.selectedIssuers.has(r.issuer);
       const refVal = r["5Y"] !== null && r["5Y"] !== undefined ? `5Y: ${fmtNum(r["5Y"], 1)}bp` : "5Y: —";
       const pdVal = r["pd_5Y"] !== null && r["pd_5Y"] !== undefined ? ` · Def: ${fmtNum(r["pd_5Y"], 1)}%` : "";
-      const trCls = [isWatched ? "is-watched" : "", isMember ? "db-entity-member-row" : ""].filter(Boolean).join(" ");
+      const trCls = [
+        isWatched ? "is-watched" : "",
+        isMember ? "db-entity-member-row" : "",
+        isMember && isLastMember ? "db-entity-member-last" : "",
+      ].filter(Boolean).join(" ");
 
       const cells = cols.map((c) => {
         if (c.kind === "watched") {
@@ -5460,8 +5469,8 @@
           </div></td>
         </tr>`);
         if (!isCollapsed) {
-          for (const r of cl.rows) {
-            parts.push(renderSummaryRow(r, true));
+          for (let j = 0; j < cl.rows.length; j++) {
+            parts.push(renderSummaryRow(cl.rows[j], true, j === cl.rows.length - 1));
           }
         }
       }
@@ -5545,7 +5554,6 @@
     el("tabBtnGrid").classList.toggle("active", state.activeTab === "grid");
     el("tabBtnDatabase").classList.toggle("active", state.activeTab === "database");
     el("dbSubNav")?.classList.toggle("hidden", state.activeTab !== "database");
-    document.body.classList.toggle("has-subnav", state.activeTab === "database");
     el("viewTrends").classList.toggle("hidden", state.activeTab !== "trends");
     el("viewGrid").classList.toggle("hidden", state.activeTab !== "grid");
     el("viewDatabase").classList.toggle("hidden", state.activeTab !== "database");
@@ -5585,6 +5593,21 @@
     el("sidebarExpandBtn")?.addEventListener("click", () => applySidebarCollapsed(false));
     el("sidebarRailLabelBtn")?.addEventListener("click", () => applySidebarCollapsed(false));
     el("sidebarRailSettingsBtn")?.addEventListener("click", () => el("filterSettingsBtn")?.click());
+
+    el("mainScroll")?.addEventListener("scroll", () => {
+      if (state.perfPopover) closePerfEditPopover();
+    }, { passive: true });
+
+    const topbarEl = document.querySelector(".topbar");
+    const syncTopbarHeight = () => {
+      if (!topbarEl) return;
+      document.documentElement.style.setProperty("--topbar-h", `${Math.ceil(topbarEl.getBoundingClientRect().height)}px`);
+    };
+    syncTopbarHeight();
+    if (topbarEl && typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(syncTopbarHeight).observe(topbarEl);
+    }
+    window.addEventListener("resize", syncTopbarHeight);
 
     let lastMobile = isMobileViewport();
     let lastCompact = isCompactViewport();

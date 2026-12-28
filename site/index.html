@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv29" />
+  <link rel="stylesheet" href="styles.css?v=tv30" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv29" defer></script>
+  <script src="app.js?v=tv30" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -44,13 +44,6 @@
           </div>
         </div>
       </div>
-    </div>
-
-    <div id="dbSubNav" class="topbar-subnav hidden">
-      <nav class="sub-tab-nav" id="dbViewModeSeg" role="tablist" aria-label="Database View Mode">
-        <button type="button" class="sub-tab-btn active" data-db-mode="summary" id="dbModeSummaryBtn" role="tab" aria-selected="true">Issuer Summary</button>
-        <button type="button" class="sub-tab-btn" data-db-mode="raw" id="dbModeRawBtn" role="tab" aria-selected="false">Raw Prints (CSV)</button>
-      </nav>
     </div>
   </header>
 
@@ -121,7 +114,15 @@
 
     <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
 
-    <main class="main-content">
+    <div class="main-pane">
+      <div id="dbSubNav" class="topbar-subnav hidden">
+        <nav class="sub-tab-nav" id="dbViewModeSeg" role="tablist" aria-label="Database View Mode">
+          <button type="button" class="sub-tab-btn active" data-db-mode="summary" id="dbModeSummaryBtn" role="tab" aria-selected="true">Issuer Summary</button>
+          <button type="button" class="sub-tab-btn" data-db-mode="raw" id="dbModeRawBtn" role="tab" aria-selected="false">Raw Prints (CSV)</button>
+        </nav>
+      </div>
+
+      <main class="main-content" id="mainScroll">
       <div id="errorBanner" class="error-banner hidden"></div>
 
       <details class="guide-banner">
@@ -545,7 +546,8 @@
           <div id="dbEmpty" class="empty-state hidden"></div>
         </div>
       </section>
-    </main>
+      </main>
+    </div>
   </div>
 
   <div id="refreshModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="refreshModalTitle">

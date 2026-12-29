@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Refresh mode: auto (default), slices (fast intraday live refresh), full (cumulative backfill)"
+        description: "Refresh mode: auto (default), slices (fast intraday live refresh), full (cumulative backfill), ui_only (fast static site redeploy using latest data-archive JSON)"
         required: false
         default: "auto"
         type: choice
@@ -20,6 +20,7 @@ on:
           - auto
           - slices
           - full
+          - ui_only
       days_back:
         description: "Calendar days of cumulative reports to fetch (optional; leave blank for auto)"
         required: false
@@ -58,43 +59,127 @@ jobs:
               echo "should_run=false" >> "$GITHUB_OUTPUT"
               echo "effective_mode=skip" >> "$GITHUB_OUTPUT"
             fi
-          else
-            echo "Running standard mode (${EVENT_NAME}, schedule='${SCHEDULE_EXPR}', input='${INPUT_MODE:-auto}')."
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            echo "Push event detected; will inspect changed files for UI-only fast path."
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "effective_mode=push_check" >> "$GITHUB_OUTPUT"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "Manual workflow_dispatch mode (${INPUT_MODE:-auto})."
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "effective_mode=${INPUT_MODE:-auto}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Running standard scheduled mode (${EVENT_NAME}, schedule='${SCHEDULE_EXPR}')."
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "effective_mode=auto" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout repository
         if: steps.schedule_gate.outputs.should_run == 'true'
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
+      - name: Determine build mode & restore site data for UI-only deploys
+        id: detect_mode
         if: steps.schedule_gate.outputs.should_run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EFFECTIVE_MODE: ${{ steps.schedule_gate.outputs.effective_mode }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          if [ "${EFFECTIVE_MODE}" = "push_check" ]; then
+            if [ -z "${BEFORE_SHA}" ] || [ "${BEFORE_SHA}" = "0000000000000000000000000000000000000000" ]; then
+              echo "No valid previous SHA; running standard data build."
+              MODE="auto"
+            else
+              CHANGED_FILES=""
+              if ! CHANGED_FILES=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE_SHA}...${CURRENT_SHA}" --jq '.files[].filename' 2>/dev/null); then
+                echo "Could not determine changed files via GitHub API; falling back to standard data build."
+                MODE="auto"
+              elif [ -z "${CHANGED_FILES}" ]; then
+                echo "No changed files returned; falling back to standard data build."
+                MODE="auto"
+              else
+                echo "Changed files:"
+                echo "${CHANGED_FILES}"
+                if echo "${CHANGED_FILES}" | grep -qE '^(scripts/|data/|requirements\.txt$|\.github/workflows/deploy\.yml$)'; then
+                  echo "Backend/pipeline file changed; running data build."
+                  MODE="auto"
+                else
+                  echo "Only static/UI files changed; using fast UI-only deploy path."
+                  MODE="ui_only"
+                fi
+              fi
+            fi
+          else
+            MODE="${EFFECTIVE_MODE}"
+          fi
+
+          if [ "${MODE}" = "ui_only" ]; then
+            mkdir -p cache/site_data site/data
+            if gh release download data-archive \
+              --pattern "site_data.tar.gz" \
+              --dir cache/site_data \
+              --clobber && \
+              tar -xzf cache/site_data/site_data.tar.gz -C site/data && \
+              [ -s site/data/cds_data.json ] && \
+              [ -s site/data/raw_prints.json ]; then
+              echo "Restored latest site_data.tar.gz into site/data for fast UI-only deploy."
+            else
+              echo "site_data.tar.gz not available or invalid in data-archive release; falling back to standard data build."
+              MODE="auto"
+            fi
+          fi
+
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          if [ "${MODE}" = "ui_only" ]; then
+            echo "needs_data_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_data_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python 3.12
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install Python dependencies
-        if: steps.schedule_gate.outputs.should_run == 'true'
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true'
+        run: pip install -r requirements.txt
 
-      - name: Restore cached DTCC ZIP and intraday slice archives
-        if: steps.schedule_gate.outputs.should_run == 'true'
-        uses: actions/cache@v4
+      - name: Restore cached DTCC ZIP archives
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true' && steps.detect_mode.outputs.mode != 'slices'
+        uses: actions/cache/restore@v4
         with:
-          path: |
-            cache/zips
-            cache/slices
-          key: dtcc-cache-${{ github.run_id }}
+          path: cache/zips
+          key: dtcc-zips-v1-none
           restore-keys: |
+            dtcc-zips-v1-
             dtcc-cache-
             dtcc-zips-
 
+      - name: Restore cached DTCC intraday slice archives
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: cache/slices
+          key: dtcc-slices-v1-none
+          restore-keys: |
+            dtcc-slices-v1-
+            dtcc-cache-
+
+      - name: Record pre-build cache hashes
+        id: pre_cache
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true'
+        run: |
+          ZIPS_HASH=$(find cache/zips -type f -printf '%P:%s\n' 2>/dev/null | sort | sha256sum | cut -c1-16)
+          SLICES_HASH=$(find cache/slices -type f -printf '%P:%s\n' 2>/dev/null | sort | sha256sum | cut -c1-16)
+          echo "zips_hash=${ZIPS_HASH}" >> "$GITHUB_OUTPUT"
+          echo "slices_hash=${SLICES_HASH}" >> "$GITHUB_OUTPUT"
+
       - name: Download rolling Parquet archive from GitHub Releases
-        if: steps.schedule_gate.outputs.should_run == 'true'
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -107,9 +192,9 @@ jobs:
             --dir cache/archive || echo "No existing ice_settlements_archive.parquet found; will seed from data/ice_settlements."
 
       - name: Fetch DTCC SEC reports and build dashboard JSON
-        if: steps.schedule_gate.outputs.should_run == 'true'
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true'
         env:
-          EFFECTIVE_MODE: ${{ steps.schedule_gate.outputs.effective_mode }}
+          EFFECTIVE_MODE: ${{ steps.detect_mode.outputs.mode }}
           INPUT_DAYS_BACK: ${{ inputs.days_back }}
         run: |
           if [ "${EFFECTIVE_MODE}" = "slices" ] && [ -f "cache/archive/dtcc_cds_archive.parquet" ]; then
@@ -153,36 +238,84 @@ jobs:
             echo "SHOULD_UPLOAD_ARCHIVE=true" >> "$GITHUB_ENV"
           fi
 
-      - name: Verify generated dashboard dataset
-        if: steps.schedule_gate.outputs.should_run == 'true'
+      - name: Check post-build cache hashes
+        id: post_cache
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true'
+        env:
+          BUILD_MODE: ${{ steps.detect_mode.outputs.mode }}
+          PRE_ZIPS_HASH: ${{ steps.pre_cache.outputs.zips_hash }}
+          PRE_SLICES_HASH: ${{ steps.pre_cache.outputs.slices_hash }}
         run: |
-          python -c "import json, os; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; r = json.load(open('site/data/raw_prints.json')); assert r['meta']['total_prints'] > 0, 'Empty raw dataset'; raw_mb = os.path.getsize('site/data/raw_prints.json') / (1024*1024); print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'], 'report_range:', d['meta'].get('report_min_date'), '..', d['meta'].get('report_max_date'), 'slices:', d['meta'].get('slice_count', 0), 'raw_prints_mb:', round(raw_mb, 2))"
+          ZIPS_HASH=$(find cache/zips -type f -printf '%P:%s\n' 2>/dev/null | sort | sha256sum | cut -c1-16)
+          SLICES_HASH=$(find cache/slices -type f -printf '%P:%s\n' 2>/dev/null | sort | sha256sum | cut -c1-16)
+          echo "zips_hash=${ZIPS_HASH}" >> "$GITHUB_OUTPUT"
+          echo "slices_hash=${SLICES_HASH}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish updated rolling archive to GitHub Release data-archive
-        if: steps.schedule_gate.outputs.should_run == 'true' && env.SHOULD_UPLOAD_ARCHIVE == 'true'
+          if [ "${BUILD_MODE}" != "slices" ] && [ -n "$(find cache/zips -type f -print -quit 2>/dev/null)" ] && [ "${ZIPS_HASH}" != "${PRE_ZIPS_HASH}" ]; then
+            echo "zips_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "zips_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -n "$(find cache/slices -type f -print -quit 2>/dev/null)" ] && [ "${SLICES_HASH}" != "${PRE_SLICES_HASH}" ]; then
+            echo "slices_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "slices_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save updated DTCC ZIP cache
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true' && steps.post_cache.outputs.zips_changed == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cache/zips
+          key: dtcc-zips-v1-${{ steps.post_cache.outputs.zips_hash }}
+
+      - name: Save updated DTCC intraday slice cache
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true' && steps.post_cache.outputs.slices_changed == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cache/slices
+          key: dtcc-slices-v1-${{ steps.post_cache.outputs.slices_hash }}
+
+      - name: Publish updated rolling archive & site JSON bundle to GitHub Release data-archive
+        if: steps.schedule_gate.outputs.should_run == 'true' && steps.detect_mode.outputs.needs_data_build == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view data-archive >/dev/null 2>&1; then
-            gh release upload data-archive cache/archive/dtcc_cds_archive.parquet --clobber
-            if [ -f "cache/archive/ice_settlements_archive.parquet" ]; then
-              gh release upload data-archive cache/archive/ice_settlements_archive.parquet --clobber
+          mkdir -p cache/archive
+          tar -czf cache/archive/site_data.tar.gz -C site/data cds_data.json raw_prints.json
+          if [ "${SHOULD_UPLOAD_ARCHIVE}" = "true" ]; then
+            if gh release view data-archive >/dev/null 2>&1; then
+              gh release upload data-archive cache/archive/dtcc_cds_archive.parquet --clobber
+              if [ -f "cache/archive/ice_settlements_archive.parquet" ]; then
+                gh release upload data-archive cache/archive/ice_settlements_archive.parquet --clobber
+              fi
+              gh release upload data-archive cache/archive/site_data.tar.gz --clobber
+            else
+              ASSETS="cache/archive/dtcc_cds_archive.parquet cache/archive/site_data.tar.gz"
+              if [ -f "cache/archive/ice_settlements_archive.parquet" ]; then
+                ASSETS="${ASSETS} cache/archive/ice_settlements_archive.parquet"
+              fi
+              gh release create data-archive \
+                --title "DTCC CDS Rolling Archive" \
+                --notes "Automated rolling multi-year archive of cleaned DTCC SEC single-name CDS prints and ICE Clear Credit EOD settlements. Updated automatically by GitHub Actions." \
+                ${ASSETS}
             fi
-          else
-            ASSETS="cache/archive/dtcc_cds_archive.parquet"
-            if [ -f "cache/archive/ice_settlements_archive.parquet" ]; then
-              ASSETS="${ASSETS} cache/archive/ice_settlements_archive.parquet"
-            fi
-            gh release create data-archive \
-              --title "DTCC CDS Rolling Archive" \
-              --notes "Automated rolling multi-year archive of cleaned DTCC SEC single-name CDS prints and ICE Clear Credit EOD settlements. Updated automatically by GitHub Actions." \
-              ${ASSETS}
+          elif gh release view data-archive >/dev/null 2>&1; then
+            gh release upload data-archive cache/archive/site_data.tar.gz --clobber
           fi
+
+      - name: Verify generated dashboard dataset
+        if: steps.schedule_gate.outputs.should_run == 'true'
+        run: |
+          python3 -c "import json, os; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0, 'Empty dataset'; r = json.load(open('site/data/raw_prints.json')); assert r['meta']['total_prints'] > 0, 'Empty raw dataset'; raw_mb = os.path.getsize('site/data/raw_prints.json') / (1024*1024); print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'range:', d['meta']['min_date'], '..', d['meta']['max_date'], 'report_range:', d['meta'].get('report_min_date'), '..', d['meta'].get('report_max_date'), 'slices:', d['meta'].get('slice_count', 0), 'raw_prints_mb:', round(raw_mb, 2))"
 
       - name: Stamp cache-busting asset versions
         if: steps.schedule_gate.outputs.should_run == 'true'
         run: |
-          python - <<'EOF'
+          python3 - <<'EOF'
           import os, pathlib, re
 
           sha = (os.environ.get("GITHUB_SHA") or "dev")[:8]

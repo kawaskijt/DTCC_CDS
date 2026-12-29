@@ -1269,6 +1269,113 @@
     });
   }
 
+  const FRESH_MODE_KEY = "dtcc_fresh_mode";
+
+  function loadFreshMode() {
+    try {
+      const v = localStorage.getItem(FRESH_MODE_KEY);
+      if (v === "led" || v === "age" || v === "heat" || v === "off") return v;
+    } catch (_) {
+      // Ignore storage errors
+    }
+    return "led";
+  }
+
+  function saveFreshMode() {
+    try {
+      localStorage.setItem(FRESH_MODE_KEY, state.freshMode);
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function applyFreshMode(mode) {
+    const valid = mode === "age" || mode === "heat" || mode === "off" ? mode : "led";
+    state.freshMode = valid;
+    document.documentElement.setAttribute("data-fresh-mode", valid);
+    syncFreshModeSegUi();
+  }
+
+  function syncFreshModeSegUi() {
+    document.querySelectorAll("#freshModeSeg .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.freshMode === state.freshMode);
+    });
+  }
+
+  function getPrintFreshnessInfo(lastDateIso) {
+    if (!lastDateIso || typeof lastDateIso !== "string") return null;
+    const anchorIso = getDatasetMaxDate();
+    if (!anchorIso) return null;
+    const lastMs = Date.parse(`${lastDateIso}T00:00:00Z`);
+    const anchorMs = Date.parse(`${anchorIso}T00:00:00Z`);
+    if (!Number.isFinite(lastMs) || !Number.isFinite(anchorMs)) return null;
+    const days = Math.max(0, Math.round((anchorMs - lastMs) / 86400000));
+    if (days === 0) {
+      return { days, tier: "live", shortLabel: "0d", longLabel: "Latest session (0d)" };
+    }
+    if (days <= 3) {
+      return { days, tier: "fresh", shortLabel: `${days}d`, longLabel: `Fresh · ${days}d ago` };
+    }
+    if (days <= 7) {
+      return { days, tier: "recent", shortLabel: `${days}d`, longLabel: `Recent · ${days}d ago` };
+    }
+    if (days <= 30) {
+      return { days, tier: "aging", shortLabel: `${days}d`, longLabel: `Aging · ${days}d ago` };
+    }
+    return { days, tier: "stale", shortLabel: days > 99 ? "99d+" : `${days}d`, longLabel: `Stale · ${days}d ago` };
+  }
+
+  function freshCellAttrs(lastDateIso) {
+    const info = getPrintFreshnessInfo(lastDateIso);
+    if (!info) return "";
+    return ` data-fresh-tier="${info.tier}" data-fresh-age="${escapeHtml(info.shortLabel)}"`;
+  }
+
+  function buildSpreadMetricTooltipHtml(row, tenor, { showing = null } = {}) {
+    const spreadVal = tenor === row.cds_tenor && row[tenor] == null ? row.cds_spread : row[tenor];
+    const pdVal = tenor === row.cds_tenor && row[`pd_${tenor}`] == null ? row.cds_pd : row[`pd_${tenor}`];
+    const tierInfo = classifyTier(spreadVal);
+    const cCls = creditColorClass(spreadVal, pdVal);
+    const lastTradeTxt = row[`last_trade_${tenor}`] || row.last_trade || "—";
+    const lastDate = row[`last_date_${tenor}`] || row.last_date || "";
+    const freshInfo = getPrintFreshnessInfo(lastDate);
+    const pufNote = fmtDistressedPufNote(row[`puf_${tenor}`], row[`eff_rec_${tenor}`]);
+    const effR = row[`eff_rec_${tenor}`];
+    let usedRecPct = row.recoveryPct;
+    let recNote = "";
+    if (effR !== null && effR !== undefined && Number.isFinite(effR) && effR < row.recovery) {
+      usedRecPct = Math.round(effR * 100);
+      recNote = " (Distressed Eff Rec)";
+    } else if (row.hasRecoveryOverride) {
+      recNote = ` (Override; sector ${row.sectorRecoveryPct}%)`;
+    } else if (row.isSub) {
+      recNote = " (Subordinated)";
+    }
+    return `<div class="wl-tooltip-header">
+        <span class="wl-tooltip-title">${escapeHtml(row.issuer)} · ${escapeHtml(tenor)}</span>
+        <span class="badge ${tierInfo.tierCls}">${escapeHtml(tierInfo.tier)}</span>
+      </div>
+      <div class="wl-tooltip-row${showing === "spread" ? " is-primary" : ""}">
+        <span class="wl-tooltip-k">CDS Spread</span>
+        <span class="wl-tooltip-v ${cCls}"><b>${fmtNum(spreadVal, 1)} bps</b></span>
+      </div>
+      <div class="wl-tooltip-row${showing === "pd" ? " is-primary" : ""}">
+        <span class="wl-tooltip-k">Implied Default</span>
+        <span class="wl-tooltip-v ${cCls}"><b>${escapeHtml(fmtPdText(pdVal))}</b></span>
+      </div>
+      <div class="wl-tooltip-sep"></div>
+      <div class="wl-tooltip-row">
+        <span class="wl-tooltip-k">Last Print</span>
+        <span class="wl-tooltip-v">${escapeHtml(lastTradeTxt)}</span>
+      </div>
+      ${freshInfo ? `<div class="wl-tooltip-row">
+        <span class="wl-tooltip-k">Freshness</span>
+        <span class="wl-tooltip-v"><span class="fresh-pill fresh-tier-${freshInfo.tier}"><span class="fresh-pill-dot" aria-hidden="true"></span>${escapeHtml(freshInfo.longLabel)}</span></span>
+      </div>` : ""}
+      ${pufNote ? `<div class="wl-tooltip-muted">${escapeHtml(pufNote)}</div>` : ""}
+      <div class="wl-tooltip-muted">Assumed Recovery: ${usedRecPct}%${escapeHtml(recNote)} · LGD ${100 - usedRecPct}%</div>`;
+  }
+
   function getPerfColsForTarget(target) {
     return target === "wl" ? state.wlPerfCols : state.dbPerfCols;
   }
@@ -1307,6 +1414,8 @@
     groupingsOpen: false,
     wlCols: loadWatchlistCols(),
     wlMetricMode: loadWlMetricMode(),
+    freshMode: loadFreshMode(),
+    wlEligibleCount: 0,
     wlPerfCols: loadPerfCols(WL_PERF_COLS_KEY, WL_DEFAULT_PERF_COLS),
     wlPrintCols: loadPrintCols(WL_PRINT_COLS_KEY, WL_DEFAULT_PRINT_COLS),
     wlSort: { col: "5Y", asc: false },
@@ -1363,7 +1472,7 @@
       focusIssuer: "",
       tenor: "5Y",
       tenors: new Set(["5Y"]),
-      range: "ALL",
+      range: "1Y",
       style: "candles",
       metric: "spread",
       singleScale: "normal",
@@ -1516,11 +1625,29 @@
     if (state.raw) renderActiveView();
   }
 
+  function syncFilterModalInputs() {
+    const capEnabled = Boolean(el("enableOutlierCap")?.checked);
+    const capInput = el("outlierCap");
+    if (capInput) capInput.disabled = !capEnabled;
+    el("outlierCapField")?.classList.toggle("is-disabled", !capEnabled);
+
+    const minEnabled = Boolean(el("enableMinPrintsWl")?.checked);
+    const minInput = el("minPrintsWl");
+    if (minInput) minInput.disabled = !minEnabled;
+    el("minPrintsWlField")?.classList.toggle("is-disabled", !minEnabled);
+  }
+
   function getFilters() {
+    const outlierCapEnabled = Boolean(el("enableOutlierCap")?.checked);
     const rawCap = (el("outlierCap").value || "").trim();
     const parsedCap = rawCap === "" ? Infinity : Number(rawCap);
+    const minPrintsWlEnabled = Boolean(el("enableMinPrintsWl")?.checked);
+    const parsedMinWl = Math.floor(Number(el("minPrintsWl")?.value) || 5);
     return {
-      outlierCap: Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : Infinity,
+      outlierCapEnabled,
+      outlierCap: outlierCapEnabled && Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : Infinity,
+      minPrintsWlEnabled,
+      minPrintsWl: Math.max(1, Number.isFinite(parsedMinWl) && parsedMinWl > 0 ? parsedMinWl : 5),
       hideAmbiguous: el("hideAmbiguous").checked,
       hideCappedUfro: el("hideCappedUfro").checked,
       hideBilateral: el("hideBilateral") ? el("hideBilateral").checked : true,
@@ -1532,7 +1659,9 @@
   function updateFilterSettingsIndicator(f) {
     const isCustom =
       state.wlMetricMode !== "pd" ||
-      f.outlierCap !== 50000 ||
+      state.freshMode !== "led" ||
+      f.outlierCapEnabled ||
+      f.minPrintsWlEnabled ||
       !f.hideAmbiguous ||
       !f.hideCappedUfro ||
       !f.hideBilateral ||
@@ -1722,6 +1851,7 @@
       : "";
 
     // Gather per-issuer statistics across cleaned rows
+    const cleanCountByIssuer = new Map();
     const firstDateByIssuer = new Map();
     const prints30dByIssuer = new Map();
     const vol30dByIssuer = new Map();
@@ -1735,6 +1865,7 @@
 
     for (const r of cleanRows) {
       const iss = r.issuer;
+      cleanCountByIssuer.set(iss, (cleanCountByIssuer.get(iss) || 0) + 1);
       const prevFirst = firstDateByIssuer.get(iss);
       if (!prevFirst || r.date < prevFirst) firstDateByIssuer.set(iss, r.date);
 
@@ -1818,6 +1949,8 @@
     const availSet = new Set(cleanRows.map((r) => r.issuer));
     state.cleanRows = cleanRows;
     state.allAvailable = [...availSet].sort((a, b) => a.localeCompare(b));
+    const passesMinPrints = (iss) => !f.minPrintsWlEnabled || (cleanCountByIssuer.get(iss) || 0) >= f.minPrintsWl;
+    state.wlEligibleCount = state.allAvailable.filter(passesMinPrints).length;
 
     // Build all Grouping sets
     const gSets = new Map();
@@ -1825,7 +1958,7 @@
     // 1. Smart: Core AI (purely theme-driven across AI buildout & supply-chain themes)
     const coreAiSet = new Set();
     for (const iss of state.allAvailable) {
-      if (isCoreAiIssuer(iss)) {
+      if (passesMinPrints(iss) && isCoreAiIssuer(iss)) {
         coreAiSet.add(iss);
       }
     }
@@ -1840,7 +1973,7 @@
     }
     const worstAnyScores = [];
     for (const [iss, tm] of trustedTenorDateByIssuer.entries()) {
-      if (!eligibleAll.has(iss)) continue;
+      if (!eligibleAll.has(iss) || !passesMinPrints(iss)) continue;
       let maxVal = -Infinity;
       for (const dm of tm.values()) {
         const sortedDates = [...dm.keys()].sort();
@@ -1855,7 +1988,7 @@
 
     // 3. Smart: Most Active (top 25 by prints in past 30 days)
     const activeScores = [...prints30dByIssuer.entries()]
-      .filter(([, cnt]) => cnt > 0)
+      .filter(([iss, cnt]) => cnt > 0 && passesMinPrints(iss))
       .map(([issuer, cnt]) => ({ issuer, cnt, vol: vol30dByIssuer.get(issuer) || 0 }));
     activeScores.sort((a, b) => b.cnt - a.cnt || b.vol - a.vol || a.issuer.localeCompare(b.issuer));
     gSets.set("smart:most_active", new Set(activeScores.slice(0, 25).map((x) => x.issuer)));
@@ -1864,7 +1997,7 @@
     const new30Set = new Set();
     if (cutoff30) {
       for (const iss of state.allAvailable) {
-        if ((firstDateByIssuer.get(iss) || "") >= cutoff30) new30Set.add(iss);
+        if (passesMinPrints(iss) && (firstDateByIssuer.get(iss) || "") >= cutoff30) new30Set.add(iss);
       }
     }
     gSets.set("smart:new_30d", new30Set);
@@ -1876,6 +2009,7 @@
     for (const sDef of [...SUBSECTOR_DEFS, SUBSECTOR_DEFAULT]) gSets.set(`subsector:${sDef.key}`, new Set());
 
     for (const iss of state.allAvailable) {
+      if (!passesMinPrints(iss)) continue;
       let refSpread = lastSpreadByIssuer.get(iss);
       const dm5 = clean5yDateByIssuer.get(iss);
       if (dm5 && dm5.size) {
@@ -1902,12 +2036,12 @@
       const mem = gSets.get(gk);
       if (!mem) continue;
       for (const iss of mem) {
-        if (availSet.has(iss)) resolved.add(iss);
+        if (availSet.has(iss) && passesMinPrints(iss)) resolved.add(iss);
       }
     }
     const rawIssuerSet = new Set(state.raw?.issuers || []);
     for (const iss of state.manualAdded) {
-      if (availSet.has(iss) || rawIssuerSet.has(iss)) resolved.add(iss);
+      if ((availSet.has(iss) || rawIssuerSet.has(iss)) && passesMinPrints(iss)) resolved.add(iss);
     }
     for (const iss of state.manualRemoved) {
       resolved.delete(iss);
@@ -2397,6 +2531,11 @@
     if (!wlRows.length) {
       thead.innerHTML = "";
       tbody.innerHTML = "";
+      const f = getFilters();
+      emptyEl.textContent =
+        f.minPrintsWlEnabled && (state.selectedGroupings.size > 0 || state.manualAdded.size > 0)
+          ? `No selected issuers meet the Minimum Prints setting (≥ ${f.minPrintsWl}). Adjust Data Filter Settings or choose another grouping.`
+          : "No issuers selected. Pick a grouping above or check issuers on the Database tab.";
       emptyEl.classList.remove("hidden");
       return;
     }
@@ -2585,9 +2724,10 @@
             }
             const pdVal = r[`pd_${c.key}`];
             const cCls = creditColorClass(val, pdVal);
+            const lastDate = r[`last_date_${c.key}`] || r.last_date || "";
             const lastTradeTxt = r[`last_trade_${c.key}`] || r.last_trade || "—";
             const tipPlain = `${c.key} CDS: ${fmtNum(val, 1)} bps · Inferred Default Odds: ${fmtPdText(pdVal)} · Last Trade: ${lastTradeTxt} (${r.recoveryPct}% rec)`;
-            return `<td class="num"><span class="wl-spread-cell ${cCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(c.key)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtCompactSpread(val))}</span></td>`;
+            return `<td class="num fresh-cell"${freshCellAttrs(lastDate)} data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(c.key)}" data-wl-showing="spread" aria-label="${escapeHtml(tipPlain)}"><span class="wl-spread-cell ${cCls}">${escapeHtml(fmtCompactSpread(val))}</span></td>`;
           }
           if (c.kind === "vol") {
             return `<td class="num">${escapeHtml(fmtCompactVol(r.volumeM, r.hasCapped))}</td>`;
@@ -2606,9 +2746,10 @@
             }
             const spVal = r[spKey];
             const cCls = creditColorClass(spVal, pdVal);
+            const lastDate = r[`last_date_${spKey}`] || r.last_date || "";
             const lastTradeTxt = r[`last_trade_${spKey}`] || r.last_trade || "—";
             const tipPlain = `${spKey} Inferred Default Odds: ${fmtPdText(pdVal)} · CDS: ${fmtNum(spVal, 1)} bps · Last Trade: ${lastTradeTxt} (${r.recoveryPct}% rec)`;
-            return `<td class="num"><span class="wl-spread-cell ${cCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(spKey)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtPdText(pdVal))}</span></td>`;
+            return `<td class="num fresh-cell"${freshCellAttrs(lastDate)} data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(spKey)}" data-wl-showing="pd" aria-label="${escapeHtml(tipPlain)}"><span class="wl-spread-cell ${cCls}">${escapeHtml(fmtPdText(pdVal))}</span></td>`;
           }
           if (c.kind === "perf") {
             return renderPerfCellHtml(r, c.perf);
@@ -2630,7 +2771,8 @@
   function renderWatchlistControls() {
     renderGroupingsDropdown();
     renderWatchlistColsMenu();
-    el("watchlistCountLabel").textContent = `Issuer Watchlist (${state.selectedIssuers.size.toLocaleString()} of ${state.allAvailable.length.toLocaleString()})`;
+    const denom = state.wlEligibleCount || state.allAvailable.length;
+    el("watchlistCountLabel").textContent = `Issuer Watchlist (${state.selectedIssuers.size.toLocaleString()} of ${denom.toLocaleString()})`;
     renderWatchlistTable();
     const watchedKpi = el("dbKpiWatched");
     if (watchedKpi) watchedKpi.textContent = `${state.selectedIssuers.size.toLocaleString()} selected`;
@@ -4245,6 +4387,7 @@
       for (const t of availTenors) {
         const entry = tm.get(t);
         row[t] = entry ? Number(entry.spread.toFixed(1)) : null;
+        row[`last_date_${t}`] = entry ? entry.date : null;
         row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery, entry ? entry.effRec : null);
       }
       const refSpread = row["5Y"] !== undefined && row["5Y"] !== null ? row["5Y"] : meta.lastSpread;
@@ -4320,12 +4463,17 @@
           }
           if (c.kind === "pd") {
             const spKey = c.key.slice(3);
-            return `<td class="num pd-col">${fmtPdCell(r[c.key], r[spKey])}</td>`;
+            const val = r[c.key];
+            if (val === null || val === undefined) return `<td class="num pd-col">—</td>`;
+            return `<td class="num pd-col fresh-cell"${freshCellAttrs(r[`last_date_${spKey}`])}>${fmtPdCell(val, r[spKey])}</td>`;
           }
           if (c.key === "last_trade_ts") return `<td>${escapeHtml(r.last_trade)}</td>`;
           if (c.num) {
             const val = r[c.key];
             const dec = c.key === "total_prints" || c.key === "coupon_bps" ? 0 : 1;
+            if (c.kind === "spread" && val !== null && val !== undefined) {
+              return `<td class="num fresh-cell"${freshCellAttrs(r[`last_date_${c.key}`])}><span>${fmtNum(val, dec)}</span></td>`;
+            }
             return `<td class="num">${val !== null && val !== undefined ? fmtNum(val, dec) : "—"}</td>`;
           }
           return `<td>${escapeHtml(r[c.key])}</td>`;
@@ -5084,6 +5232,7 @@
           byDateCount: new Map(),
           byTenorDateCount: new Map(),
           lastTs: -Infinity,
+          lastDate: "",
           lastSpread: null,
           lastTenor: null,
           lastEffRec: null,
@@ -5128,6 +5277,7 @@
       acc.srcCounts.set(r.source, (acc.srcCounts.get(r.source) || 0) + 1);
       if (r.ts >= acc.lastTs) {
         acc.lastTs = r.ts;
+        if (dKey) acc.lastDate = dKey;
       }
 
       if (isSpreadChartable(r.source, r.spread)) {
@@ -5198,6 +5348,7 @@
         total_prints: acc.count,
         primary_source: "",
         last_trade_ts: acc.lastTs,
+        last_date: acc.lastDate || "",
         last_trade: fmtLocalDateTime(acc.lastTs, { withYear: true }),
       };
 
@@ -5232,6 +5383,8 @@
           row[t] = null;
           row[`pd_${t}`] = null;
           row[`last_trade_${t}`] = null;
+          row[`last_date_${t}`] = null;
+          row[`last_ts_${t}`] = null;
           continue;
         }
         const sortedDays = [...dm.keys()].sort();
@@ -5244,6 +5397,8 @@
         row[`eff_rec_${t}`] = effRecT;
         row[`puf_${t}`] = pufT;
         row[`pd_${t}`] = computeImpliedDefaultPct(row[t], t, themeInfo.recovery, effRecT);
+        row[`last_date_${t}`] = sortedDays[sortedDays.length - 1];
+        row[`last_ts_${t}`] = acc.byTenorLastTs.has(t) ? acc.byTenorLastTs.get(t) : null;
         row[`last_trade_${t}`] = acc.byTenorLastTs.has(t) ? fmtLocalDateTime(acc.byTenorLastTs.get(t), { withYear: true }) : null;
         if (t === "5Y" && dailyMedians.length >= 2) {
           const prevMed = dailyMedians[dailyMedians.length - 2];
@@ -6436,19 +6591,16 @@
         if (c.kind === "spread") {
           const val = r[c.key];
           if (val === null || val === undefined) return `<td class="num">—</td>`;
-          if (state.dbMetricMode === "spread") {
-            return `<td class="num db-alt-cell" data-db-alt-issuer="${escapeHtml(r.issuer)}" data-db-alt-tenor="${escapeHtml(c.tenor)}" data-db-alt-showing="spread">${fmtNum(val, 1)}</td>`;
-          }
-          return `<td class="num">${fmtNum(val, 1)}</td>`;
+          const lastDate = r[`last_date_${c.tenor}`] || r.last_date || "";
+          return `<td class="num db-alt-cell fresh-cell"${freshCellAttrs(lastDate)} data-db-alt-issuer="${escapeHtml(r.issuer)}" data-db-alt-tenor="${escapeHtml(c.tenor)}" data-db-alt-showing="spread"><span class="metric-tip-val">${fmtNum(val, 1)}</span></td>`;
         }
         if (c.kind === "rec") return `<td class="num rec-col">${r.recoveryPct}%</td>`;
         if (c.kind === "pd") {
           const val = r[c.key];
           if (val === null || val === undefined) return `<td class="num pd-col">—</td>`;
-          if (state.dbMetricMode === "pd") {
-            return `<td class="num pd-col db-alt-cell" data-db-alt-issuer="${escapeHtml(r.issuer)}" data-db-alt-tenor="${escapeHtml(c.tenor)}" data-db-alt-showing="pd">${fmtPdCell(val, r[c.tenor])}</td>`;
-          }
-          return `<td class="num pd-col">${fmtPdCell(val, r[c.tenor])}</td>`;
+          const lastDate = r[`last_date_${c.tenor}`] || r.last_date || "";
+          const cCls = creditColorClass(r[c.tenor], val);
+          return `<td class="num pd-col db-alt-cell fresh-cell"${freshCellAttrs(lastDate)} data-db-alt-issuer="${escapeHtml(r.issuer)}" data-db-alt-tenor="${escapeHtml(c.tenor)}" data-db-alt-showing="pd"><span class="metric-tip-val ${cCls}">${fmtPdText(val)}</span></td>`;
         }
         if (c.kind === "perf") return renderPerfCellHtml(r, c.perf);
         if (c.kind === "prints") return renderPrintCellHtml(r, c.printCol);
@@ -6943,6 +7095,17 @@
       renderWatchlistTable();
     });
 
+    el("freshModeSeg")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-fresh-mode]");
+      if (!btn) return;
+      const mode = btn.dataset.freshMode;
+      if (mode !== "led" && mode !== "age" && mode !== "heat" && mode !== "off") return;
+      if (mode === state.freshMode) return;
+      applyFreshMode(mode);
+      saveFreshMode();
+      updateFilterSettingsIndicator(getFilters());
+    });
+
     el("resetFiltersBtn").addEventListener("click", () => {
       state.wlMetricMode = "pd";
       saveWlMetricMode();
@@ -6950,7 +7113,13 @@
         state.wlSort.col = `pd_${state.wlSort.col}`;
       }
       syncWlMetricSegUi();
+      applyFreshMode("led");
+      saveFreshMode();
+      if (el("enableOutlierCap")) el("enableOutlierCap").checked = false;
       el("outlierCap").value = "50000";
+      if (el("enableMinPrintsWl")) el("enableMinPrintsWl").checked = false;
+      if (el("minPrintsWl")) el("minPrintsWl").value = "5";
+      syncFilterModalInputs();
       el("hideAmbiguous").checked = true;
       el("hideCappedUfro").checked = true;
       if (el("hideBilateral")) el("hideBilateral").checked = true;
@@ -6960,7 +7129,17 @@
     });
 
     // Filter controls inside modal
-    for (const id of ["outlierCap", "hideAmbiguous", "hideCappedUfro", "hideBilateral", "hideChumBucket", "minPrintsTop10"]) {
+    el("enableOutlierCap")?.addEventListener("change", () => {
+      syncFilterModalInputs();
+      if (el("enableOutlierCap").checked) el("outlierCap")?.focus();
+      renderActiveView();
+    });
+    el("enableMinPrintsWl")?.addEventListener("change", () => {
+      syncFilterModalInputs();
+      if (el("enableMinPrintsWl").checked) el("minPrintsWl")?.focus();
+      renderActiveView();
+    });
+    for (const id of ["outlierCap", "minPrintsWl", "hideAmbiguous", "hideCappedUfro", "hideBilateral", "hideChumBucket", "minPrintsTop10"]) {
       el(id)?.addEventListener("change", renderActiveView);
     }
 
@@ -7165,28 +7344,10 @@
     const showWlTooltip = (target) => {
       const iss = target.getAttribute("data-wl-issuer");
       const tenor = target.getAttribute("data-wl-tenor");
+      const showing = target.getAttribute("data-wl-showing") || null;
       const row = state.wlRowByIssuer.get(iss);
       if (!row || !tenor) return;
-      const spreadVal = tenor === row.cds_tenor && row[tenor] == null ? row.cds_spread : row[tenor];
-      const pdVal = tenor === row.cds_tenor && row[`pd_${tenor}`] == null ? row.cds_pd : row[`pd_${tenor}`];
-      const tierInfo = classifyTier(spreadVal);
-      const cCls = creditColorClass(spreadVal, pdVal);
-      const lastTradeTxt = row[`last_trade_${tenor}`] || row.last_trade || "—";
-      const pufNote = fmtDistressedPufNote(row[`puf_${tenor}`], row[`eff_rec_${tenor}`]);
-      const recNote = row.hasRecoveryOverride
-        ? ` (Override; sector ${row.sectorRecoveryPct}%)`
-        : row.isSub
-        ? " (Subordinated)"
-        : "";
-      wlTooltip.innerHTML = `<div class="wl-tooltip-header">
-          <span class="wl-tooltip-title">${escapeHtml(iss)} · ${escapeHtml(tenor)}</span>
-          <span class="badge ${tierInfo.tierCls}">${escapeHtml(tierInfo.tier)}</span>
-        </div>
-        <div>CDS Spread: <span class="${cCls}"><b>${fmtNum(spreadVal, 1)} bps</b></span></div>
-        <div>Inferred Default Odds: <span class="${cCls}">${escapeHtml(fmtPdText(pdVal))}</span></div>
-        <div>Last Trade: <b>${escapeHtml(lastTradeTxt)}</b></div>
-        ${pufNote ? `<div class="wl-tooltip-muted">${escapeHtml(pufNote)}</div>` : ""}
-        <div class="wl-tooltip-muted">Assumed Recovery: ${row.recoveryPct}%${escapeHtml(recNote)} · LGD ${100 - row.recoveryPct}%</div>`;
+      wlTooltip.innerHTML = buildSpreadMetricTooltipHtml(row, tenor, { showing });
       wlTooltip.classList.remove("hidden");
       positionWlTooltip(target);
     };
@@ -7232,7 +7393,7 @@
       }
     });
     el("watchlistTableBody").addEventListener("pointerover", (ev) => {
-      const spreadCell = ev.target.closest(".wl-spread-cell[data-wl-issuer]");
+      const spreadCell = ev.target.closest("td[data-wl-issuer][data-wl-tenor]");
       if (spreadCell) {
         showWlTooltip(spreadCell);
         return;
@@ -7241,7 +7402,8 @@
       if (themeBadge) showWlThemeTooltip(themeBadge);
     });
     el("watchlistTableBody").addEventListener("pointerout", (ev) => {
-      if (ev.target.closest(".wl-spread-cell[data-wl-issuer], .wl-theme-icon-badge[data-wl-theme-issuer]")) {
+      const cell = ev.target.closest("td[data-wl-issuer][data-wl-tenor], .wl-theme-icon-badge[data-wl-theme-issuer]");
+      if (cell && !cell.contains(ev.relatedTarget)) {
         hideWlTooltip();
       }
     });
@@ -7676,8 +7838,8 @@
     const positionDbMetricTooltip = (target) => {
       if (!dbMetricTip) return;
       const rect = target.getBoundingClientRect();
-      const tw = dbMetricTip.offsetWidth || 210;
-      const th = dbMetricTip.offsetHeight || 54;
+      const tw = dbMetricTip.offsetWidth || 255;
+      const th = dbMetricTip.offsetHeight || 115;
       let left = rect.left + rect.width / 2 - tw / 2;
       left = Math.min(Math.max(8, left), window.innerWidth - tw - 8);
       let top = rect.top - th - 8;
@@ -7686,31 +7848,16 @@
       dbMetricTip.style.top = `${top.toFixed(0)}px`;
     };
     const showDbMetricTooltip = (target) => {
-      if (!dbMetricTip || state.dbMode !== "summary" || state.dbMetricMode === "both") {
+      if (!dbMetricTip || state.dbMode !== "summary") {
         hideDbMetricTooltip();
         return;
       }
       const iss = target.getAttribute("data-db-alt-issuer");
       const tenor = target.getAttribute("data-db-alt-tenor");
-      const showing = target.getAttribute("data-db-alt-showing");
+      const showing = target.getAttribute("data-db-alt-showing") || null;
       const row = state.dbRowByIssuer.get(iss);
       if (!row || !tenor) return;
-      const sprVal = row[tenor];
-      const pdVal = row[`pd_${tenor}`];
-      const cCls = creditColorClass(sprVal, pdVal);
-      if (showing === "pd") {
-        dbMetricTip.innerHTML = `<div class="wl-tooltip-title">${escapeHtml(row.issuer)} · ${escapeHtml(tenor)}</div>
-          <div>${escapeHtml(tenor)} CDS Spread: <span class="${cCls}"><b>${fmtNum(sprVal, 1)} bps</b></span></div>`;
-      } else {
-        const effR = row[`eff_rec_${tenor}`];
-        const usedRecPct =
-          effR !== null && effR !== undefined && Number.isFinite(effR) && effR < row.recovery
-            ? Math.round(effR * 100)
-            : row.recoveryPct;
-        dbMetricTip.innerHTML = `<div class="wl-tooltip-title">${escapeHtml(row.issuer)} · ${escapeHtml(tenor)}</div>
-          <div>${escapeHtml(tenor)} Implied Default: <span class="${cCls}"><b>${escapeHtml(fmtPdText(pdVal))}</b></span></div>
-          <div class="wl-tooltip-muted">Assumed Recovery: ${usedRecPct}%</div>`;
-      }
+      dbMetricTip.innerHTML = buildSpreadMetricTooltipHtml(row, tenor, { showing });
       dbMetricTip.classList.remove("hidden");
       positionDbMetricTooltip(target);
     };
@@ -7719,7 +7866,8 @@
       if (cell) showDbMetricTooltip(cell);
     });
     el("dbTableBody")?.addEventListener("pointerout", (ev) => {
-      if (ev.target.closest(".db-alt-cell[data-db-alt-issuer]")) hideDbMetricTooltip();
+      const cell = ev.target.closest(".db-alt-cell[data-db-alt-issuer]");
+      if (cell && !cell.contains(ev.relatedTarget)) hideDbMetricTooltip();
     });
     el("dbTableWrap")?.addEventListener("scroll", hideDbMetricTooltip, { passive: true });
 
@@ -8056,6 +8204,8 @@
     updateDbFiltersSummary();
     syncWlMetricSegUi();
     syncDbMetricSegUi();
+    applyFreshMode(state.freshMode);
+    syncFilterModalInputs();
     setDbFiltersOpen(state.dbFiltersOpen);
     applyTheme(state.theme);
     applySidebarCollapsed(state.sidebarCollapsed);

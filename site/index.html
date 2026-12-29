@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv33" />
+  <link rel="stylesheet" href="styles.css?v=tv34" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv33" defer></script>
+  <script src="app.js?v=tv34" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -450,7 +450,7 @@
             <label for="dbMsUfroFlagsTrigger">Data Flags Filter</label>
             <div class="groupings-wrap db-ms-wrap" data-db-ms="ufroFlags">
               <button id="dbMsUfroFlagsTrigger" class="groupings-trigger" type="button" aria-haspopup="true" aria-expanded="false">
-                <span id="dbMsUfroFlagsSummary" class="groupings-summary">All Prints (Unfiltered)</span>
+                <span id="dbMsUfroFlagsSummary" class="groupings-summary">Clean (No Data Flags)</span>
                 <span class="groupings-caret" aria-hidden="true">▾</span>
               </button>
               <div id="dbMsUfroFlagsMenu" class="groupings-menu hidden" role="group" aria-label="Data Flags Filter">
@@ -602,6 +602,16 @@
       <p class="modal-desc">Filter overlay for <strong>Watchlist</strong>, <strong>Spread Trends</strong>, and <strong>Latest Grid</strong> only. Does not affect the Database page.</p>
 
       <div class="filter-modal-body">
+        <div class="field">
+          <label>Watchlist Display Metric</label>
+          <div class="tv-seg wl-metric-seg" id="wlMetricSeg" role="group" aria-label="Watchlist Spread Display Metric">
+            <button type="button" class="tv-btn" data-wl-metric="spread" title="Display CDS Spreads (bps) in Watchlist">bps</button>
+            <button type="button" class="tv-btn active" data-wl-metric="pd" title="Display Implied Default % in Watchlist">Def %</button>
+            <button type="button" class="tv-btn" data-wl-metric="both" title="Display both CDS Spreads (bps) and Implied Default % in Watchlist">Both</button>
+          </div>
+          <span class="field-hint">Controls whether Watchlist tenor columns display spreads (bps), Implied Default %, or both.</span>
+        </div>
+
         <div class="field">
           <label for="outlierCap">Outlier cap (bps) <span class="field-hint">(0 or blank = no cap)</span></label>
           <input id="outlierCap" type="number" min="0" max="100000" step="500" value="50000" placeholder="No cap" />

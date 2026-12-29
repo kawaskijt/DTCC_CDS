@@ -819,6 +819,7 @@
   }
 
   const WL_COLS_KEY = "dtcc_wl_cols_v4";
+  const WL_METRIC_MODE_KEY = "dtcc_wl_metric_mode";
   const WL_PERF_COLS_KEY = "dtcc_wl_perf_cols_v1";
   const WL_DEFAULT_PERF_COLS = [];
   const WL_PRINT_COLS_KEY = "dtcc_wl_print_cols_v1";
@@ -927,6 +928,30 @@
     }
   }
 
+  function loadWlMetricMode() {
+    try {
+      const v = localStorage.getItem(WL_METRIC_MODE_KEY);
+      if (v === "spread" || v === "pd" || v === "both") return v;
+    } catch (_) {
+      // Ignore storage errors
+    }
+    return "pd";
+  }
+
+  function saveWlMetricMode() {
+    try {
+      localStorage.setItem(WL_METRIC_MODE_KEY, state.wlMetricMode);
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function syncWlMetricSegUi() {
+    document.querySelectorAll("#wlMetricSeg .tv-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.wlMetric === state.wlMetricMode);
+    });
+  }
+
   function loadDbMetricMode() {
     try {
       const v = localStorage.getItem(DB_METRIC_MODE_KEY);
@@ -988,6 +1013,7 @@
     groupingSets: new Map(),
     groupingsOpen: false,
     wlCols: loadWatchlistCols(),
+    wlMetricMode: loadWlMetricMode(),
     wlPerfCols: loadPerfCols(WL_PERF_COLS_KEY, WL_DEFAULT_PERF_COLS),
     wlPrintCols: loadPrintCols(WL_PRINT_COLS_KEY, WL_DEFAULT_PRINT_COLS),
     wlSort: { col: "5Y", asc: false },
@@ -1012,7 +1038,7 @@
       quality: new Set(),
       tenor: new Set(),
       source: new Set(),
-      ufroFlags: new Set(),
+      ufroFlags: new Set(["clean"]),
     },
     dbOpenMenu: null,
     dbExpandedFlagParents: new Set(),
@@ -1208,6 +1234,7 @@
 
   function updateFilterSettingsIndicator(f) {
     const isCustom =
+      state.wlMetricMode !== "pd" ||
       f.outlierCap !== 50000 ||
       !f.hideAmbiguous ||
       !f.hideCappedUfro ||
@@ -1959,11 +1986,86 @@
       kind: "prints",
       printCol: p,
     }));
+    const wlMetricMode = state.wlMetricMode || "pd";
     const activeWlDefs = WL_COL_DEFS.filter((c) => state.wlCols.has(c.key));
     const wlColsOut = [{ key: "issuer", label: "Issuer", num: false, cls: "wl-issuer-col", kind: "issuer" }];
+    const emittedPdTenors = new Set();
+    const spreadTenorDefs = activeWlDefs.filter((c) => c.kind === "tenor_spread");
+    const extraPdTenors = TENOR_ORDER.filter(
+      (t) => state.wlCols.has(`pd_${t}`) && !spreadTenorDefs.some((c) => c.tenor === t)
+    );
+    const activeTenorKeys = [
+      ...spreadTenorDefs.map((c) => c.tenor),
+      ...(wlMetricMode !== "spread" ? extraPdTenors : []),
+    ];
     let insertedPerf = false;
     let insertedPrints = false;
+    let insertedBothPd = false;
+
+    const emitBothPdBlock = () => {
+      if (insertedBothPd || wlMetricMode !== "both") return;
+      insertedBothPd = true;
+      for (const t of activeTenorKeys) {
+        emittedPdTenors.add(t);
+        wlColsOut.push({
+          key: `pd_${t}`,
+          label: `${t} Def %`,
+          num: true,
+          kind: "wl_pd",
+          tenor: t,
+          title: `${t} Implied Default %`,
+        });
+      }
+    };
+
     for (const c of activeWlDefs) {
+      if (c.kind === "tenor_spread") {
+        if (wlMetricMode === "pd") {
+          emittedPdTenors.add(c.tenor);
+          wlColsOut.push({
+            key: `pd_${c.tenor}`,
+            label: c.tenor,
+            num: true,
+            kind: "wl_pd",
+            tenor: c.tenor,
+            title: `${c.tenor} Implied Default %`,
+          });
+        } else if (wlMetricMode === "both") {
+          wlColsOut.push({
+            ...c,
+            label: `${c.tenor} bps`,
+            title: `${c.tenor} CDS Spread (bps)`,
+          });
+        } else {
+          wlColsOut.push({
+            ...c,
+            title: `${c.tenor} CDS Spread (bps)`,
+          });
+        }
+        continue;
+      }
+
+      if (wlMetricMode === "both" && !insertedBothPd && c.kind !== "theme") {
+        emitBothPdBlock();
+      }
+
+      if (c.kind === "pd") {
+        const spTen = c.key.slice(3);
+        if (wlMetricMode === "spread" || emittedPdTenors.has(spTen)) continue;
+        emittedPdTenors.add(spTen);
+        wlColsOut.push({
+          key: c.key,
+          label: wlMetricMode === "pd" ? spTen : c.label,
+          num: true,
+          kind: "wl_pd",
+          tenor: spTen,
+          title: `${spTen} Implied Default %`,
+        });
+        continue;
+      }
+
+      if (c.kind === "rec" && wlMetricMode === "spread") continue;
+
       if (!insertedPerf && (c.key === "volumeM" || c.key === "total_prints" || c.key === "tierRank" || c.key === "primary_source" || c.key === "last_trade_ts")) {
         wlColsOut.push(...activePerfCols);
         insertedPerf = true;
@@ -1974,16 +2076,24 @@
         insertedPrints = true;
       }
     }
+    emitBothPdBlock();
     if (!insertedPerf) wlColsOut.push(...activePerfCols);
     if (!insertedPrints) wlColsOut.push(...activePrintCols);
     const cols = wlColsOut;
 
     let sortCol = state.wlSort.col;
-    const isValidPerfSort = sortCol.startsWith("perf:") && state.wlPerfCols.some((p) => `perf:${p.id}` === sortCol);
-    const isValidPrintSort = sortCol.startsWith("prints:") && state.wlPrintCols.some((p) => `prints:${p.id}` === sortCol);
-    if (sortCol !== "issuer" && !state.wlCols.has(sortCol) && !isValidPerfSort && !isValidPrintSort) {
-      sortCol = state.wlCols.has("5Y") ? "5Y" : "issuer";
+    if (wlMetricMode === "pd" && TENOR_ORDER.includes(sortCol)) {
+      sortCol = `pd_${sortCol}`;
+    } else if (wlMetricMode === "spread" && sortCol.startsWith("pd_")) {
+      sortCol = sortCol.slice(3);
     }
+    const validSortKeys = new Set(cols.map((c) => c.key));
+    if (sortCol !== "issuer" && !validSortKeys.has(sortCol)) {
+      if (validSortKeys.has("pd_5Y")) sortCol = "pd_5Y";
+      else if (validSortKeys.has("5Y")) sortCol = "5Y";
+      else sortCol = "issuer";
+    }
+    state.wlSort.col = sortCol;
 
     const sorted = [...wlRows].sort((a, b) => {
       const va = sortCol.startsWith("perf:")
@@ -2058,9 +2168,17 @@
           if (c.kind === "rec") {
             return `<td class="num">${r.recoveryPct}%</td>`;
           }
-          if (c.kind === "pd") {
-            const spKey = c.key.slice(3);
-            return `<td class="num">${fmtPdCell(r[c.key], r[spKey])}</td>`;
+          if (c.kind === "wl_pd" || c.kind === "pd") {
+            const spKey = c.tenor || c.key.slice(3);
+            const pdVal = r[c.key];
+            if (pdVal === null || pdVal === undefined || !Number.isFinite(pdVal)) {
+              return `<td class="num">—</td>`;
+            }
+            const spVal = r[spKey];
+            const cCls = creditColorClass(spVal, pdVal);
+            const lastTradeTxt = r[`last_trade_${spKey}`] || r.last_trade || "—";
+            const tipPlain = `${spKey} Inferred Default Odds: ${fmtPdText(pdVal)} · CDS: ${fmtNum(spVal, 1)} bps · Last Trade: ${lastTradeTxt} (${r.recoveryPct}% rec)`;
+            return `<td class="num"><span class="wl-spread-cell ${cCls}" data-wl-issuer="${escapeHtml(r.issuer)}" data-wl-tenor="${escapeHtml(spKey)}" aria-label="${escapeHtml(tipPlain)}">${escapeHtml(fmtPdText(pdVal))}</span></td>`;
           }
           if (c.kind === "perf") {
             return renderPerfCellHtml(r, c.perf);
@@ -6380,7 +6498,36 @@
     el("filterSettingsModal").addEventListener("click", (ev) => {
       if (ev.target === el("filterSettingsModal")) closeFilterModal();
     });
+    el("wlMetricSeg")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-wl-metric]");
+      if (!btn) return;
+      const mode = btn.dataset.wlMetric;
+      if (mode !== "spread" && mode !== "pd" && mode !== "both") return;
+      if (mode === state.wlMetricMode) return;
+      state.wlMetricMode = mode;
+      saveWlMetricMode();
+      el("wlSpreadTooltip")?.classList.add("hidden");
+      if (mode === "pd" && TENOR_ORDER.includes(state.wlSort.col)) {
+        state.wlSort.col = `pd_${state.wlSort.col}`;
+      } else if (mode === "spread") {
+        if (state.wlSort.col.startsWith("pd_")) {
+          state.wlSort.col = state.wlSort.col.slice(3);
+        } else if (state.wlSort.col === "recoveryPct") {
+          state.wlSort.col = "5Y";
+        }
+      }
+      syncWlMetricSegUi();
+      updateFilterSettingsIndicator(getFilters());
+      renderWatchlistTable();
+    });
+
     el("resetFiltersBtn").addEventListener("click", () => {
+      state.wlMetricMode = "pd";
+      saveWlMetricMode();
+      if (TENOR_ORDER.includes(state.wlSort.col)) {
+        state.wlSort.col = `pd_${state.wlSort.col}`;
+      }
+      syncWlMetricSegUi();
       el("outlierCap").value = "50000";
       el("hideAmbiguous").checked = true;
       el("hideCappedUfro").checked = true;
@@ -7438,6 +7585,8 @@
 
   async function init() {
     renderAllDbMultiDropdowns();
+    updateDbFiltersSummary();
+    syncWlMetricSegUi();
     syncDbMetricSegUi();
     setDbFiltersOpen(state.dbFiltersOpen);
     applyTheme(state.theme);

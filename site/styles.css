@@ -879,6 +879,14 @@ td.db-alt-cell:hover {
   margin-bottom: 1.1rem;
 }
 
+.wl-metric-seg {
+  align-self: flex-start;
+}
+
+.wl-metric-seg .tv-btn {
+  padding: 0.3rem 0.72rem;
+}
+
 .modal-actions-end {
   justify-content: flex-end;
 }

@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=tv35" />
+  <link rel="stylesheet" href="styles.css?v=tv36" />
   <script src="vendor/lightweight-charts.standalone.production.js?v=4.2.2" defer></script>
-  <script src="app.js?v=tv35" defer></script>
+  <script src="app.js?v=tv36" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -624,9 +624,14 @@
             <span class="fresh-legend-item"><span class="fresh-swatch fresh-swatch-live" aria-hidden="true"></span>0d Latest</span>
             <span class="fresh-legend-item"><span class="fresh-swatch fresh-swatch-fresh" aria-hidden="true"></span>1–3d Fresh</span>
             <span class="fresh-legend-item"><span class="fresh-swatch fresh-swatch-recent" aria-hidden="true"></span>4–7d</span>
-            <span class="fresh-legend-item"><span class="fresh-swatch fresh-swatch-aging" aria-hidden="true"></span>8–30d</span>
+            <span class="fresh-legend-item"><span class="fresh-swatch fresh-swatch-warm" aria-hidden="true"></span>8–14d</span>
+            <span class="fresh-legend-item"><span class="fresh-swatch fresh-swatch-aging" aria-hidden="true"></span>15–30d</span>
             <span class="fresh-legend-item"><span class="fresh-swatch fresh-swatch-stale" aria-hidden="true"></span>&gt;30d Stale</span>
           </div>
+          <label class="checkbox-row fresh-issuer-cb-row" for="showIssuerFreshness" title="Shows aligned color-coded days-since-last-print emblems inside the Issuer column of Watchlist and Database tables.">
+            <input id="showIssuerFreshness" type="checkbox" />
+            <span>Show overall freshness emblem in Issuer column</span>
+          </label>
         </div>
 
         <div class="filter-toggle-field is-disabled" id="outlierCapField">

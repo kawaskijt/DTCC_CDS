@@ -1302,6 +1302,31 @@
     });
   }
 
+  const ISSUER_FRESH_KEY = "dtcc_issuer_fresh";
+
+  function loadIssuerFreshness() {
+    try {
+      return localStorage.getItem(ISSUER_FRESH_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function saveIssuerFreshness() {
+    try {
+      localStorage.setItem(ISSUER_FRESH_KEY, state.showIssuerFreshness ? "1" : "0");
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function applyIssuerFreshness(enabled) {
+    state.showIssuerFreshness = Boolean(enabled);
+    document.documentElement.setAttribute("data-issuer-fresh", state.showIssuerFreshness ? "1" : "0");
+    const cb = el("showIssuerFreshness");
+    if (cb) cb.checked = state.showIssuerFreshness;
+  }
+
   function getPrintFreshnessInfo(lastDateIso) {
     if (!lastDateIso || typeof lastDateIso !== "string") return null;
     const anchorIso = getDatasetMaxDate();
@@ -1319,10 +1344,22 @@
     if (days <= 7) {
       return { days, tier: "recent", shortLabel: `${days}d`, longLabel: `Recent · ${days}d ago` };
     }
+    if (days <= 14) {
+      return { days, tier: "warm", shortLabel: `${days}d`, longLabel: `Cooling · ${days}d ago` };
+    }
     if (days <= 30) {
       return { days, tier: "aging", shortLabel: `${days}d`, longLabel: `Aging · ${days}d ago` };
     }
     return { days, tier: "stale", shortLabel: days > 99 ? "99d+" : `${days}d`, longLabel: `Stale · ${days}d ago` };
+  }
+
+  function issuerFreshEmblemHtml(lastDateIso, lastTradeTxt = "") {
+    const info = getPrintFreshnessInfo(lastDateIso);
+    if (!info) {
+      return `<span class="issuer-fresh-emblem is-empty" aria-hidden="true">—</span>`;
+    }
+    const tip = `Overall Freshness: ${info.longLabel}${lastTradeTxt ? ` · Last print ${lastTradeTxt}` : ""}`;
+    return `<span class="issuer-fresh-emblem fresh-tier-${info.tier}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(`Overall freshness ${info.longLabel}`)}">${escapeHtml(info.shortLabel)}</span>`;
   }
 
   function freshCellAttrs(lastDateIso) {
@@ -1415,6 +1452,7 @@
     wlCols: loadWatchlistCols(),
     wlMetricMode: loadWlMetricMode(),
     freshMode: loadFreshMode(),
+    showIssuerFreshness: loadIssuerFreshness(),
     wlEligibleCount: 0,
     wlPerfCols: loadPerfCols(WL_PERF_COLS_KEY, WL_DEFAULT_PERF_COLS),
     wlPrintCols: loadPrintCols(WL_PRINT_COLS_KEY, WL_DEFAULT_PRINT_COLS),
@@ -1660,6 +1698,7 @@
     const isCustom =
       state.wlMetricMode !== "pd" ||
       state.freshMode !== "led" ||
+      state.showIssuerFreshness ||
       f.outlierCapEnabled ||
       f.minPrintsWlEnabled ||
       !f.hideAmbiguous ||
@@ -2707,6 +2746,7 @@
         const cells = cols.map((c) => {
           if (c.kind === "issuer") {
             return `<td class="wl-issuer-col"><div class="wl-issuer-cell">
+              ${issuerFreshEmblemHtml(r.last_date, r.last_trade)}
               <button type="button" class="wl-issuer-btn" data-wl-focus="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in chart">${escapeHtml(r.issuer)}</button>
               <button type="button" class="wl-remove-btn" data-remove="${escapeHtml(r.issuer)}" aria-label="Remove ${escapeHtml(r.issuer)}" title="Remove from watchlist">×</button>
             </div></td>`;
@@ -4243,10 +4283,11 @@
       const prev = tm.get(r.tenor);
       if (!prev || r.ts >= prev.ts) tm.set(r.tenor, r);
 
-      const m = issuerMeta.get(r.issuer) || { lastTs: -Infinity, count: 0, coupon: null, lastSpread: null };
+      const m = issuerMeta.get(r.issuer) || { lastTs: -Infinity, lastDate: "", count: 0, coupon: null, lastSpread: null };
       m.count += 1;
       if (r.ts >= m.lastTs) {
         m.lastTs = r.ts;
+        m.lastDate = r.date || m.lastDate;
         m.coupon = r.coupon;
         m.lastSpread = r.spread;
       }
@@ -4382,6 +4423,7 @@
         coupon_bps: meta.coupon !== null ? Number(meta.coupon.toFixed(1)) : null,
         total_prints: meta.count,
         last_trade_ts: meta.lastTs,
+        last_date: meta.lastDate || "",
         last_trade: fmtLocalDateTime(meta.lastTs, { withYear: true }),
       };
       for (const t of availTenors) {
@@ -4451,7 +4493,7 @@
     el("summaryTableBody").innerHTML = sorted
       .map((r) => {
         const cells = cols.map((c) => {
-          if (c.key === "issuer") return `<td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><span>${escapeHtml(r.issuer)}</span></div></td>`;
+          if (c.key === "issuer") return `<td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button>${issuerFreshEmblemHtml(r.last_date, r.last_trade)}<span>${escapeHtml(r.issuer)}</span></div></td>`;
           if (c.key === "theme") {
             return `<td>${themeBadgeHtml(r)}</td>`;
           }
@@ -6249,7 +6291,13 @@
           return `<td>${v !== null && v !== undefined ? escapeHtml(fmtLocalDateTime(v, { withYear: true, withSeconds: true })) : "—"}</td>`;
         }
         if (c.key === "issuer") {
-          return `<td class="raw-sticky-col${dCls}"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button><div class="issuer-name" title="${escapeHtml(iss)}">${escapeHtml(iss)}</div></div></td>`;
+          const issRow = state.dbRowByIssuer.get(iss) || state.wlRowByIssuer.get(iss);
+          const rawTs = cols.exec_ts?.[idx];
+          const fallbackDate =
+            !issRow?.last_date && Number.isFinite(rawTs) ? new Date(rawTs * 1000).toISOString().slice(0, 10) : "";
+          const issDate = issRow?.last_date || fallbackDate;
+          const issTrade = issRow?.last_trade || (Number.isFinite(rawTs) ? fmtLocalDateTime(rawTs, { withYear: true }) : "");
+          return `<td class="raw-sticky-col${dCls}"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(iss)}" title="Open ${escapeHtml(iss)} in TradingView Chart">📈</button>${issuerFreshEmblemHtml(issDate, issTrade)}<div class="issuer-name" title="${escapeHtml(iss)}">${escapeHtml(iss)}</div></div></td>`;
         }
         if (c.key === "ufro_flags") {
           const unpTip = isUnp ? `Unpriced Print: Yes${fmtSfTip("unpriced")}` : "Unpriced Print: No";
@@ -6583,7 +6631,7 @@
           return `<td class="watch-col"><input type="checkbox" class="db-watch-cb" data-issuer="${escapeHtml(r.issuer)}" ${isWatched ? "checked" : ""} aria-label="Watch ${escapeHtml(r.issuer)}" /></td>`;
         }
         if (c.kind === "issuer") {
-          return `<td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button><div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>`;
+          return `<td class="issuer-col"><div class="issuer-cell-wrap"><button type="button" class="chart-jump-btn" data-chart-issuer="${escapeHtml(r.issuer)}" title="Open ${escapeHtml(r.issuer)} in TradingView Chart">📈</button>${issuerFreshEmblemHtml(r.last_date, r.last_trade)}<div class="issuer-name">${escapeHtml(r.issuer)}</div></div><div class="mobile-issuer-sub"><span class="sub-tier theme-badge ${r.themeCls}">${escapeHtml(r.theme)}</span> <span class="sub-tier ${r.tierCls}">${escapeHtml(r.tier)}</span><div>${escapeHtml(refVal + pdVal)}</div></div></td>`;
         }
         if (c.kind === "theme") return `<td>${themeBadgeHtml(r)}</td>`;
         if (c.kind === "flags") return `<td class="ufro-flags-col">${ufroFlagsCellHtml(r)}</td>`;
@@ -7106,6 +7154,12 @@
       updateFilterSettingsIndicator(getFilters());
     });
 
+    el("showIssuerFreshness")?.addEventListener("change", (ev) => {
+      applyIssuerFreshness(ev.target.checked);
+      saveIssuerFreshness();
+      updateFilterSettingsIndicator(getFilters());
+    });
+
     el("resetFiltersBtn").addEventListener("click", () => {
       state.wlMetricMode = "pd";
       saveWlMetricMode();
@@ -7115,6 +7169,8 @@
       syncWlMetricSegUi();
       applyFreshMode("led");
       saveFreshMode();
+      applyIssuerFreshness(false);
+      saveIssuerFreshness();
       if (el("enableOutlierCap")) el("enableOutlierCap").checked = false;
       el("outlierCap").value = "50000";
       if (el("enableMinPrintsWl")) el("enableMinPrintsWl").checked = false;
@@ -8205,6 +8261,7 @@
     syncWlMetricSegUi();
     syncDbMetricSegUi();
     applyFreshMode(state.freshMode);
+    applyIssuerFreshness(state.showIssuerFreshness);
     syncFilterModalInputs();
     setDbFiltersOpen(state.dbFiltersOpen);
     applyTheme(state.theme);

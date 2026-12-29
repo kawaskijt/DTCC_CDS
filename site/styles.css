@@ -27,15 +27,19 @@
   --warn-soft: rgba(245, 158, 11, 0.16);
   --fresh-live: #00f5a0;
   --fresh-live-glow: rgba(0, 245, 160, 0.85);
+  --fresh-led-bloom-live: rgba(0, 245, 160, 0.15);
   --fresh-fresh: #2dd4bf;
   --fresh-fresh-glow: rgba(45, 212, 191, 0.6);
   --fresh-recent: #38bdf8;
+  --fresh-warm: #facc15;
+  --fresh-warm-glow: rgba(250, 204, 21, 0.45);
   --fresh-aging: #64748b;
-  --fresh-heat-live: rgba(0, 245, 160, 0.16);
-  --fresh-heat-fresh: rgba(45, 212, 191, 0.10);
-  --fresh-heat-recent: rgba(56, 189, 248, 0.06);
-  --fresh-heat-aging: rgba(100, 116, 139, 0.03);
-  --fresh-heat-stale: rgba(15, 23, 42, 0.22);
+  --fresh-heat-live: rgba(0, 245, 160, 0.24);
+  --fresh-heat-fresh: rgba(45, 212, 191, 0.15);
+  --fresh-heat-recent: rgba(56, 189, 248, 0.10);
+  --fresh-heat-warm: rgba(250, 204, 21, 0.11);
+  --fresh-heat-aging: rgba(100, 116, 139, 0.04);
+  --fresh-heat-stale: rgba(15, 23, 42, 0.24);
   --shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -70,15 +74,19 @@
   --warn-soft: rgba(217, 119, 6, 0.12);
   --fresh-live: #059669;
   --fresh-live-glow: rgba(16, 185, 129, 0.7);
+  --fresh-led-bloom-live: rgba(16, 185, 129, 0.16);
   --fresh-fresh: #0d9488;
   --fresh-fresh-glow: rgba(13, 148, 136, 0.45);
   --fresh-recent: #0284c7;
+  --fresh-warm: #ca8a04;
+  --fresh-warm-glow: rgba(202, 138, 4, 0.35);
   --fresh-aging: #94a3b8;
-  --fresh-heat-live: rgba(16, 185, 129, 0.17);
-  --fresh-heat-fresh: rgba(20, 184, 166, 0.11);
-  --fresh-heat-recent: rgba(14, 165, 233, 0.07);
+  --fresh-heat-live: rgba(16, 185, 129, 0.25);
+  --fresh-heat-fresh: rgba(20, 184, 166, 0.16);
+  --fresh-heat-recent: rgba(14, 165, 233, 0.11);
+  --fresh-heat-warm: rgba(234, 179, 8, 0.15);
   --fresh-heat-aging: rgba(148, 163, 184, 0.06);
-  --fresh-heat-stale: rgba(148, 163, 184, 0.13);
+  --fresh-heat-stale: rgba(148, 163, 184, 0.14);
   --shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
 }
 
@@ -983,6 +991,11 @@ td.db-alt-cell:hover {
   background: var(--fresh-recent);
 }
 
+.fresh-swatch-warm {
+  background: var(--fresh-warm);
+  box-shadow: 0 0 3px var(--fresh-warm-glow);
+}
+
 .fresh-swatch-aging {
   border: 1.5px solid var(--fresh-aging);
   background: transparent;
@@ -991,6 +1004,10 @@ td.db-alt-cell:hover {
 .fresh-swatch-stale {
   background: var(--border);
   opacity: 0.65;
+}
+
+.fresh-issuer-cb-row {
+  margin-top: 0.28rem;
 }
 
 .wl-metric-seg {
@@ -1482,7 +1499,7 @@ html[data-fresh-mode="led"] td.fresh-cell[data-fresh-tier="live"]::after {
 }
 
 html[data-fresh-mode="led"] td.fresh-cell[data-fresh-tier="live"] {
-  background-image: radial-gradient(circle at calc(100% - 6px) 6px, var(--fresh-heat-live), transparent 22px);
+  background-image: radial-gradient(circle at calc(100% - 6px) 6px, var(--fresh-led-bloom-live), transparent 22px);
 }
 
 html[data-fresh-mode="led"] td.fresh-cell[data-fresh-tier="fresh"]::after {
@@ -1493,6 +1510,11 @@ html[data-fresh-mode="led"] td.fresh-cell[data-fresh-tier="fresh"]::after {
 html[data-fresh-mode="led"] td.fresh-cell[data-fresh-tier="recent"]::after {
   background: var(--fresh-recent);
   opacity: 0.78;
+}
+
+html[data-fresh-mode="led"] td.fresh-cell[data-fresh-tier="warm"]::after {
+  background: var(--fresh-warm);
+  opacity: 0.85;
 }
 
 html[data-fresh-mode="led"] td.fresh-cell[data-fresh-tier="aging"]::after {
@@ -1556,6 +1578,10 @@ html[data-fresh-mode="age"] td.fresh-cell[data-fresh-tier="recent"]::after {
   color: var(--fresh-recent);
 }
 
+html[data-fresh-mode="age"] td.fresh-cell[data-fresh-tier="warm"]::after {
+  color: var(--fresh-warm);
+}
+
 html[data-fresh-mode="age"] td.fresh-cell[data-fresh-tier="aging"]::after {
   color: var(--text-muted);
   opacity: 0.72;
@@ -1569,15 +1595,28 @@ html[data-fresh-mode="age"] td.fresh-cell[data-fresh-tier="stale"]::after {
 /* Mode: Heatmap wash */
 html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="live"] {
   background-color: var(--fresh-heat-live);
-  box-shadow: inset 0 -2px 0 var(--fresh-live);
+}
+
+html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="live"],
+html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="live"] > span {
+  font-weight: 700;
 }
 
 html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="fresh"] {
   background-color: var(--fresh-heat-fresh);
 }
 
+html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="fresh"],
+html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="fresh"] > span {
+  font-weight: 600;
+}
+
 html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="recent"] {
   background-color: var(--fresh-heat-recent);
+}
+
+html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="warm"] {
+  background-color: var(--fresh-heat-warm);
 }
 
 html[data-fresh-mode="heat"] td.fresh-cell[data-fresh-tier="aging"] {
@@ -1694,6 +1733,12 @@ html[data-fresh-mode="off"] td.fresh-cell::after {
   background: var(--fresh-recent);
 }
 
+.fresh-pill.fresh-tier-warm { color: var(--fresh-warm); }
+.fresh-pill.fresh-tier-warm .fresh-pill-dot {
+  background: var(--fresh-warm);
+  box-shadow: 0 0 3px var(--fresh-warm-glow);
+}
+
 .fresh-pill.fresh-tier-aging { color: var(--text-muted); }
 .fresh-pill.fresh-tier-aging .fresh-pill-dot {
   border: 1.5px solid var(--fresh-aging);
@@ -1703,6 +1748,96 @@ html[data-fresh-mode="off"] td.fresh-cell::after {
 .fresh-pill.fresh-tier-stale { color: var(--text-muted); opacity: 0.78; }
 .fresh-pill.fresh-tier-stale .fresh-pill-dot {
   background: var(--border);
+}
+
+/* Overall Freshness Emblem in Issuer Column */
+.issuer-fresh-emblem {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 18px;
+  margin-right: 0.25rem;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  border: 1px solid transparent;
+  cursor: help;
+}
+
+html[data-issuer-fresh="1"] .issuer-fresh-emblem {
+  display: inline-flex;
+}
+
+.wl-table .issuer-fresh-emblem {
+  width: 28px;
+  height: 16px;
+  font-size: 0.6rem;
+  margin-right: 0.1rem;
+}
+
+html[data-issuer-fresh="1"] .wl-table th.wl-issuer-col,
+html[data-issuer-fresh="1"] .wl-table td.wl-issuer-col {
+  min-width: 150px;
+  max-width: 184px;
+}
+
+.issuer-fresh-emblem.fresh-tier-live {
+  color: var(--fresh-live);
+  background: var(--fresh-heat-live);
+  border-color: rgba(0, 245, 160, 0.58);
+  box-shadow: 0 0 6px rgba(0, 245, 160, 0.28);
+  font-weight: 700;
+}
+
+[data-theme="light"] .issuer-fresh-emblem.fresh-tier-live {
+  border-color: rgba(5, 150, 105, 0.52);
+  box-shadow: 0 0 5px rgba(16, 185, 129, 0.22);
+}
+
+.issuer-fresh-emblem.fresh-tier-fresh {
+  color: var(--fresh-fresh);
+  background: var(--fresh-heat-fresh);
+  border-color: rgba(45, 212, 191, 0.48);
+  box-shadow: 0 0 4px rgba(45, 212, 191, 0.18);
+  font-weight: 700;
+}
+
+.issuer-fresh-emblem.fresh-tier-recent {
+  color: var(--fresh-recent);
+  background: var(--fresh-heat-recent);
+  border-color: rgba(56, 189, 248, 0.42);
+  font-weight: 600;
+}
+
+.issuer-fresh-emblem.fresh-tier-warm {
+  color: var(--fresh-warm);
+  background: var(--fresh-heat-warm);
+  border-color: rgba(250, 204, 21, 0.46);
+  font-weight: 600;
+}
+
+[data-theme="light"] .issuer-fresh-emblem.fresh-tier-warm {
+  border-color: rgba(202, 138, 4, 0.45);
+}
+
+.issuer-fresh-emblem.fresh-tier-aging {
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.10);
+  border-color: rgba(148, 163, 184, 0.30);
+  font-weight: 500;
+}
+
+.issuer-fresh-emblem.fresh-tier-stale,
+.issuer-fresh-emblem.is-empty {
+  color: var(--text-muted);
+  background: rgba(100, 116, 139, 0.08);
+  border-color: var(--border);
+  opacity: 0.65;
+  font-weight: 500;
 }
 
 .main-content {
@@ -4129,6 +4264,14 @@ td.pd-col {
     display: flex;
     align-items: flex-start;
     max-width: 126px;
+  }
+
+  html[data-issuer-fresh="1"] #dbTable .issuer-col {
+    max-width: 162px;
+  }
+
+  html[data-issuer-fresh="1"] #dbTable .issuer-col .issuer-cell-wrap {
+    max-width: 152px;
   }
 
   #summaryTable .issuer-col {

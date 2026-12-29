@@ -1358,8 +1358,9 @@
     if (!info) {
       return `<span class="issuer-fresh-emblem is-empty" aria-hidden="true">—</span>`;
     }
+    const label = info.tier === "live" ? "LIVE" : info.shortLabel;
     const tip = `Overall Freshness: ${info.longLabel}${lastTradeTxt ? ` · Last print ${lastTradeTxt}` : ""}`;
-    return `<span class="issuer-fresh-emblem fresh-tier-${info.tier}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(`Overall freshness ${info.longLabel}`)}">${escapeHtml(info.shortLabel)}</span>`;
+    return `<span class="issuer-fresh-emblem fresh-tier-${info.tier}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(`Overall freshness ${info.longLabel}`)}">${escapeHtml(label)}</span>`;
   }
 
   function freshCellAttrs(lastDateIso) {

@@ -3143,3 +3143,194 @@ def test_fetch_ice_settlements_archive_update_and_soft_fail(tmp_path: Path, monk
         ]
     )
     assert rc3 == 0
+
+
+def test_entity_cleaning_coupon_bonds_html_entities_and_ordinals(tmp_path: Path):
+    """HTML entities unescape, ordinals like 1st Data survive, and coupon-prefixed bonds are rescued via RED6."""
+    from build_data import _clean_entity_string
+
+    assert _clean_entity_string("AT&amp;T Inc.") == "AT&T Inc"
+    assert _clean_entity_string("1st Data Corp") == "1st Data Corp"
+    assert _clean_entity_string("1ST LIEN TERM LOAN") is None
+    assert _clean_entity_string("0,571%20-170327 EMTN") is None
+    assert _clean_entity_string("4 1/2 % NOTES REG S") is None
+    assert _clean_entity_string("4.25% GILT 07/06/2032 GBP0.01") is None
+    assert _clean_entity_string("5 % Obl.Lineaires 2004-28.03.35 OLO 44 Unitary") is None
+
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        {
+            "Underlying Asset Name": "Renault SA",
+            "UPI Underlier Name": "Renault SA",
+            "Underlier ID-Leg 1": "7CECE9",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "REN_OK",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.012",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "",
+            "UPI Underlier Name": "0,571%20-170327 EMTN",
+            "Underlier ID-Leg 1": "7CECE9SN1",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "REN_RESCUED",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:05:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.0125",
+            "Spread notation-Leg 1": "3",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    assert set(df["dissem_id"]) == {"REN_OK", "REN_RESCUED"}
+    assert set(df["issuer"]) == {"Renault SA"}
+
+
+def test_issuer_taxonomy_coverage_and_js_parity():
+    """Verify data/issuer_taxonomy.json classifications, 100% ICE coverage, and app.js parity."""
+    import issuer_taxonomy as itax
+
+    repo_root = Path(__file__).resolve().parents[1]
+    reg = itax.load_taxonomy_registry(force_reload=True)
+    assert len(reg["themes"]) >= 20
+    assert len(reg["subsectors"]) >= 40
+
+    checks = {
+        "Xerox Corp": ("office_print", "office_print", 0.20, 0.40),
+        "AVGO": ("semiconductors", "semiconductors", 0.38, 0.40),
+        "Amern Airls Group Inc": ("airlines_travel", "airlines", 0.24, 0.40),
+        "COCACOLA CO": ("retail_consumer", "consumer_staples_food_bev", 0.42, 0.40),
+        "Macy's, Inc.": ("retail_consumer", "specialty_dept_retail", 0.25, 0.40),
+        "Cloud Software Group, LLC": ("tech_software", "enterprise_software", 0.20, 0.40),
+        "ARROW ELECTRS INC": ("tech_software", "it_hardware_ems", 0.40, 0.40),
+        "Argentine Rep": ("sovereign", "sovereign_em", 0.25, 0.25),
+        "Rep Turkey": ("sovereign", "sovereign_em", 0.25, 0.25),
+        "Fed Rep Germany": ("sovereign", "sovereign_dm", 0.40, 0.40),
+        "Barclays Bank PLC (Sub)": ("financials", "banks_brokers", 0.20, 0.20),
+    }
+    for name, (exp_theme, exp_sub, exp_rec, exp_quote_r) in checks.items():
+        info = itax.classify_issuer(name, registry=reg)
+        assert info["theme_key"] == exp_theme, f"{name}: theme {info['theme_key']} != {exp_theme}"
+        assert info["subsector_key"] == exp_sub, f"{name}: sub {info['subsector_key']} != {exp_sub}"
+        assert np.isclose(info["recovery"], exp_rec), f"{name}: rec {info['recovery']} != {exp_rec}"
+        assert np.isclose(info["quoting_recovery"], exp_quote_r), f"{name}: qrec {info['quoting_recovery']} != {exp_quote_r}"
+
+    # Verify < 3% corporate_other on ICE Clear Credit snapshot
+    ice_path = repo_root / "data" / "ice_settlements" / "icc_single_names_2026-12-22.json"
+    ice_names = sorted({r["name"] for r in json.loads(ice_path.read_text(encoding="utf-8"))["records"] if r.get("name")})
+    unclassified = [nm for nm in ice_names if itax.classify_issuer(nm, registry=reg)["subsector_key"] == "corporate_other"]
+    assert len(unclassified) / len(ice_names) < 0.03, f"Unclassified ICE ({len(unclassified)}): {unclassified[:20]}"
+
+    # Verify every theme_key and subsector_key in data/issuer_taxonomy.json exists in site/app.js
+    app_js = (repo_root / "site" / "app.js").read_text(encoding="utf-8")
+    for t in reg["themes"]:
+        assert f'key: "{t["key"]}"' in app_js, f"Missing theme key {t['key']} in site/app.js"
+    for s in reg["subsectors"]:
+        if s["key"] != "corporate_other":
+            assert f'key: "{s["key"]}"' in app_js, f"Missing subsector key {s['key']} in site/app.js"
+
+
+def test_em_sovereign_25pct_quoting_recovery_and_ig_distressed_guard(tmp_path: Path):
+    """EM sovereign solves at ISDA R=0.25, DM sov/corp at 0.40, and IG names resist single UFRO outliers."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        # EM Sovereign (Rep Turkey) 5Y 100bp & 500bp at 300 bps true spread using R=0.25
+        {
+            "Underlying Asset Name": "Republic of Turkey",
+            "UPI FISN": "NA/CDS Sov SN Sr",
+            "Dissemination Identifier": "TR_100",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:00:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": f"{2_000_000.0 * _theoretical_upfront(300.0, 100.0, 5.0, recovery=0.25):.2f}",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # DM Sovereign (France) 5Y 100bp at 40 bps using R=0.40
+        {
+            "Underlying Asset Name": "French Republic",
+            "UPI FISN": "NA/CDS Sov SN Sr",
+            "Dissemination Identifier": "FR_100",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:05:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": f"{2_000_000.0 * _theoretical_upfront(40.0, 100.0, 5.0, recovery=0.40):.2f}",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        # IG Corporate (Stellantis) with direct spread 120 bps + one huge anomalous 500bp UFRO (86.5%)
+        # Must keep base quoting recovery 0.40 (NOT slashed to 0.08!)
+        {
+            "Underlying Asset Name": "Stellantis N.V.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "STLA_DIR",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:10:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.012",
+            "Spread notation-Leg 1": "3",
+        },
+        {
+            "Underlying Asset Name": "Stellantis N.V.",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "STLA_NOISE",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:11:00Z",
+            "Effective Date": "2026-12-19",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "1,000,000",
+            "Notional currency-Leg 1": "EUR",
+            "Fixed rate-Leg 1": "0.05",
+            "Other payment amount": "865000.00",
+            "Other payment type": "UFRO",
+            "Other payment currency": "EUR",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+
+    assert np.isclose(by_id.loc["TR_100", "effective_recovery"], 0.25)
+    assert np.isclose(by_id.loc["FR_100", "effective_recovery"], 0.40)
+    # Stellantis outlier must NOT overwrite recovery to <0.40 when direct spread is 120 bps
+    if np.isfinite(by_id.loc["STLA_NOISE", "effective_recovery"]):
+        assert np.isclose(by_id.loc["STLA_NOISE", "effective_recovery"], 0.40)
+
+    out_json = tmp_path / "cds_data.json"
+    payload = export_dashboard_json(df, out_json=out_json, days_back=14, files_processed=1)
+    assert "taxonomy" in payload["meta"]
+    assert "issuer_taxonomy" in payload
+    it = payload["issuer_taxonomy"]
+    n_iss = len(payload["issuers"])
+    assert len(it["sub"]) == n_iss
+    assert len(it["rec"]) == n_iss
+    assert len(it["sic"]) == n_iss
+    assert len(it["ek"]) == n_iss

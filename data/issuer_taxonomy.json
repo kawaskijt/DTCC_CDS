@@ -1,0 +1,1789 @@
+{
+  "version": 1,
+  "themes": [
+    {
+      "key": "hyperscaler",
+      "label": "Hyperscaler",
+      "cls": "theme-ai",
+      "core_ai": true
+    },
+    {
+      "key": "neocloud",
+      "label": "Neocloud",
+      "cls": "theme-neo",
+      "core_ai": true
+    },
+    {
+      "key": "datacenter",
+      "label": "Data Center",
+      "cls": "theme-dc",
+      "core_ai": true
+    },
+    {
+      "key": "semiconductors",
+      "label": "Semiconductors",
+      "cls": "theme-semi",
+      "core_ai": true
+    },
+    {
+      "key": "ai_infra",
+      "label": "AI Hardware & Networking",
+      "cls": "theme-aiinfra",
+      "core_ai": true
+    },
+    {
+      "key": "ai_power",
+      "label": "AI Power (IPPs)",
+      "cls": "theme-aipwr",
+      "core_ai": true
+    },
+    {
+      "key": "sovereign",
+      "label": "Sovereign",
+      "cls": "theme-sov",
+      "core_ai": false
+    },
+    {
+      "key": "power",
+      "label": "Power & Utilities",
+      "cls": "theme-pwr",
+      "core_ai": false
+    },
+    {
+      "key": "energy",
+      "label": "Energy & Oil/Gas",
+      "cls": "theme-eng",
+      "core_ai": false
+    },
+    {
+      "key": "real_estate",
+      "label": "Real Estate",
+      "cls": "theme-re",
+      "core_ai": false
+    },
+    {
+      "key": "healthcare",
+      "label": "Healthcare & Pharma",
+      "cls": "theme-hc",
+      "core_ai": false
+    },
+    {
+      "key": "telecom_media",
+      "label": "Telecom & Media",
+      "cls": "theme-tmt",
+      "core_ai": false
+    },
+    {
+      "key": "office_print",
+      "label": "Commercial Print & Office",
+      "cls": "theme-ind",
+      "core_ai": false
+    },
+    {
+      "key": "tech_software",
+      "label": "Tech & Software",
+      "cls": "theme-tech",
+      "core_ai": false
+    },
+    {
+      "key": "retail_consumer",
+      "label": "Retail & Consumer",
+      "cls": "theme-ret",
+      "core_ai": false
+    },
+    {
+      "key": "automotive",
+      "label": "Automotive",
+      "cls": "theme-auto",
+      "core_ai": false
+    },
+    {
+      "key": "airlines_travel",
+      "label": "Airlines & Travel",
+      "cls": "theme-air",
+      "core_ai": false
+    },
+    {
+      "key": "materials_mining",
+      "label": "Materials & Packaging",
+      "cls": "theme-mat",
+      "core_ai": false
+    },
+    {
+      "key": "industrials",
+      "label": "Industrials & Aerospace",
+      "cls": "theme-ind",
+      "core_ai": false
+    },
+    {
+      "key": "financials",
+      "label": "Financials",
+      "cls": "theme-fin",
+      "core_ai": false
+    },
+    {
+      "key": "corporate_other",
+      "label": "Corporate (Other)",
+      "cls": "theme-corp",
+      "core_ai": false
+    }
+  ],
+  "subsectors": [
+    {
+      "key": "hyperscaler",
+      "theme_key": "hyperscaler",
+      "label": "Hyperscaler",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "neocloud",
+      "theme_key": "neocloud",
+      "label": "Neocloud",
+      "recovery": 0.3,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "datacenter",
+      "theme_key": "datacenter",
+      "label": "Data Center",
+      "recovery": 0.48,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "semiconductors",
+      "theme_key": "semiconductors",
+      "label": "Semiconductors",
+      "recovery": 0.38,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "ai_infra",
+      "theme_key": "ai_infra",
+      "label": "AI Hardware & Networking",
+      "recovery": 0.38,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "ai_power",
+      "theme_key": "ai_power",
+      "label": "AI Power (IPPs)",
+      "recovery": 0.5,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "office_print",
+      "theme_key": "office_print",
+      "label": "Commercial Print & Office",
+      "recovery": 0.32,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "sovereign_dm",
+      "theme_key": "sovereign",
+      "label": "Developed Sovereign",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "sovereign_em",
+      "theme_key": "sovereign",
+      "label": "EM & LatAm Sovereign",
+      "recovery": 0.25,
+      "quoting_recovery": 0.25
+    },
+    {
+      "key": "utilities_regulated",
+      "theme_key": "power",
+      "label": "Regulated Electric & Gas",
+      "recovery": 0.55,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "water_multi_utility",
+      "theme_key": "power",
+      "label": "Water & Multi-Utilities",
+      "recovery": 0.52,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "energy_midstream",
+      "theme_key": "energy",
+      "label": "Midstream & LNG Pipelines",
+      "recovery": 0.5,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "energy_services_refining",
+      "theme_key": "energy",
+      "label": "Refining & Oilfield Svcs",
+      "recovery": 0.36,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "energy_integrated_ep",
+      "theme_key": "energy",
+      "label": "Oil & Gas E&P / Integrated",
+      "recovery": 0.42,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "homebuilders_re_svcs",
+      "theme_key": "real_estate",
+      "label": "Homebuilders & RE Services",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "reit_property",
+      "theme_key": "real_estate",
+      "label": "REITs & Property",
+      "recovery": 0.46,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "healthcare_providers_plans",
+      "theme_key": "healthcare",
+      "label": "Hospitals, Providers & Plans",
+      "recovery": 0.3,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "medtech_lifesci",
+      "theme_key": "healthcare",
+      "label": "MedTech & Life Sciences",
+      "recovery": 0.42,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "pharma_biotech",
+      "theme_key": "healthcare",
+      "label": "Pharma & Biotech",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "cable_satellite_wireline",
+      "theme_key": "telecom_media",
+      "label": "Cable, Satellite & Wireline",
+      "recovery": 0.27,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "media_entertainment_ads",
+      "theme_key": "telecom_media",
+      "label": "Media, Broadcast & Ads",
+      "recovery": 0.32,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "telecom_wireless_incumbent",
+      "theme_key": "telecom_media",
+      "label": "Wireless & Incumbent Telecom",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "enterprise_software",
+      "theme_key": "tech_software",
+      "label": "Enterprise SaaS & Software",
+      "recovery": 0.28,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "fintech_it_services",
+      "theme_key": "tech_software",
+      "label": "Payments, Fintech & IT Svcs",
+      "recovery": 0.36,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "it_hardware_ems",
+      "theme_key": "tech_software",
+      "label": "IT Hardware, EMS & Distrib",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "specialty_dept_retail",
+      "theme_key": "retail_consumer",
+      "label": "Specialty & Dept Retail",
+      "recovery": 0.25,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "apparel_consumer_products",
+      "theme_key": "retail_consumer",
+      "label": "Apparel, Luxury & Durables",
+      "recovery": 0.34,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "consumer_staples_food_bev",
+      "theme_key": "retail_consumer",
+      "label": "Consumer Staples & Food/Bev",
+      "recovery": 0.42,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "auto_parts_mobility",
+      "theme_key": "automotive",
+      "label": "Auto Parts, Tires & Rental",
+      "recovery": 0.33,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "auto_oems",
+      "theme_key": "automotive",
+      "label": "Auto OEMs",
+      "recovery": 0.38,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "airlines",
+      "theme_key": "airlines_travel",
+      "label": "Airlines",
+      "recovery": 0.24,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "lodging_gaming_leisure",
+      "theme_key": "airlines_travel",
+      "label": "Lodging, Gaming & Dining",
+      "recovery": 0.36,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "packaging_paper",
+      "theme_key": "materials_mining",
+      "label": "Paper, Glass & Packaging",
+      "recovery": 0.36,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "building_materials",
+      "theme_key": "materials_mining",
+      "label": "Building Materials & Cement",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "metals_mining",
+      "theme_key": "materials_mining",
+      "label": "Metals, Mining & Steel",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "chemicals",
+      "theme_key": "materials_mining",
+      "label": "Chemicals & Industrial Gases",
+      "recovery": 0.38,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "aerospace_defense",
+      "theme_key": "industrials",
+      "label": "Aerospace & Defense",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "transport_logistics",
+      "theme_key": "industrials",
+      "label": "Transport, Rail & Shipping",
+      "recovery": 0.42,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "business_services",
+      "theme_key": "industrials",
+      "label": "Business & Waste Services",
+      "recovery": 0.34,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "capital_goods_machinery",
+      "theme_key": "industrials",
+      "label": "Machinery, Conglom & Eng",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "insurance",
+      "theme_key": "financials",
+      "label": "Insurance & Reinsurance",
+      "recovery": 0.36,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "specialty_finance_alt_am",
+      "theme_key": "financials",
+      "label": "Specialty Fin, Cards & Alt AM",
+      "recovery": 0.33,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "banks_brokers",
+      "theme_key": "financials",
+      "label": "Banks & Broker-Dealers",
+      "recovery": 0.35,
+      "quoting_recovery": 0.4
+    },
+    {
+      "key": "corporate_other",
+      "theme_key": "corporate_other",
+      "label": "Corporate (Other)",
+      "recovery": 0.4,
+      "quoting_recovery": 0.4
+    }
+  ],
+  "debt_stack_overrides": {
+    "XEROX": 0.2,
+    "ALTICE FINCO": 0.15,
+    "ALTICE FRANCE": 0.15,
+    "SFR": 0.15,
+    "CSC": 0.15,
+    "CSC HOLDINGS": 0.15,
+    "HERTZ": 0.15,
+    "IHEARTCOMMUNICATIONS": 0.15,
+    "IHEARTMEDIA": 0.15,
+    "DISH NETWORK": 0.2,
+    "DISH DBS": 0.2,
+    "ECHOSTAR": 0.2,
+    "LUMEN TECHNOLOGIES": 0.2,
+    "CENTURYLINK": 0.2,
+    "LEVEL 3": 0.2,
+    "FRONTIER COMMUNICATIONS": 0.2,
+    "WINDSTREAM": 0.2,
+    "RADIATE HOLDCO": 0.2,
+    "COMMUNITY HEALTH SYSTEMS": 0.18,
+    "CHS COMMUNITY HEALTH": 0.18,
+    "BAUSCH HEALTH": 0.18,
+    "CLOUD SOFTWARE": 0.2,
+    "TIBCO SOFTWARE": 0.2,
+    "CITRIX": 0.2,
+    "CARVANA": 0.2,
+    "SPIRIT AIRLINES": 0.15,
+    "ARDAGH": 0.18,
+    "CLEAR CHANNEL OUTDOOR": 0.18,
+    "CUMULUS MEDIA": 0.15,
+    "SINCLAIR BROADCAST": 0.15,
+    "AMC ENTERTAINMENT": 0.15,
+    "STAPLES": 0.18,
+    "OFFICE DEPOT": 0.18,
+    "ATOS": 0.15,
+    "INTRUM": 0.2
+  },
+  "entities": {
+    "ADT": {
+      "sub": "business_services",
+      "src": "curated"
+    },
+    "ADVANCED MICRO DEVICES": {
+      "sub": "semiconductors",
+      "src": "curated"
+    },
+    "AEGON": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "AETNA": {
+      "sub": "healthcare_providers_plans",
+      "src": "curated"
+    },
+    "AIR FRANCE KLM": {
+      "sub": "airlines",
+      "src": "curated"
+    },
+    "AIRPORT AUTHORITY": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "ALBION FINANCING 1": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "ALCATEL LUCENT": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "ALLIANZ": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "ALLY FINANCIAL": {
+      "sub": "specialty_finance_alt_am",
+      "src": "curated"
+    },
+    "ALTADIS": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "ALTICE FINCO": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "ALTICE FRANCE": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "AMC ENTERTAINMENT": {
+      "sub": "media_entertainment_ads",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "AMERICA MOVIL BURSATIL VARIABLE": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "AMERICAN AIRLINES": {
+      "sub": "airlines",
+      "src": "curated"
+    },
+    "AMERICAN AXLE AND MANUFACTURING": {
+      "sub": "auto_parts_mobility",
+      "src": "curated"
+    },
+    "AMERICAN ELECTRIC POWER": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "AMERICAN EXPRESS": {
+      "sub": "specialty_finance_alt_am",
+      "src": "curated"
+    },
+    "AMERICAN TOWER": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "AMWINS": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "ANGLO AMERICAN": {
+      "sub": "metals_mining",
+      "src": "curated"
+    },
+    "ANHEUSER BUSCH INBEV": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "ANYWHERE REAL ESTATE": {
+      "sub": "homebuilders_re_svcs",
+      "src": "curated"
+    },
+    "APA": {
+      "sub": "energy_integrated_ep",
+      "src": "curated"
+    },
+    "ARAB REPUBLIC EGYPT": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "ARCHER DANIELS MIDLAND": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "ARDAGH": {
+      "sub": "packaging_paper",
+      "src": "curated",
+      "rec": 0.18
+    },
+    "ARGENTINE REPUBLIC": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "ARROW ELECTRONICS": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "ASSICURAZIONI GENERALI": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "ASSURED GUARANTY": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "ASURION": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "AT&T": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "ATOS": {
+      "sub": "fintech_it_services",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "AUSGRID OPERATOR": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "AUSTRALIA AND NEW ZEALAND BANKING": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "AUTOZONE": {
+      "sub": "specialty_dept_retail",
+      "src": "curated"
+    },
+    "AVIVA": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "AVNET": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "AVOLTA": {
+      "sub": "specialty_dept_retail",
+      "src": "curated"
+    },
+    "AXA": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "BAE SYSTEMS": {
+      "sub": "aerospace_defense",
+      "src": "curated"
+    },
+    "BANCO BILBAO VIZCAYA ARGENTARIA": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "BANCO BPM": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "BANK OF AMERICA": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "BANK OF CHINA": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "BANK OF SCOTLAND": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "BANK PHILIPPINE IS": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "BARRACUDA NETWORKS": {
+      "sub": "enterprise_software",
+      "src": "curated"
+    },
+    "BATH AND BODY WORKS": {
+      "sub": "specialty_dept_retail",
+      "src": "curated"
+    },
+    "BAUSCH HEALTH": {
+      "sub": "pharma_biotech",
+      "src": "curated",
+      "rec": 0.18
+    },
+    "BAYERISCHE MOTOREN WERKE": {
+      "sub": "auto_oems",
+      "src": "curated"
+    },
+    "BCR BRISA CONCESSAO RODOVIARIA": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "BELLIS ACQUISITION": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "BELRON": {
+      "sub": "auto_parts_mobility",
+      "src": "curated"
+    },
+    "BILIBILI": {
+      "sub": "media_entertainment_ads",
+      "src": "curated"
+    },
+    "BLACK AND DECKER": {
+      "sub": "apparel_consumer_products",
+      "src": "curated"
+    },
+    "BLOCK FINANCIAL": {
+      "sub": "fintech_it_services",
+      "src": "curated"
+    },
+    "BOPARAN": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "BOSTON PROPERTIES": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "BOUYGUES": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "BRIGHTSTAR LOTTERY": {
+      "sub": "lodging_gaming_leisure",
+      "src": "curated"
+    },
+    "BRISTOL MYERS SQUIBB": {
+      "sub": "pharma_biotech",
+      "src": "curated"
+    },
+    "BRITISH AIRWAYS": {
+      "sub": "airlines",
+      "src": "curated"
+    },
+    "BRITISH AMERICAN TOBACCO": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "BROADCOM": {
+      "sub": "semiconductors",
+      "src": "curated"
+    },
+    "BRUNSWICK": {
+      "sub": "apparel_consumer_products",
+      "src": "curated"
+    },
+    "BUILDERS FIRSTSOURCE": {
+      "sub": "building_materials",
+      "src": "curated"
+    },
+    "CA": {
+      "sub": "enterprise_software",
+      "src": "curated"
+    },
+    "CABLE WIRELESS": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated"
+    },
+    "CAMPBELL SOUP": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "CANADIAN IMPERIAL BANK": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "CANADIAN NATURAL RESOURCES": {
+      "sub": "energy_integrated_ep",
+      "src": "curated"
+    },
+    "CAPITAL ONE FINANCIAL": {
+      "sub": "specialty_finance_alt_am",
+      "src": "curated"
+    },
+    "CARREFOUR": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "CARVANA": {
+      "sub": "auto_parts_mobility",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "CCO": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated"
+    },
+    "CCO HOLDINGS": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated"
+    },
+    "CECONOMY": {
+      "sub": "specialty_dept_retail",
+      "src": "curated"
+    },
+    "CENTURYLINK": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "CHARTER COMMUNICATIONS": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated"
+    },
+    "CHINA DEVELOPMENT BANK": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "CIMIC": {
+      "sub": "building_materials",
+      "src": "curated"
+    },
+    "CIRSA": {
+      "sub": "lodging_gaming_leisure",
+      "src": "curated"
+    },
+    "CITIZENS FINANCIAL": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "CITRIX": {
+      "sub": "enterprise_software",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "CLEAR CHANNEL OUTDOOR": {
+      "sub": "media_entertainment_ads",
+      "src": "curated",
+      "rec": 0.18
+    },
+    "CLEVELAND CLIFFS": {
+      "sub": "metals_mining",
+      "src": "curated"
+    },
+    "CLOUD SOFTWARE": {
+      "sub": "enterprise_software",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "CNH INDUSTRIAL": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "COCA COLA": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "COMMONWEALTH AUSTRALIA": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "COMMONWEALTH BANK AUSTRALIA": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "COMMUNITY HEALTH SYSTEMS": {
+      "sub": "healthcare_providers_plans",
+      "src": "curated",
+      "rec": 0.18
+    },
+    "COMPAGNIE DE SAINT GOBAIN": {
+      "sub": "building_materials",
+      "src": "curated"
+    },
+    "COMPASS": {
+      "sub": "business_services",
+      "src": "curated"
+    },
+    "CONDUENT": {
+      "sub": "fintech_it_services",
+      "src": "curated"
+    },
+    "CONSTELLIUM": {
+      "sub": "metals_mining",
+      "src": "curated"
+    },
+    "CONTINENTAL": {
+      "sub": "auto_parts_mobility",
+      "src": "curated"
+    },
+    "COOPER TIRE AND RUBBER": {
+      "sub": "auto_parts_mobility",
+      "src": "curated"
+    },
+    "COX COMMUNICATIONS": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated"
+    },
+    "CREDIT AGRICOLE": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "CRESCENT ENERGY": {
+      "sub": "energy_integrated_ep",
+      "src": "curated"
+    },
+    "CROWN EURO": {
+      "sub": "packaging_paper",
+      "src": "curated"
+    },
+    "CSC": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "CSC HOLDINGS": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "CUMULUS MEDIA": {
+      "sub": "media_entertainment_ads",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "DE": {
+      "sub": "apparel_consumer_products",
+      "src": "curated"
+    },
+    "DEUTSCHE BANK": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "DEUTSCHE TELEKOM": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "DEVON ENERGY": {
+      "sub": "energy_integrated_ep",
+      "src": "curated"
+    },
+    "DILLARDS": {
+      "sub": "specialty_dept_retail",
+      "src": "curated"
+    },
+    "DISH DBS": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "DISH NETWORK": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "DOMINICAN REPUBLIC": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "DR HORTON": {
+      "sub": "homebuilders_re_svcs",
+      "src": "curated"
+    },
+    "DSM": {
+      "sub": "chemicals",
+      "src": "curated"
+    },
+    "DUBAI GOVERNMENT": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "DUFRY ONE": {
+      "sub": "specialty_dept_retail",
+      "src": "curated"
+    },
+    "DXC TECHNOLOGY": {
+      "sub": "fintech_it_services",
+      "src": "curated"
+    },
+    "ECHOSTAR": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "EDISON": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "EDP": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "EG GLOBAL": {
+      "sub": "specialty_dept_retail",
+      "src": "curated"
+    },
+    "EIDP": {
+      "sub": "chemicals",
+      "src": "curated"
+    },
+    "ELECTRICITE DE FRANCE": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "ELI": {
+      "sub": "pharma_biotech",
+      "src": "curated"
+    },
+    "ELO": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "EMIRATE OF ABU DHABI": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "ENBW ENERGIE BADEN WUERTTEMBERG": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "ENERGY TRANSFER": {
+      "sub": "energy_midstream",
+      "src": "curated"
+    },
+    "ERICSSON": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "ERP OPER LTD PSHIP": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "ERP OPERATING": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "ERP OPERATING LIMITED PARTNERSHIP": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "ERP OPERATING LTD PARTNERSHIP": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "ESSENDI": {
+      "sub": "lodging_gaming_leisure",
+      "src": "curated"
+    },
+    "EXPORT IMPORT BANK": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "EXPORT IMPORT BANK KOREA": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "EXPORT IMPORT BANK OF CHINA": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "FEDERAL REPUBLIC GERMANY": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "FEDERAL REPUBLIC NIGERIA": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "FEDERATIVE REPUBLIC BRAZIL": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "FIBERCOP": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "FIRST DATA": {
+      "sub": "fintech_it_services",
+      "src": "curated"
+    },
+    "FISERV": {
+      "sub": "fintech_it_services",
+      "src": "curated"
+    },
+    "FLEX": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "FREEPORT MCMORAN": {
+      "sub": "metals_mining",
+      "src": "curated"
+    },
+    "FRENCH REPUBLIC": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "FRONTIER COMMUNICATIONS": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "FUJITSU": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "GATX": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "GENERAL MILLS": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "GENERALI": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "GKN": {
+      "sub": "aerospace_defense",
+      "src": "curated"
+    },
+    "GOLDMAN SACHS": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "HANNOVER RUECK": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "HAPAG LLOYD": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "HEALTHPEAK OP": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "HEIDELBERG MATERIALS": {
+      "sub": "building_materials",
+      "src": "curated"
+    },
+    "HERTZ": {
+      "sub": "auto_parts_mobility",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "HEWLETT PACKARD": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "HEWLETT PACKARD ENTERPRISE": {
+      "sub": "ai_infra",
+      "src": "curated"
+    },
+    "HILLSHIRE BRANDS": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "HITACHI": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "HOCHTIEF": {
+      "sub": "building_materials",
+      "src": "curated"
+    },
+    "HONEYWELL": {
+      "sub": "aerospace_defense",
+      "src": "curated"
+    },
+    "HP": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "HUNGARY": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "HUTCHISON WHAMPOA": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "ICELAND": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "IHEARTCOMMUNICATIONS": {
+      "sub": "media_entertainment_ads",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "INTERNATIONAL BUSINESS MACHINES": {
+      "sub": "ai_infra",
+      "src": "curated"
+    },
+    "INTERNATIONAL LEASE": {
+      "sub": "specialty_finance_alt_am",
+      "src": "curated"
+    },
+    "INTRUM": {
+      "sub": "specialty_finance_alt_am",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "ION PLATFORM": {
+      "sub": "enterprise_software",
+      "src": "curated"
+    },
+    "IRON MOUNTAIN": {
+      "sub": "datacenter",
+      "src": "curated"
+    },
+    "JABIL": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "JEFFERIES FINANCIAL": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "JOHNSON CONTROLS INTERNATIONAL PUBLIC": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "JPMORGAN CHASE": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "JTI": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "K+S": {
+      "sub": "chemicals",
+      "src": "curated"
+    },
+    "KINGDOM BELGIUM": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "KINGDOM MOROCCO": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "KINGDOM SPAIN": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "KONINKLIJKE KPN": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "LA PACIFIC": {
+      "sub": "building_materials",
+      "src": "curated"
+    },
+    "LADBROKES CORAL": {
+      "sub": "lodging_gaming_leisure",
+      "src": "curated"
+    },
+    "LAGARDERE": {
+      "sub": "media_entertainment_ads",
+      "src": "curated"
+    },
+    "LAIR LIQUIDE SA POUR LETUDE ET LEXPLOITATION DES PROCEDES GEORGES CLAUDE": {
+      "sub": "chemicals",
+      "src": "curated"
+    },
+    "LEGAL AND GENERAL": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "LINCOLN NATIONAL": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "LIONPOLARIS LUX": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "LOXAM": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "LUMEN TECHNOLOGIES": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "MCDONALDS": {
+      "sub": "lodging_gaming_leisure",
+      "src": "curated"
+    },
+    "MERCEDES BENZ": {
+      "sub": "auto_oems",
+      "src": "curated"
+    },
+    "MERITOR": {
+      "sub": "auto_parts_mobility",
+      "src": "curated"
+    },
+    "METSA BOARD": {
+      "sub": "packaging_paper",
+      "src": "curated"
+    },
+    "MEXICO": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "MG": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "MODULAIRE GLOBAL": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "MONITCHEM HOLDCO 3": {
+      "sub": "chemicals",
+      "src": "curated"
+    },
+    "MORGAN STANLEY": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "MOTION BONDCO": {
+      "sub": "lodging_gaming_leisure",
+      "src": "curated"
+    },
+    "MOTION FINCO": {
+      "sub": "lodging_gaming_leisure",
+      "src": "curated"
+    },
+    "MPT OPERATING": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "MUENCHENER RUECKVERSICHERUNGS": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "MUNICH RE": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "NATIONAL GRID": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "NEC": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "NEW IMMO": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "NEXI": {
+      "sub": "fintech_it_services",
+      "src": "curated"
+    },
+    "NIDDA HEALTHCARE": {
+      "sub": "pharma_biotech",
+      "src": "curated"
+    },
+    "NN": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "NOKIA": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "NORFOLK SOUTHERN": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "NOVAFIVES": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "NXP": {
+      "sub": "semiconductors",
+      "src": "curated"
+    },
+    "OAKEAGLE ACQUIRECO": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "OFFICE DEPOT": {
+      "sub": "specialty_dept_retail",
+      "src": "curated",
+      "rec": 0.18
+    },
+    "OLYMPUS WATER": {
+      "sub": "chemicals",
+      "src": "curated"
+    },
+    "ORANGE": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "ORIENTAL REPUBLIC URUGUAY": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "ORIGIN ENERGY": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "OWENS IL": {
+      "sub": "packaging_paper",
+      "src": "curated"
+    },
+    "PANASONIC": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "PETROLIAM NASIONAL BHD PETRONAS": {
+      "sub": "energy_integrated_ep",
+      "src": "curated"
+    },
+    "POST": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "PROGRESS ENERGY": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "PT PERTAMINA PERSERO": {
+      "sub": "energy_integrated_ep",
+      "src": "curated"
+    },
+    "RADIATE HOLDCO": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "RELIANCE INDUSTRIES": {
+      "sub": "energy_integrated_ep",
+      "src": "curated"
+    },
+    "REPUBLIC AUSTRIA": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "REPUBLIC COLOMBIA": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC COSTA RICA": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC EL SALVADOR": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC FINLAND": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "REPUBLIC GUATEMALA": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC IRELAND": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "REPUBLIC ITALY": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "REPUBLIC OF ANGOLA": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC OF ECUADOR": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC OF KENYA": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC PERU": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC PORTUGAL": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "REPUBLIC SOUTH AFRICA": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REPUBLIC TURKEY": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "REYNOLDS AMERICAN": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "ROCKET COMPANIES": {
+      "sub": "specialty_finance_alt_am",
+      "src": "curated"
+    },
+    "ROLLS ROYCE": {
+      "sub": "aerospace_defense",
+      "src": "curated"
+    },
+    "SAFEHOLD": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "SAFEWAY": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "SAMHALLSBYGGNADSBOLAGET I NORDEN": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "SANMINA": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "SAUDI ARABIA": {
+      "sub": "sovereign_em",
+      "src": "curated"
+    },
+    "SCENTRE MANAGEMENT LTD AS RESPONSIBLE ENTITY OF SCENTRE GROUP TR 1": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "SCOR": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "SEKISUI HOUSE": {
+      "sub": "homebuilders_re_svcs",
+      "src": "curated"
+    },
+    "SFR": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "SINCLAIR BROADCAST": {
+      "sub": "media_entertainment_ads",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "SKY": {
+      "sub": "media_entertainment_ads",
+      "src": "curated"
+    },
+    "SOFTBANK": {
+      "sub": "ai_infra",
+      "src": "curated"
+    },
+    "SOLARIS": {
+      "sub": "energy_integrated_ep",
+      "src": "curated"
+    },
+    "SOUTHERN": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "SOUTHERN CROSS AIRPORTS CORP PTY": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "SPIRIT AIRLINES": {
+      "sub": "airlines",
+      "src": "curated",
+      "rec": 0.15
+    },
+    "SPRINT": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "STADA": {
+      "sub": "pharma_biotech",
+      "src": "curated"
+    },
+    "STANDARD BUILDING SOLUTIONS": {
+      "sub": "building_materials",
+      "src": "curated"
+    },
+    "STAPLES": {
+      "sub": "specialty_dept_retail",
+      "src": "curated",
+      "rec": 0.18
+    },
+    "SUN HUNG KAI PROPERTIES": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "SUNRISE": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "SUNTORY GLOBAL SPIRITS": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "SUPERVALU": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "SVENSKA CELLULOSA AB SCA": {
+      "sub": "packaging_paper",
+      "src": "curated"
+    },
+    "SWEDISH MATCH": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "SWIRE PACIFIC": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "SWISS RE": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "SWISS REINSURANCE": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "TATE AND LYLE": {
+      "sub": "consumer_staples_food_bev",
+      "src": "curated"
+    },
+    "TDC": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "TELEFONAKTIEBOLAGET L M ERICSSON": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "TELEFONAKTIEBOLAGET LM ERICSSON": {
+      "sub": "it_hardware_ems",
+      "src": "curated"
+    },
+    "TELEFONICA": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "TELEKOM AUSTRIA": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "TELSTRA": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "TIBCO SOFTWARE": {
+      "sub": "enterprise_software",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "TK ELEVATOR": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "TOLL BROTHERS": {
+      "sub": "homebuilders_re_svcs",
+      "src": "curated"
+    },
+    "TRANSURBAN": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "TWDC ENTERPRISES 18": {
+      "sub": "media_entertainment_ads",
+      "src": "curated"
+    },
+    "UNIBAIL RODAMCO WESTFIELD": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "UNION PACIFIC": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "UNISYS": {
+      "sub": "fintech_it_services",
+      "src": "curated"
+    },
+    "UNITED": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated"
+    },
+    "UNITED KINGDOM": {
+      "sub": "sovereign_dm",
+      "src": "curated"
+    },
+    "UNITED PARCEL SERVICE": {
+      "sub": "transport_logistics",
+      "src": "curated"
+    },
+    "UNITED RENTS NORTH AMERICA": {
+      "sub": "capital_goods_machinery",
+      "src": "curated"
+    },
+    "UNITED STATES STEEL": {
+      "sub": "metals_mining",
+      "src": "curated"
+    },
+    "VATTENFALL": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "VERISURE MIDHOLDING": {
+      "sub": "business_services",
+      "src": "curated"
+    },
+    "VF": {
+      "sub": "apparel_consumer_products",
+      "src": "curated"
+    },
+    "VICI NT": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "VICI PROPERTIES": {
+      "sub": "reit_property",
+      "src": "curated"
+    },
+    "VISTANCE NETWORKS": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "WELLS FARGO": {
+      "sub": "banks_brokers",
+      "src": "curated"
+    },
+    "WENDEL": {
+      "sub": "specialty_finance_alt_am",
+      "src": "curated"
+    },
+    "WILLIAMS COMPANIES": {
+      "sub": "energy_midstream",
+      "src": "curated"
+    },
+    "WINDSTREAM": {
+      "sub": "cable_satellite_wireline",
+      "src": "curated",
+      "rec": 0.2
+    },
+    "WORLDLINE": {
+      "sub": "fintech_it_services",
+      "src": "curated"
+    },
+    "XEROX": {
+      "sub": "office_print",
+      "src": "curated",
+      "rec": 0.2,
+      "sic": 3577
+    },
+    "XLIT": {
+      "sub": "insurance",
+      "src": "curated"
+    },
+    "XPLR INFRASTRUCTURE OPERATING PARTNERS": {
+      "sub": "utilities_regulated",
+      "src": "curated"
+    },
+    "XSTRATA": {
+      "sub": "metals_mining",
+      "src": "curated"
+    },
+    "ZEGONA": {
+      "sub": "telecom_wireless_incumbent",
+      "src": "curated"
+    },
+    "ZURICH INSURANCE": {
+      "sub": "insurance",
+      "src": "curated"
+    }
+  }
+}

@@ -6,6 +6,7 @@ import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
+import html
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,15 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+from issuer_taxonomy import (  # noqa: E402
+    build_issuer_taxonomy_payload,
+    build_taxonomy_metadata,
+    get_quoting_recovery,
+)
 
 API_FMT = (
     "https://pddata.dtcc.com/ppd/api/report/cumulative/sec/"
@@ -60,7 +70,10 @@ SUB_FISN_RE = re.compile(r"\b(?:SUB|JR|MZ)\b", re.I)
 
 BOND_GARBAGE_RE = re.compile(
     r"^(?:NO NAME OBTAINABLE|BASKET|BD|NT|BOND\b.*|NOTES?|LOAN|TRANCHE|INDEX|GOVT|TREASURY|"
-    r"(?:SR|SUB|JR|GTD|1ST|2ND|3RD|GLOBAL|SHORT TERM|MEDIUM TERM|FIXED|FLTG|VAR|CONV|SECD|UNSECD|MTN|CALL|PUT|BORROWER|REGS)\b.*|"
+    r"(?:SR|SUB|JR|GTD|GLOBAL|SHORT TERM|MEDIUM TERM|FIXED|FLTG|VAR|CONV|SECD|UNSECD|MTN|CALL|PUT|BORROWER|REGS)\b.*|"
+    r"(?:1ST|2ND|3RD)\s+(?:LIEN|MTG|MORTGAGE|PRIOR|PRIORITY)\b.*|"
+    r"\d+(?:[.,]\d+|\s+\d+/\d+)?\s*(?:%|PCT\b).*|"
+    r".*\b(?:EMTN|OBL\.?\s*LINEAIRES)\b.*|"
     r"(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|US\$)\s+[\d.,]+.*|"
     r"[A-Z]{2}[A-Z0-9]{9}\d|[0-9A-Z]{9}|[A-Z0-9]{6})$",
     re.I,
@@ -1014,12 +1027,23 @@ def load_ice_eod_priors(
     ice["_clr_ts"] = (clr_dt - pd.Timestamp("1970-01-01", tz="UTC")).dt.total_seconds()
     ice["_std_cpn"] = cpn_bps.isin([100.0, 500.0])
 
-    # Assign issuer+seniority+clearing_date-consistent quoting recovery
-    rec_arr = np.where(ice["_is_sub"].to_numpy(dtype=bool), min(0.20, float(recovery)), float(recovery))
+    # Assign issuer+seniority+clearing_date-consistent quoting recovery (ISDA: 0.40 corp/DM sov, 0.25 EM sov, 0.20 sub)
+    rec_cache: dict[tuple[str, bool], float] = {}
+    ice_names = ice["name"].fillna("").astype(str).tolist()
+    ice_subs = ice["_is_sub"].to_numpy(dtype=bool).tolist()
+    rec_arr = np.empty(len(ice), dtype=float)
+    for idx_i, (nm_i, sb_i) in enumerate(zip(ice_names, ice_subs)):
+        rk = (nm_i, sb_i)
+        rv = rec_cache.get(rk)
+        if rv is None:
+            rv = get_quoting_recovery(nm_i, is_sub=sb_i, default_recovery=float(recovery))
+            rec_cache[rk] = rv
+        rec_arr[idx_i] = rv
     for (_ekey, is_sub_flag, _clr_day), grp in ice.groupby(["_key", "_is_sub", "_clr_day"], sort=False):
         if not _ekey or not _clr_day:
             continue
-        base_r = min(0.20, float(recovery)) if bool(is_sub_flag) else float(recovery)
+        sample_nm = str(grp["name"].iloc[0] or "")
+        base_r = get_quoting_recovery(sample_nm, is_sub=bool(is_sub_flag), default_recovery=float(recovery))
         u_vals = grp["_upf_pct"].to_numpy(dtype=float)
         u_fin = u_vals[np.isfinite(u_vals) & (u_vals > 0.0) & (u_vals < 0.98)]
         if len(u_fin) == 0:
@@ -1150,7 +1174,7 @@ def _clean_entity_string(val: object) -> str | None:
     """Clean raw DTCC entity text and reject generic bond titles, ISINs, and index labels."""
     if not isinstance(val, str):
         return None
-    s = val.replace(";", ", ")
+    s = html.unescape(val).replace(";", ", ")
     s = re.sub(r"\s+CDS\s+(?:USD|EUR|GBP|JPY|CHF)\b.*$", "", s, flags=re.I)
     s = re.sub(r"\s+", " ", s).strip(" -|,;.")
     if len(s) < 2 or s.upper() in {"NAN", "NONE", "N/A", "NA", "OTHER", "NULL"}:
@@ -1400,7 +1424,8 @@ def _load_ice_eod_recovery_hints(
     for (ekey, is_sub_flag), grp in ice.groupby(["_key", "_is_sub"], sort=False):
         if not ekey:
             continue
-        base_r = min(0.20, float(recovery)) if bool(is_sub_flag) else float(recovery)
+        sample_nm = str(grp["name"].iloc[0] or "")
+        base_r = get_quoting_recovery(sample_nm, is_sub=bool(is_sub_flag), default_recovery=float(recovery))
         u_vals = grp["_upf_pct"].to_numpy(dtype=float)
         u_fin = u_vals[np.isfinite(u_vals) & (u_vals > 0.0) & (u_vals < 0.98)]
         if len(u_fin) == 0:
@@ -2779,7 +2804,25 @@ def process_cds_dataframe(
     df["coupon_inferred"] = cpn_inferred
 
     # Calibrate single issuer+seniority-consistent quoting recovery before clean_price & UFRO solving
-    base_rec_arr = np.where(is_sub_arr, min(0.20, float(recovery)), float(recovery))
+    # ISDA convention: 0.40 corp/DM sov, 0.25 EM & LatAm sov, 0.20 sub (plus empirical distressed calibration)
+    issuer_list_cal = df["issuer"].astype(str).tolist()
+    base_rec_cache: dict[tuple[str, bool], float] = {}
+    base_rec_arr = np.empty(n, dtype=float)
+    entity_base_r: dict[tuple[str, bool], float] = {}
+    for i in range(n):
+        sb_i = bool(is_sub_arr[i])
+        nm_i = issuer_list_cal[i]
+        rk = (nm_i, sb_i)
+        rv = base_rec_cache.get(rk)
+        if rv is None:
+            rv = get_quoting_recovery(nm_i, is_sub=sb_i, default_recovery=float(recovery))
+            base_rec_cache[rk] = rv
+        base_rec_arr[i] = rv
+        ck = (entity_keys[i], sb_i)
+        if ck not in entity_base_r:
+            entity_base_r[ck] = rv
+        else:
+            entity_base_r[ck] = min(entity_base_r[ck], rv)
     row_recovery = base_rec_arr.copy()
     not_vals_cal = df["notional"].fillna(0.0).to_numpy(dtype=float)
     pmt_vals_cal = df["other_pmt"].to_numpy(dtype=float)
@@ -2788,6 +2831,35 @@ def process_cds_dataframe(
     acc_cal = compute_isda_accrued_pct(df["trade_date"], eff_cpn, effective_dates=eff_series_cal)
     ten_vals_cal = df["tenor_yrs"].to_numpy(dtype=float)
     td_vals_cal = df["trade_date"].tolist()
+
+    # Build FX map for single-currency cross-FX conversion before distressed upfront calibration
+    fx_cal_map: dict[str, float] = dict(DEFAULT_FX_TO_USD)
+    if fx_rates_to_usd:
+        for k, v in fx_rates_to_usd.items():
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv) and fv > 0:
+                fx_cal_map[str(k).upper()] = fv
+    attr_fx_cal = df.attrs.get("fx_rates_to_usd")
+    if isinstance(attr_fx_cal, dict):
+        for k, v in attr_fx_cal.items():
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv) and fv > 0:
+                fx_cal_map[str(k).upper()] = fv
+    fx_cal_map["USD"] = 1.0
+    nc_cal_arr = df["notional_ccy"].fillna("").astype(str).str.strip().str.upper().to_numpy(dtype=object)
+    oc_cal_arr = df["other_pmt_ccy"].fillna("").astype(str).str.strip().str.upper().to_numpy(dtype=object)
+
+    # Direct-spread reference medians per (entity_key, is_sub) to protect IG/XO credits from single UFRO outliers
+    direct_ref_by_entity: dict[tuple[str, bool], list[float]] = defaultdict(list)
+    for i in range(n):
+        if eligible_mask[i] and src[i] in ("direct_bps", "direct_spread") and np.isfinite(par_bps[i]) and par_bps[i] > 0:
+            direct_ref_by_entity[(entity_keys[i], bool(is_sub_arr[i]))].append(float(par_bps[i]))
 
     cand_u_by_entity: dict[tuple[str, bool], list[float]] = defaultdict(list)
     dual_pairs_by_entity: dict[tuple[str, bool], dict[tuple, list[tuple[float, float, float]]]] = defaultdict(
@@ -2806,11 +2878,25 @@ def process_cds_dataframe(
         elif (
             not cap_vals_cal[i]
             and np.isfinite(pmt_vals_cal[i])
-            and pmt_vals_cal[i] != 0.0
+            and pmt_vals_cal[i] > 0.0
             and not_vals_cal[i] > 0.0
             and np.isfinite(eff_cpn[i])
         ):
-            raw_u = abs(float(pmt_vals_cal[i])) / float(not_vals_cal[i])
+            # Exclude long-dated high-coupon unsigned UFROs (IG 15Y-20Y 500bp legitimately has >55% negative upfront)
+            if eff_cpn[i] >= 300.0 and np.isfinite(ten_vals_cal[i]) and ten_vals_cal[i] > 7.5:
+                continue
+            nc_s = str(nc_cal_arr[i] or "")
+            oc_s = str(oc_cal_arr[i] or "")
+            if ";" in nc_s or ";" in oc_s:
+                continue
+            pmt_conv = float(pmt_vals_cal[i])
+            if nc_s and oc_s and nc_s != oc_s:
+                fx_nc = fx_cal_map.get(nc_s)
+                fx_oc = fx_cal_map.get(oc_s)
+                if fx_nc is None or fx_oc is None or fx_nc <= 0 or fx_oc <= 0:
+                    continue
+                pmt_conv = pmt_conv * (fx_oc / fx_nc)
+            raw_u = abs(pmt_conv) / float(not_vals_cal[i])
             if raw_u < 0.98:
                 u_cand = raw_u + float(acc_cal[i])
         if np.isfinite(u_cand) and 0.0 < u_cand < 0.98:
@@ -2830,9 +2916,10 @@ def process_cds_dataframe(
     )
     entity_eff_r: dict[tuple[str, bool], float] = {}
     for ck, u_list in cand_u_by_entity.items():
-        base_r = min(0.20, float(recovery)) if ck[1] else float(recovery)
+        base_r = entity_base_r.get(ck, min(0.20, float(recovery)) if ck[1] else float(recovery))
+        threshold = 1.0 - base_r - 0.05
         u_max = max(u_list)
-        if u_max < (1.0 - base_r - 0.05):
+        if u_max < threshold:
             continue
         dual_r_vals: list[float] = []
         for _dk, entries in dual_pairs_by_entity[ck].items():
@@ -2843,7 +2930,20 @@ def process_cds_dataframe(
                 dr = _implied_dual_coupon_recovery(float(np.median(u100s)), float(np.median(u500s)), t_med, r=risk_free_rate)
                 if dr is not None:
                     dual_r_vals.append(dr)
-        dual_r: float | None = float(np.median(dual_r_vals)) if dual_r_vals else ice_rec_hints.get(ck)
+        ice_hint = ice_rec_hints.get(ck)
+        dual_r: float | None = float(np.median(dual_r_vals)) if dual_r_vals else ice_hint
+        if dual_r is None and ice_hint is None:
+            ref_spreads: list[float] = list(direct_ref_by_entity.get(ck, ()))
+            if ice_priors and ck in ice_priors:
+                ip_entry = ice_priors[ck]
+                if isinstance(ip_entry[1], np.ndarray) and len(ip_entry[1]) > 0:
+                    ref_spreads.append(float(np.median(ip_entry[1])))
+                elif not isinstance(ip_entry[1], np.ndarray) and np.isfinite(ip_entry[0]):
+                    ref_spreads.append(float(ip_entry[0]))
+            if ref_spreads and float(np.median(ref_spreads)) < 750.0:
+                continue
+            if len(u_list) >= 4 and sum(1 for uv in u_list if uv >= threshold) < 2:
+                continue
         entity_eff_r[ck] = _compute_distressed_entity_recovery(u_max, base_r, ck[1], dual_r=dual_r)
     for i in range(n):
         ck = (entity_keys[i], bool(is_sub_arr[i]))
@@ -3139,8 +3239,10 @@ def export_dashboard_json(
             "fx_rates_to_usd": eff_fx_rates,
             "fx_source": fx_m.get("fx_source"),
             "fx_as_of": fx_m.get("fx_as_of"),
+            "taxonomy": build_taxonomy_metadata(),
         },
         "issuers": issuers,
+        "issuer_taxonomy": build_issuer_taxonomy_payload(issuers),
         "dates": dates,
         "report_dates": report_dates,
         "subflags": subflags_dict,

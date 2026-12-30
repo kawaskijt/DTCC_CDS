@@ -3334,3 +3334,196 @@ def test_em_sovereign_25pct_quoting_recovery_and_ig_distressed_guard(tmp_path: P
     assert len(it["rec"]) == n_iss
     assert len(it["sic"]) == n_iss
     assert len(it["ek"]) == n_iss
+
+
+def test_ice_reference_map_loader():
+    """Verify ICE Clear Credit reference map lookups and exclusion of placeholder SRO IDs."""
+    from build_ice_reference_map import load_ice_reference_map
+
+    ice_ref = load_ice_reference_map()
+    assert ice_ref["red6"]["7CEFDA"] == "RENAULT"
+    assert ice_ref["isin"]["FR0014000NZ4"] == "RENAULT"
+    assert ice_ref["red6"]["27C85T"] == "Dominican Republic"
+    assert ice_ref["red6"]["7I343A"] == "People's Republic of China"
+    assert "XSSNRREFOBL0" not in ice_ref["isin"]
+    assert "XSLACREFOBL0" not in ice_ref["isin"]
+    assert "XSSUBREFOBL0" not in ice_ref["isin"]
+
+
+def test_renault_emtn_multi_pass_resolution(tmp_path: Path):
+    """All four Renault EMTN representations merge into RENAULT (auto_oems)."""
+    from issuer_taxonomy import classify_issuer
+
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        # 1. Resolved via 9-char RED pair code 7CEFDASN1 -> 7CEFDA -> RENAULT
+        {
+            "Underlying Asset Name": "",
+            "UPI Underlier Name": "1,125%19-041027 EMTN",
+            "Underlier ID-Leg 1": "7CEFDASN1",
+            "Unique Product Identifier": "QZVFK6LRZNP0",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "REN1",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:00:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.015",
+            "Spread notation-Leg 1": "3",
+        },
+        # 2. Resolved via ISIN FR0013451416
+        {
+            "Underlying Asset Name": "FR0013451416",
+            "UPI Underlier Name": "1,125%19-041027 EMTN",
+            "Underlier ID-Leg 1": "FR0013451416",
+            "Unique Product Identifier": "QZVFK6LRZNP0",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "REN2",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:01:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.015",
+            "Spread notation-Leg 1": "3",
+        },
+        # 3. Blank underlier_id rescued via shared UPI code
+        {
+            "Underlying Asset Name": "",
+            "UPI Underlier Name": "1,125%19-041027 EMTN",
+            "Underlier ID-Leg 1": "",
+            "Unique Product Identifier": "QZVFK6LRZNP0",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "REN3",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:02:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.015",
+            "Spread notation-Leg 1": "3",
+        },
+        # 4. Blank underlier_id + different UPI rescued via unanimous specific bond title
+        {
+            "Underlying Asset Name": "",
+            "UPI Underlier Name": "1,125%19-041027 EMTN",
+            "Underlier ID-Leg 1": "",
+            "Unique Product Identifier": "QZCFWWGTFM58",
+            "UPI FISN": "NA/CDS Corp SN Sr",
+            "Dissemination Identifier": "REN4",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-18T14:03:00Z",
+            "Expiration Date": "2031-12-20T00:00:00Z",
+            "Notional amount-Leg 1": "2,000,000",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.015",
+            "Spread notation-Leg 1": "3",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    assert set(df["dissem_id"]) == {"REN1", "REN2", "REN3", "REN4"}
+    assert set(df["issuer"]) == {"RENAULT"}
+    assert classify_issuer("RENAULT")["subsector_key"] == "auto_oems"
+
+
+def test_multi_sovereign_global_bd_and_spinoff_and_ticker_resolution(tmp_path: Path):
+    """Test US$ GLOBAL BD splitting, ticker preference, spinoff protection, sovereign bonds, and archive self-healing."""
+    from build_data import process_cds_dataframe
+    from issuer_taxonomy import classify_issuer
+
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    base = {
+        "UPI FISN": "NA/CDS Sov SN Sr",
+        "Action type": "NEWT",
+        "Event type": "TRAD",
+        "Execution Timestamp": "2026-12-18T14:00:00Z",
+        "Expiration Date": "2031-12-20T00:00:00Z",
+        "Notional amount-Leg 1": "2,000,000",
+        "Fixed rate-Leg 1": "0.01",
+        "Spread-Leg 1": "0.012",
+        "Spread notation-Leg 1": "3",
+    }
+    rows = [
+        # US$ GLOBAL BD multi-sovereign splitting
+        {**base, "Dissemination Identifier": "GB1", "UPI Underlier Name": "US$ GLOBAL BD", "Underlier ID-Leg 1": "6FHABI"},
+        {**base, "Dissemination Identifier": "GB2", "UPI Underlier Name": "US$ GLOBAL BD", "Underlier ID-Leg 1": "6EA256"},
+        {**base, "Dissemination Identifier": "GB3", "UPI Underlier Name": "US$ GLOBAL BD", "Underlier ID-Leg 1": "1AE857"},
+        # asset_name == underlier_id ticker preference
+        {**base, "Dissemination Identifier": "TK1", "Underlying Asset Name": "AVIVALN", "UPI Underlier Name": "AVIVA PLC", "Underlier ID-Leg 1": "AVIVALN", "UPI FISN": "NA/CDS Corp SN Sr"},
+        {**base, "Dissemination Identifier": "TK2", "Underlying Asset Name": "ALIGROUP", "UPI Underlier Name": "Alibaba Group Holding Limited", "Underlier ID-Leg 1": "ALIGROUP", "UPI FISN": "NA/CDS Corp SN Sr"},
+        {**base, "Dissemination Identifier": "TK3", "Underlying Asset Name": "XSNOSROSNRL00", "UPI Underlier Name": "MUENCH.RUECKV.UANL.ALV", "Underlier ID-Leg 1": "XSNOSROSNRL00", "UPI FISN": "NA/CDS Corp SN Sr"},
+        # Spinoff protection: clean asset_name kept despite legacy ISIN
+        {**base, "Dissemination Identifier": "SP1", "Underlying Asset Name": "Discovery Global Holdings;Inc.", "UPI Underlier Name": "SR NT", "Underlier ID-Leg 1": "US55903VBC63", "UPI FISN": "NA/CDS Corp SN Sr"},
+        # Sovereign bond instrument fallbacks
+        {**base, "Dissemination Identifier": "SV1", "UPI Underlier Name": "0,00PCT22-25052032 OAT", "Underlier ID-Leg 1": "FR0014007L00"},
+        {**base, "Dissemination Identifier": "SV2", "UPI Underlier Name": "4.375% CONV GILT 31/01/40 GBP0.03 (WI)", "Underlier ID-Leg 1": ""},
+        {**base, "Dissemination Identifier": "SV3", "UPI Underlier Name": "2 pct DSL per 15 januari 2054", "Underlier ID-Leg 1": ""},
+        {**base, "Dissemination Identifier": "SV4", "UPI Underlier Name": "15.45% FGN JUN 2038", "Underlier ID-Leg 1": ""},
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")["issuer"].to_dict()
+
+    assert by_id["GB1"] == "Republic of Panama"
+    assert by_id["GB2"] == "Sultanate of Oman"
+    assert by_id["GB3"] == "Republic of Colombia"
+    assert by_id["TK1"] == "AVIVA PLC"
+    assert by_id["TK2"] == "Alibaba Group Holding Limited"
+    assert "XSNOSROSNRL00" not in by_id.values()
+    assert by_id["SP1"] == "Discovery Global Holdings, Inc"
+    assert by_id["SV1"] == "French Republic"
+    assert by_id["SV2"] == "United Kingdom of Great Britain and Northern Ireland"
+    assert by_id["SV3"] == "Kingdom of the Netherlands"
+    assert by_id["SV4"] == "Federal Republic of Nigeria"
+
+    # Archive self-healing: stale garbage _prev_issuer re-resolves cleanly via RED9
+    arch = pd.DataFrame(
+        [
+            {
+                "asset_name": None,
+                "upi_underlier": "1,125%19-041027 EMTN",
+                "underlier_id": "7CEFDASN1",
+                "ref_entity": None,
+                "product_name": None,
+                "is_sub": False,
+                "dissem_id": "ARCH_REN",
+                "orig_id": None,
+                "action": "NEWT",
+                "event_type": "TRAD",
+                "event_ts": "2026-12-10T14:00:00Z",
+                "exec_ts": "2026-12-10T14:00:00Z",
+                "exp_dt": "2031-12-20T00:00:00Z",
+                "eff_dt": "2026-12-11T00:00:00Z",
+                "notional_raw": "2,000,000",
+                "notional_ccy": "EUR",
+                "coupon_bps": 100.0,
+                "price": None,
+                "price_unit": "",
+                "spread_raw": 150.0,
+                "spread_unit": "BASP",
+                "other_pmt": None,
+                "other_pmt_type": "",
+                "other_pmt_ccy": "",
+                "upi": "QZVFK6LRZNP0",
+                "report_date": "2026-12-10",
+                "_prev_issuer": "1,125%19-041027 EMTN",
+            }
+        ]
+    )
+    healed = process_cds_dataframe(arch, ice_priors={})
+    assert healed.loc[0, "issuer"] == "RENAULT"
+
+    # Diacritic normalization in issuer_taxonomy
+    assert classify_issuer("Südzucker AG")["subsector_key"] == "consumer_staples_food_bev"
+    assert classify_issuer("Hannover Rück SE")["subsector_key"] == "insurance"
+    assert (
+        classify_issuer("Münchener Rückversicherungs-Gesellschaft Aktiengesellschaft in München")["subsector_key"]
+        == "insurance"
+    )
+

@@ -27,6 +27,7 @@ from urllib3.util.retry import Retry
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+from build_ice_reference_map import load_ice_reference_map  # noqa: E402
 from issuer_taxonomy import (  # noqa: E402
     build_issuer_taxonomy_payload,
     build_taxonomy_metadata,
@@ -69,17 +70,82 @@ CDS_SN_FISN_RE = re.compile(
 SUB_FISN_RE = re.compile(r"\b(?:SUB|JR|MZ)\b", re.I)
 
 BOND_GARBAGE_RE = re.compile(
-    r"^(?:NO NAME OBTAINABLE|BASKET|BD|NT|BOND\b.*|NOTES?|LOAN|TRANCHE|INDEX|GOVT|TREASURY|"
+    r"^(?:NO NAME OBTAINABLE|BASKET|"
+    r"(?:BD|NT|DEB(?:ENTURE)?|DTD|U\s*S\s+NT)(?:\s|$)|"
+    r"BOND\b.*|NOTES?|LOAN|TRANCHE|INDEX|GOVT|"
+    r"TREASURY(?:\s+(?:FINANCIAL\s+BILLS?|GILT)\b.*|$)|"
+    r"GOVERNMENT\s+BONDS?\b.*|"
+    r"CONVERTIBLE\s+(?:USD|EUR|GBP|CHF|JPY)\b.*|"
+    r"INT-BEARING\s+GOVT\b.*|"
+    r"CDS\s+(?:USD|EUR|GBP|JPY|CHF)\b.*|"
     r"(?:SR|SUB|JR|GTD|GLOBAL|SHORT TERM|MEDIUM TERM|FIXED|FLTG|VAR|CONV|SECD|UNSECD|MTN|CALL|PUT|BORROWER|REGS)\b.*|"
     r"(?:1ST|2ND|3RD)\s+(?:LIEN|MTG|MORTGAGE|PRIOR|PRIORITY)\b.*|"
-    r"\d+(?:[.,]\d+|\s+\d+/\d+)?\s*(?:%|PCT\b).*|"
+    r"\d+(?:[.,]\d+|\s+\d+/\d+)?\s*(?:%|PCT(?:\b|\d)).*|"
     r".*\b(?:EMTN|OBL\.?\s*LINEAIRES)\b.*|"
-    r"(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|US\$)\s+[\d.,]+.*|"
+    r"US\$\s+.*|"
+    r"(?:USD|EUR|GBP|JPY|CHF|CAD|AUD)\s+(?:[\d.,]+|FL\.?R\b|SR\b|SUB\b|FRN\b).*|"
     r"[A-Z]{2}[A-Z0-9]{9}\d|[0-9A-Z]{9}|[A-Z0-9]{6})$",
     re.I,
 )
-PLACEHOLDER_ID_RE = re.compile(r"^XS(?:SNR|SUB|NO)REFOBL", re.I)
+PLACEHOLDER_ID_RE = re.compile(r"^XS(?:(?:SNR|SUB|NO|LAC)REFOBL|NOSRO|UNKNOWN)", re.I)
 DUMMY_PACKAGE_PRICES = {"0.000005", "0.000001", "9.9999999999"}
+
+_SKIP_ID_TOKENS = frozenset({"TRUE", "FALSE", "NAN", "NONE", "NULL"})
+_CDS_CONTRACT_SUFFIX_RE = re.compile(r"\bCDS\s+(?:USD|EUR|GBP|JPY|CHF)\b", re.I)
+_BOND_DESC_RE = re.compile(
+    r"(?:"
+    r"\s+\d+(?:[.,]\d+|\s+\d+/\d+)?\s+\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\b|"
+    r"\s+\d+(?:[.,]\d+|\s+\d+/\d+)?\s+\d{2}/\d{2}/\d{2,4}\b|"
+    r"\s+\d+(?:[.,]\d+)?\s*(?:%|PCT(?:\b|\d))|"
+    r"/\s*(?:\d|SR\b|SUB\b|MTN\b|VAREMTN\b|VAR\b)|"
+    r"(?:Med\.-?Term\s+Nts|Medium\s+Term\s+Notes|Wandelanleihe|FLR-(?:Sub\.)?MTN|Sub\.FLR-MTN|"
+    r"TIER\s+2\s+NOTES|OBBLIGAZIONI\s+STRUTTURATE|MUENCH\.RUECKV\.UANL|Fix/Float\s+Perpetual|"
+    r"\bFRN\s+\d{1,2}\s+[A-Z]{3}\s+\d{4}\b)|"
+    r"^TURKIYE\s+GOVERNMENT\s+INTERNATIONAL\s+BO"
+    r")",
+    re.I,
+)
+_SPECIFIC_BOND_TITLE_RE = re.compile(
+    r"(?:DTD\s+\d|\d[.,]\d+\s*(?:%|PCT)|\d\s+\d/\d\s*%|\bEMTN\b|\b\d{6,8}\b)",
+    re.I,
+)
+_GENERIC_BOND_TITLES = frozenset(
+    {
+        "SR NT",
+        "SR NT 144A",
+        "SR SECD NT",
+        "SR SECD NT 144A",
+        "SR SECD NT REG S",
+        "NT",
+        "NT 144A",
+        "NT REG S",
+        "BD",
+        "BD 144A",
+        "BOND",
+        "GLOBAL BD",
+        "US$ GLOBAL BD",
+    }
+)
+_STRIPPED_ALIAS_MAP: dict[str, str] = {
+    "AF KLM": "AIR FRANCE - KLM",
+    "EUTELSTAT": "EUTELSAT",
+    "STATEGRID": "State Grid Corporation of China",
+    "CHINE": "People's Republic of China",
+}
+_BOND_PREFIX_STRIP_RE = re.compile(
+    r"(?:"
+    r"/.*$|"
+    r"\s+\d+(?:[.,]\d+|\s+\d+/\d+)?\s*(?:%|PCT(?:\b|\d)).*$|"
+    r"\s+\d+(?:[.,]\d+|\s+\d+/\d+)?\s+(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}|\d{2}/\d{2}/\d{2,4}).*$|"
+    r"\s+\d+(?:[.,]\d+)?\s+Fix/Float\s+Perpetual.*$|"
+    r"\s+FRN\s+\d{1,2}\s+[A-Z]{3}\s+\d{4}.*$|"
+    r"\s+(?:Med\.-?Term\s+Nts|Medium\s+Term\s+Notes|FLR-(?:Sub\.)?MTN|Sub\.FLR-MTN|TIER\s+2\s+NOTES).*$|"
+    r"(?:Med\.-?Term\s+Nts|Medium\s+Term\s+Notes|Wandelanleihe|FLR-(?:Sub\.)?MTN|Sub\.FLR-MTN).*$"
+    r")",
+    re.I,
+)
+_SOV_MONTHS_NL = r"(?:januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december)"
+_SOV_MONTHS_EN = r"(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
 
 ARCHIVE_RAW_COLS = [
     "asset_name",
@@ -1170,6 +1236,24 @@ def normalize_coupon_bps(series: pd.Series) -> pd.Series:
     return pd.Series(out, index=series.index, dtype=float)
 
 
+def _parse_id_tokens(raw_id: object) -> list[str]:
+    """Parse normalized, non-placeholder identifier tokens from Underlier ID-Leg 1."""
+    if not isinstance(raw_id, str):
+        return []
+    tokens: list[str] = []
+    for part in re.split(r"[;,]", raw_id):
+        p = part.strip(" []'\"\t").upper()
+        if not p or p in _SKIP_ID_TOKENS or PLACEHOLDER_ID_RE.match(p):
+            continue
+        tokens.append(p)
+    return tokens
+
+
+def _canon_entity_norm(name: str) -> str:
+    """Case/punctuation-insensitive comparison key for issuer deduplication checks."""
+    return re.sub(r"[^A-Z0-9&]+", " ", str(name or "").upper().replace(".", "")).strip()
+
+
 def _clean_entity_string(val: object) -> str | None:
     """Clean raw DTCC entity text and reject generic bond titles, ISINs, and index labels."""
     if not isinstance(val, str):
@@ -1179,20 +1263,138 @@ def _clean_entity_string(val: object) -> str | None:
     s = re.sub(r"\s+", " ", s).strip(" -|,;.")
     if len(s) < 2 or s.upper() in {"NAN", "NONE", "N/A", "NA", "OTHER", "NULL"}:
         return None
+    if not re.search(r"[A-Za-z0-9]", s):
+        return None
+    if PLACEHOLDER_ID_RE.match(s):
+        return None
     if BOND_GARBAGE_RE.match(s) or INDEX_EXCLUDE_RE.search(s):
         return None
     return s
 
 
+def _is_low_quality_entity_label(raw_val: object, uid_val: object) -> bool:
+    """Return True if raw_val is garbage, a ticker matching underlier_id, a CDS contract label, or a bond description."""
+    if not isinstance(raw_val, str):
+        return True
+    cleaned = _clean_entity_string(raw_val)
+    if cleaned is None:
+        return True
+    if _CDS_CONTRACT_SUFFIX_RE.search(raw_val):
+        return True
+    raw_up = raw_val.strip().upper()
+    cleaned_up = cleaned.upper()
+    uid_tokens = set(_parse_id_tokens(uid_val))
+    if raw_up in uid_tokens or cleaned_up in uid_tokens:
+        return True
+    if _BOND_DESC_RE.search(raw_val) or _BOND_DESC_RE.search(cleaned):
+        return True
+    return False
+
+
+def _is_specific_bond_title(raw_val: object) -> bool:
+    """Return True only for bond-specific upi_underlier strings safe for unanimous cross-CSV matching."""
+    if not isinstance(raw_val, str):
+        return False
+    s = re.sub(r"\s+", " ", html.unescape(raw_val)).strip()
+    if len(s) < 6 or s.upper() in _GENERIC_BOND_TITLES:
+        return False
+    if INDEX_EXCLUDE_RE.search(s):
+        return False
+    return bool(_SPECIFIC_BOND_TITLE_RE.search(s))
+
+
+def _resolve_sovereign_bond_label(text_blob: str, uid_str: str) -> str | None:
+    """Resolve well-known sovereign bond descriptions that lack ICE Clear Credit ISIN entries."""
+    txt = html.unescape(text_blob or "")
+    tokens = _parse_id_tokens(uid_str)
+    has_prefix = lambda pfx: any(t.startswith(pfx) for t in tokens)
+
+    if re.search(r"\bOAT\b|\d{6,8}OAT\b", txt, re.I) and (has_prefix("FR") or re.search(r"\b\d{6,8}\s*OAT\b|PCT.*OAT", txt, re.I)):
+        return "French Republic"
+    if re.search(r"\bGILT\b", txt, re.I):
+        return "United Kingdom of Great Britain and Northern Ireland"
+    if re.search(rf"\bDSL\b.*(?:{_SOV_MONTHS_NL}|\d{{4}})", txt, re.I) or (has_prefix("NL") and re.search(r"\bDSL\b", txt, re.I)):
+        return "Kingdom of the Netherlands"
+    if re.search(rf"\bFGN\b.*(?:{_SOV_MONTHS_EN}|\d{{4}})", txt, re.I):
+        return "Federal Republic of Nigeria"
+    if re.search(r"\bBUNDESANLEIHE\b", txt, re.I):
+        if has_prefix("AT"):
+            return "Republic of Austria"
+        if has_prefix("DE"):
+            return "Federal Republic of Germany"
+    if re.search(r"GOG-BD-", txt, re.I) or has_prefix("GHGGOG"):
+        return "Republic of Ghana"
+    if re.search(r"\bIFB\d/", txt, re.I) or (has_prefix("KE") and re.search(r"\bIFB\b", txt, re.I)):
+        return "Republic of Kenya"
+    if re.search(r"\b(?:MEUKAM|MEOKAM)\b", txt, re.I):
+        return "Republic of Kazakhstan"
+    if re.search(r"INT-BEARING\s+GOVT\s+BD", txt, re.I) and has_prefix("JP"):
+        return "Japan"
+    if re.search(r"UNITED\s+STATES\s+TREASURY", txt, re.I) or has_prefix("US9128"):
+        return "United States of America"
+    if re.search(r"\bGOI\b.*FV\s+RS\s+100", txt, re.I):
+        return "Republic of India"
+    if re.search(r"EGYPTIAN\s+TREASURY\s+BONDS", txt, re.I):
+        return "Arab Republic of Egypt"
+    if re.search(r"TREASURY\s+FINANCIAL\s+BILLS", txt, re.I) and has_prefix("BR"):
+        return "Federative Republic of Brazil"
+    if re.search(r"BONO\s+TESORO\s+NAC", txt, re.I) and has_prefix("AR"):
+        return "Argentine Republic"
+    if re.search(r"OBLIGACJE\s+SKARBOWE", txt, re.I) or (has_prefix("PL") and re.search(r"^MF/", txt.strip(), re.I)):
+        return "Republic of Poland"
+    return None
+
+
+def _strip_bond_description_to_issuer(raw_val: object) -> str | None:
+    """Strip trailing coupon/maturity/bond suffixes from a corporate bond title and apply aliases."""
+    if not isinstance(raw_val, str):
+        return None
+    s = html.unescape(raw_val).replace(";", ", ")
+    s = re.sub(r"\s+", " ", s).strip(" -|,;.")
+    if not s:
+        return None
+    up_exact = s.upper()
+    if up_exact in _STRIPPED_ALIAS_MAP:
+        return _STRIPPED_ALIAS_MAP[up_exact]
+    if _BOND_DESC_RE.search(s):
+        stripped = _BOND_PREFIX_STRIP_RE.sub("", s).strip(" -|,;./")
+        if stripped.upper() in _STRIPPED_ALIAS_MAP:
+            return _STRIPPED_ALIAS_MAP[stripped.upper()]
+        if stripped and stripped != s:
+            return _clean_entity_string(stripped)
+    return None
+
+
+def _lookup_ice_ref(
+    tokens: list[str],
+    ice_ref: dict[str, dict[str, str]],
+    kind: str,
+) -> str | None:
+    """Lookup entity name from ICE reference map for a specific priority kind ('red6', 'isin', 'cusip6')."""
+    table = ice_ref.get(kind) or {}
+    if not table:
+        return None
+    if kind == "red6":
+        for tok in tokens:
+            if re.match(r"^[A-Z0-9]{6}$", tok) and tok in table:
+                return _clean_entity_string(table[tok])
+            if re.match(r"^[A-Z0-9]{9}$", tok) and tok[:6] in table:
+                return _clean_entity_string(table[tok[:6]])
+    elif kind == "isin":
+        for tok in tokens:
+            if re.match(r"^[A-Z]{2}[A-Z0-9]{9}\d$", tok) and tok in table:
+                return _clean_entity_string(table[tok])
+    elif kind == "cusip6":
+        for tok in tokens:
+            if re.match(r"^(?:US|CA)[A-Z0-9]{9}\d$", tok) and tok[2:8] in table:
+                return _clean_entity_string(table[tok[2:8]])
+    return None
+
+
 def _extract_id_keys(raw_id: object) -> list[str]:
     """Extract normalized lookup keys (full ID ahead of 6-char RED6/CUSIP6 prefix) from Underlier ID."""
-    if not isinstance(raw_id, str):
-        return []
     keys: list[str] = []
-    for part in raw_id.split(";"):
-        p = part.strip().upper()
-        if not p or PLACEHOLDER_ID_RE.match(p):
-            continue
+    for p in _parse_id_tokens(raw_id):
         keys.append(f"FULL:{p}")
         if re.match(r"^(?:US|CA)[A-Z0-9]{9}\d$", p):
             keys.append(f"PREFIX6:{p[2:8]}")
@@ -1237,7 +1439,7 @@ def _get_col(raw: pd.DataFrame, cols_map: dict[str, str], *names: str) -> pd.Ser
 
 
 def _resolve_issuers_two_pass(df: pd.DataFrame) -> pd.DataFrame:
-    """Resolve canonical entity names across all rows using direct match + cross-CSV ID lookup."""
+    """Resolve canonical entity names via ICE reference map, cross-CSV consensus, and sovereign/bond fallbacks."""
     asset = df["asset_name"].fillna("").astype(str)
     upi_name = df["upi_underlier"].fillna("").astype(str)
     uid = df["underlier_id"].fillna("").astype(str)
@@ -1256,56 +1458,173 @@ def _resolve_issuers_two_pass(df: pd.DataFrame) -> pd.DataFrame:
     wide_defaults = np.ones(n, dtype=bool)
     is_cores = np.zeros(n, dtype=bool)
 
-    asset_clean = [_clean_entity_string(v) for v in df["asset_name"].tolist()]
-    upi_clean = [_clean_entity_string(v) for v in df["upi_underlier"].tolist()]
-    ref_clean = [_clean_entity_string(v) for v in df["ref_entity"].tolist()]
+    ice_ref = load_ice_reference_map()
+    ticker_table = ice_ref.get("ticker") or {}
+
+    asset_raw = df["asset_name"].tolist()
+    upi_raw = df["upi_underlier"].tolist()
+    ref_raw = df["ref_entity"].tolist()
+    uid_list = df["underlier_id"].tolist()
+    upi_code_list = df["upi"].tolist() if "upi" in df.columns else [None] * n
     blob_list = blob.tolist()
 
     has_prev = "_prev_issuer" in df.columns
     prev_list = df["_prev_issuer"].tolist() if has_prev else [None] * n
 
+    uid_tokens_list = [_parse_id_tokens(v) for v in uid_list]
+    asset_clean = [_clean_entity_string(v) for v in asset_raw]
+    upi_clean = [_clean_entity_string(v) for v in upi_raw]
+    ref_clean = [_clean_entity_string(v) for v in ref_raw]
+
+    def _assign_with_watchlist(idx: int, name: str) -> None:
+        wl = _match_watchlist(name)
+        if wl is not None:
+            issuers[idx], wide_defaults[idx] = wl
+            is_cores[idx] = True
+        else:
+            issuers[idx] = name
+
+    # Pass 1: Authoritative per-row resolution
+    # Priority: AI_WATCHLIST -> ICE RED6 -> high-quality direct -> ICE ISIN -> ICE CUSIP6
     for idx in range(n):
         wl = _match_watchlist(blob_list[idx])
         if wl is not None:
             issuers[idx], wide_defaults[idx] = wl
             is_cores[idx] = True
             continue
-        direct = asset_clean[idx] or upi_clean[idx] or ref_clean[idx]
-        if direct is not None:
-            issuers[idx] = direct
-            continue
-        prev_val = prev_list[idx]
-        if isinstance(prev_val, str) and prev_val.strip():
-            base_prev = prev_val[:-6] if prev_val.endswith(" (Sub)") else prev_val
-            wl_prev = _match_watchlist(base_prev)
-            if wl_prev is not None:
-                issuers[idx], wide_defaults[idx] = wl_prev
+
+        direct_hq: str | None = None
+        for raw_v, cln_v in (
+            (asset_raw[idx], asset_clean[idx]),
+            (upi_raw[idx], upi_clean[idx]),
+            (ref_raw[idx], ref_clean[idx]),
+        ):
+            if cln_v is not None and not _is_low_quality_entity_label(raw_v, uid_list[idx]):
+                direct_hq = cln_v
+                break
+
+        tokens = uid_tokens_list[idx]
+        ice_r6 = _lookup_ice_ref(tokens, ice_ref, "red6")
+        if ice_r6 is not None:
+            wl_ice = _match_watchlist(ice_r6)
+            if wl_ice is not None:
+                issuers[idx], wide_defaults[idx] = wl_ice
                 is_cores[idx] = True
+            elif direct_hq is not None and _canon_entity_norm(direct_hq) == _canon_entity_norm(ice_r6):
+                # Preserve existing casing when ICE agrees on the exact entity name
+                issuers[idx] = direct_hq
             else:
-                issuers[idx] = base_prev
+                issuers[idx] = ice_r6
+            continue
 
-    # Build cross-CSV majority-vote Underlier ID -> Entity Name dictionary
-    votes: dict[str, Counter[str]] = defaultdict(Counter)
-    uid_list = df["underlier_id"].tolist()
+        if direct_hq is not None:
+            issuers[idx] = direct_hq
+            continue
+
+        ice_isin = _lookup_ice_ref(tokens, ice_ref, "isin")
+        if ice_isin is not None:
+            _assign_with_watchlist(idx, ice_isin)
+            continue
+
+        ice_c6 = _lookup_ice_ref(tokens, ice_ref, "cusip6")
+        if ice_c6 is not None:
+            _assign_with_watchlist(idx, ice_c6)
+            continue
+
+    # Pass 2: Cross-CSV majority-vote rescue from Pass-1 resolved rows
+    id_votes: dict[str, Counter[str]] = defaultdict(Counter)
+    upi_votes: dict[str, Counter[str]] = defaultdict(Counter)
+    title_votes: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
+
     for idx, resolved_name in enumerate(issuers):
-        if resolved_name is not None:
-            for key in _extract_id_keys(uid_list[idx]):
-                votes[key][resolved_name] += 1
-    id_lookup = {k: cnt.most_common(1)[0][0] for k, cnt in votes.items()}
+        if resolved_name is None:
+            continue
+        for key in _extract_id_keys(uid_list[idx]):
+            id_votes[key][resolved_name] += 1
+        u_code = upi_code_list[idx]
+        if isinstance(u_code, str):
+            uc = u_code.strip().upper()
+            if uc and uc not in _SKIP_ID_TOKENS:
+                upi_votes[uc][resolved_name] += 1
+        u_title = upi_raw[idx]
+        if _is_specific_bond_title(u_title):
+            tk = re.sub(r"\s+", " ", html.unescape(str(u_title))).strip().upper()
+            title_votes[tk][_canon_entity_norm(resolved_name)][resolved_name] += 1
 
-    # Second pass: rescue rows whose bond description lacked an entity name via RED6/CUSIP6/ISIN
+    id_lookup = {k: cnt.most_common(1)[0][0] for k, cnt in id_votes.items()}
+    upi_lookup = {k: cnt.most_common(1)[0][0] for k, cnt in upi_votes.items()}
+    # Specific bond title rescue ONLY when 100% unanimous across all Pass-1 resolved rows
+    bond_title_lookup = {
+        tk: next(iter(norm_map.values())).most_common(1)[0][0]
+        for tk, norm_map in title_votes.items()
+        if len(norm_map) == 1
+    }
+
     for idx in range(n):
         if issuers[idx] is not None:
             continue
         rescued = next((id_lookup[k] for k in _extract_id_keys(uid_list[idx]) if k in id_lookup), None)
         if rescued is None:
+            u_code = upi_code_list[idx]
+            if isinstance(u_code, str):
+                uc = u_code.strip().upper()
+                if uc in upi_lookup:
+                    rescued = upi_lookup[uc]
+        if rescued is None:
+            u_title = upi_raw[idx]
+            if _is_specific_bond_title(u_title):
+                tk = re.sub(r"\s+", " ", html.unescape(str(u_title))).strip().upper()
+                if tk in bond_title_lookup:
+                    rescued = bond_title_lookup[tk]
+        if rescued is not None:
+            _assign_with_watchlist(idx, rescued)
+
+    # Pass 3: Sovereign bond patterns -> ICE ticker -> bond-prefix stripping -> low-quality direct -> _prev_issuer
+    for idx in range(n):
+        if issuers[idx] is not None:
             continue
-        wl = _match_watchlist(rescued)
-        if wl is not None:
-            issuers[idx], wide_defaults[idx] = wl
-            is_cores[idx] = True
-        else:
-            issuers[idx] = rescued
+
+        txt_blob = f"{asset_raw[idx] or ''} | {upi_raw[idx] or ''} | {ref_raw[idx] or ''}"
+        uid_str = uid_list[idx] if isinstance(uid_list[idx], str) else ""
+        sov = _resolve_sovereign_bond_label(txt_blob, uid_str)
+        if sov is not None:
+            issuers[idx] = sov
+            continue
+
+        # ICE ticker lookup on asset_name or single underlier_id token
+        tkr_hit: str | None = None
+        if isinstance(asset_raw[idx], str) and asset_raw[idx].strip().upper() in ticker_table:
+            tkr_hit = _clean_entity_string(ticker_table[asset_raw[idx].strip().upper()])
+        elif len(uid_tokens_list[idx]) == 1 and uid_tokens_list[idx][0] in ticker_table:
+            tkr_hit = _clean_entity_string(ticker_table[uid_tokens_list[idx][0]])
+        if tkr_hit is not None:
+            _assign_with_watchlist(idx, tkr_hit)
+            continue
+
+        # Bond-prefix stripping
+        stripped_hit: str | None = None
+        for raw_v in (asset_raw[idx], upi_raw[idx], ref_raw[idx]):
+            cand = _strip_bond_description_to_issuer(raw_v)
+            if cand is not None:
+                stripped_hit = cand
+                break
+        if stripped_hit is not None:
+            _assign_with_watchlist(idx, stripped_hit)
+            continue
+
+        # Low-quality non-garbage direct fallback (so non-ICE corporates aren't dropped)
+        fallback_direct = asset_clean[idx] or upi_clean[idx] or ref_clean[idx]
+        if fallback_direct is not None:
+            _assign_with_watchlist(idx, fallback_direct)
+            continue
+
+        # Last-resort _prev_issuer fallback (reject stale garbage strings)
+        prev_val = prev_list[idx]
+        if isinstance(prev_val, str) and prev_val.strip():
+            base_prev = prev_val[:-6] if prev_val.endswith(" (Sub)") else prev_val
+            clean_prev = _clean_entity_string(base_prev)
+            if clean_prev is not None:
+                _assign_with_watchlist(idx, clean_prev)
 
     df["issuer"] = issuers
     df["wide_default"] = wide_defaults

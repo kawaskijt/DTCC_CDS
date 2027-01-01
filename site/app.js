@@ -3,7 +3,7 @@
 
   const GH_OWNER = "kawaskijt";
   const GH_REPO = "DTCC_CDS";
-  const GH_WORKFLOW = "deploy.yml";
+  const GH_WORKFLOW = "live_slices.yml";
   const GH_TOKEN_KEY = "dtcc_gh_pat";
 
   const TENOR_ORDER = ["6M", "1Y", "2Y", "3Y", "4Y", "5Y", "7Y", "10Y", ">10Y"];
@@ -1860,8 +1860,32 @@
       ? `Reports ${rangeStart} to ${rangeEnd}`
       : `${rangeStart} to ${rangeEnd}`;
     const baseTxt = `Updated ${gen} · ${meta.total_prints.toLocaleString()} prints · ${meta.total_issuers.toLocaleString()} issuers · ${rangeTxt}`;
-    if (meta.slice_count > 0 && meta.slice_date) {
-      el("freshnessBadge").innerHTML = `<span class="live-slice-tag">LIVE ${escapeHtml(meta.slice_date)} (${meta.slice_count.toLocaleString()} slices)</span>${escapeHtml(baseTxt)}`;
+    const sv = meta.slice_validation;
+    if (sv && !sv.complete && (sv.missing_count > 0 || sv.timed_out)) {
+      const sd = sv.slice_date || meta.slice_date || "";
+      const fetched = Number(sv.total_fetched ?? meta.slice_count ?? 0);
+      const maxSeq = Number(sv.max_seen_seq || fetched);
+      const missCnt = Number(sv.missing_count || 0);
+      const missList = Array.isArray(sv.missing_seqs) && sv.missing_seqs.length
+        ? sv.missing_seqs.slice(0, 12).map((s) => `#${s}`).join(", ")
+        : "";
+      const missNote = missList
+        ? `Missing slice(s): ${missList}${missCnt > 12 ? ", …" : ""}. `
+        : (sv.timed_out ? "Slice sync hit time budget. " : "");
+      const titleTxt = `${missNote}Click ↻ Refresh Live to backfill.`;
+      const labelTxt = missCnt > 0
+        ? `⚠️ LIVE ${sd} (${fetched.toLocaleString()}/${maxSeq.toLocaleString()} slices · ${missCnt} missed)`
+        : `⚠️ LIVE ${sd} (${fetched.toLocaleString()} slices · timed out)`;
+      el("freshnessBadge").innerHTML = `<span class="live-slice-tag warn" title="${escapeHtml(titleTxt)}">${escapeHtml(labelTxt)}</span>${escapeHtml(baseTxt)}`;
+    } else if (meta.slice_count > 0 && meta.slice_date) {
+      if (sv && sv.complete && Number(sv.max_seen_seq || 0) > 0) {
+        const maxS = Number(sv.max_seen_seq);
+        const totF = Number(sv.total_fetched || meta.slice_count);
+        const titleTxt = `All ${totF.toLocaleString()} DTCC intraday slices (#1–#${maxS.toLocaleString()}) verified with 0 gaps`;
+        el("freshnessBadge").innerHTML = `<span class="live-slice-tag" title="${escapeHtml(titleTxt)}">LIVE ${escapeHtml(meta.slice_date)} (Slices 1–${maxS.toLocaleString()} ✓)</span>${escapeHtml(baseTxt)}`;
+      } else {
+        el("freshnessBadge").innerHTML = `<span class="live-slice-tag">LIVE ${escapeHtml(meta.slice_date)} (${meta.slice_count.toLocaleString()} slices)</span>${escapeHtml(baseTxt)}`;
+      }
     } else {
       el("freshnessBadge").textContent = baseTxt;
     }
@@ -8189,9 +8213,9 @@
       }
 
       let matchedRun = null;
-      const deadline = dispatchTime + 240_000;
+      const deadline = dispatchTime + 360_000;
       while (Date.now() < deadline) {
-        await sleep(5000);
+        await sleep(matchedRun && matchedRun.status === "in_progress" ? 3500 : 5000);
         const elapsed = Math.round((Date.now() - dispatchTime) / 1000);
         const runsResp = await fetch(
           `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/workflows/${GH_WORKFLOW}/runs?event=workflow_dispatch&per_page=5`,
@@ -8210,7 +8234,7 @@
           continue;
         }
         if (matchedRun.status === "in_progress") {
-          setRefreshBtnState(`⚙️ Pulling Slices (${elapsed}s)…`, true);
+          setRefreshBtnState(`⚙️ Syncing Slices (${elapsed}s)…`, true);
           continue;
         }
         if (matchedRun.status === "completed") {
@@ -8229,11 +8253,50 @@
         throw new Error("Timed out waiting for GitHub Actions workflow to finish.");
       }
 
+      // Check whether the deploy job ran or was skipped (0 new slices on DTCC)
+      let deploySkipped = false;
+      try {
+        const jobsResp = await fetch(
+          `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/actions/runs/${matchedRun.id}/jobs`,
+          { headers, cache: "no-store" }
+        );
+        if (jobsResp.ok) {
+          const jobsJson = await jobsResp.json();
+          const deployJob = (jobsJson.jobs || []).find((j) => String(j.name || "").toLowerCase() === "deploy");
+          if (deployJob && deployJob.conclusion === "skipped") {
+            deploySkipped = true;
+          }
+        }
+      } catch (_) {
+        // Fallback to standard polling if jobs lookup fails
+      }
+
+      let freshData = null;
+      if (deploySkipped) {
+        try {
+          freshData = await reloadDatasetFromServer();
+        } catch (_) {
+          // Ignore transient fetch error
+        }
+        const sv = freshData?.meta?.slice_validation;
+        if (sv && !sv.complete) {
+          const banner = el("errorBanner");
+          banner.textContent = `Slice validation warning: ${Number(sv.missing_count || 0)} slice(s) missed due to DTCC timeout. Click ↻ Refresh Live to backfill.`;
+          banner.classList.remove("hidden");
+          setRefreshBtnState("⚠️ Gap Detected — Retry", false);
+        } else {
+          setRefreshBtnState("✅ Up to Date!", false);
+        }
+        setTimeout(() => setRefreshBtnState("↻ Refresh Live", false), 4000);
+        return;
+      }
+
       setRefreshBtnState("🚀 Updating UI…", true);
       let updated = false;
-      for (let attempt = 0; attempt < 8; attempt++) {
+      for (let attempt = 0; attempt < 10; attempt++) {
         try {
           const fresh = await reloadDatasetFromServer();
+          freshData = fresh;
           if (fresh?.meta?.generated_at && fresh.meta.generated_at !== prevGen) {
             updated = true;
             break;
@@ -8241,10 +8304,18 @@
         } catch (_) {
           // Retry briefly while Pages CDN propagates
         }
-        await sleep(4000);
+        await sleep(3000);
       }
 
-      setRefreshBtnState(updated ? "✅ Live Updated!" : "✅ Deployed (Reloading)", false);
+      const sv = freshData?.meta?.slice_validation;
+      if (sv && !sv.complete) {
+        const banner = el("errorBanner");
+        banner.textContent = `Slice validation warning: ${Number(sv.missing_count || 0)} slice(s) missed due to DTCC timeout. Click ↻ Refresh Live to backfill.`;
+        banner.classList.remove("hidden");
+        setRefreshBtnState("⚠️ Partial Sync", false);
+      } else {
+        setRefreshBtnState(updated ? "✅ Live Updated!" : "✅ Deployed (Reloading)", false);
+      }
       setTimeout(() => setRefreshBtnState("↻ Refresh Live", false), 4000);
     } catch (err) {
       const banner = el("errorBanner");

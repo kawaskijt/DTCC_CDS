@@ -1,0 +1,245 @@
+name: EOD 7:30 PM ET Cumulative Rollover
+
+on:
+  schedule:
+    # 7:30 PM EDT Mon-Fri
+    - cron: "30 23 * * 1-5"
+    # 7:30 PM EST Mon-Fri
+    - cron: "30 0 * * 2-6"
+    # 6:15 AM EDT pre-market safety check
+    - cron: "15 10 * * 1-5"
+    # 6:15 AM EST pre-market safety check
+    - cron: "15 11 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "EOD rollover mode: auto (default 14d incremental + today EOD) or full (366d backfill)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - full
+      days_back:
+        description: "Calendar days of cumulative reports to fetch (optional; leave blank for auto)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: write
+  pages: write
+  id-token: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.dst_gate.outputs.should_run }}
+    steps:
+      - name: DST-safe ET gate & cancel overlapping scheduled slice runs
+        id: dst_gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_EXPR: ${{ github.event.schedule }}
+        run: |
+          SHOULD="true"
+          if [ "${EVENT_NAME}" = "schedule" ]; then
+            ET_OFFSET=$(TZ="America/New_York" date +%z)
+            echo "DST check: schedule='${SCHEDULE_EXPR}', America/New_York offset=${ET_OFFSET}"
+            case "${SCHEDULE_EXPR}" in
+              "30 23 * * 1-5"|"15 10 * * 1-5")
+                if [ "${ET_OFFSET}" != "-0400" ]; then SHOULD="false"; fi
+                ;;
+              "30 0 * * 2-6"|"15 11 * * 1-5")
+                if [ "${ET_OFFSET}" != "-0500" ]; then SHOULD="false"; fi
+                ;;
+            esac
+          fi
+
+          if [ "${SHOULD}" = "true" ]; then
+            for STATE in queued in_progress; do
+              IDS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/live_slices.yml/runs?event=schedule&status=${STATE}&per_page=10" --jq '.workflow_runs[].id' 2>/dev/null || true)
+              for RUN_ID in ${IDS}; do
+                if [ -n "${RUN_ID}" ]; then
+                  echo "Cancelling scheduled live_slices run ${RUN_ID} (${STATE}) for EOD rollover."
+                  gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/cancel" >/dev/null 2>&1 || true
+                fi
+              done
+            done
+          else
+            echo "Skipping DST-inactive cron slot."
+          fi
+          echo "should_run=${SHOULD}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: gate
+    if: needs.gate.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dtcc-slice-data
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore cached DTCC ZIP archives
+        uses: actions/cache/restore@v4
+        with:
+          path: cache/zips
+          key: dtcc-zips-v1-none
+          restore-keys: |
+            dtcc-zips-v1-
+            dtcc-cache-
+            dtcc-zips-
+
+      - name: Record pre-build cache hash
+        id: pre_cache
+        run: |
+          ZIPS_HASH=$(find cache/zips -type f -printf '%P:%s\n' 2>/dev/null | sort | sha256sum | cut -c1-16)
+          echo "zips_hash=${ZIPS_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Download rolling archives & slice state from GitHub Release data-archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p cache/archive
+          gh release download data-archive --pattern "dtcc_cds_archive.parquet" --dir cache/archive --clobber || true
+          gh release download data-archive --pattern "ice_settlements_archive.parquet" --dir cache/archive --clobber || true
+          gh release download data-archive --pattern "today_slices.parquet" --dir cache/archive --clobber || true
+          gh release download data-archive --pattern "slice_state.json" --dir cache/archive --clobber || true
+
+      - name: Refresh ICE Clear Credit EOD settlements archive
+        run: |
+          python scripts/fetch_ice_settlements.py \
+            --out-dir cache/ice_settlements \
+            --seed-dir data/ice_settlements \
+            --archive-parquet cache/archive/ice_settlements_archive.parquet \
+            --soft-fail
+
+      - name: Fetch today's DTCC Cumulative Report & erase superseded slices
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_DAYS_BACK: ${{ inputs.days_back }}
+        run: |
+          if [ -n "${INPUT_DAYS_BACK}" ]; then
+            DAYS_BACK="${INPUT_DAYS_BACK}"
+          elif [ "${INPUT_MODE}" = "full" ] || [ ! -s "cache/archive/dtcc_cds_archive.parquet" ]; then
+            DAYS_BACK="366"
+          else
+            HAS_META=$(python -c "import pandas as pd; df = pd.read_parquet('cache/archive/dtcc_cds_archive.parquet'); n=len(df); r_ok=('report_date' in df.columns and n>0 and df['report_date'].notna().mean()>=0.8); raw_cols=[c for c in df.columns if c.startswith('raw__')]; e_ok=(bool(raw_cols) and n>0 and df[raw_cols].notna().any(axis=1).mean()>=0.8); p_ok=('clean_puf_pct' in df.columns and 'effective_recovery' in df.columns); print('1' if (r_ok and e_ok and p_ok) else '0')")
+            if [ "${HAS_META}" = "1" ]; then
+              DAYS_BACK="14"
+            else
+              DAYS_BACK="366"
+            fi
+          fi
+          echo "Running EOD cumulative rollover with --days-back ${DAYS_BACK} --include-today-eod"
+          python scripts/build_data.py \
+            --days-back "${DAYS_BACK}" \
+            --include-today-eod \
+            --eod-retry-seconds 75 \
+            --cache-dir cache \
+            --archive-parquet cache/archive/dtcc_cds_archive.parquet \
+            --ice-archive-parquet cache/archive/ice_settlements_archive.parquet \
+            --slices-parquet cache/archive/today_slices.parquet \
+            --slice-state-json cache/archive/slice_state.json \
+            --slice-trigger eod \
+            --out-json site/data/cds_data.json
+
+      - name: Check post-build cache hash
+        id: post_cache
+        env:
+          PRE_ZIPS_HASH: ${{ steps.pre_cache.outputs.zips_hash }}
+        run: |
+          ZIPS_HASH=$(find cache/zips -type f -printf '%P:%s\n' 2>/dev/null | sort | sha256sum | cut -c1-16)
+          echo "zips_hash=${ZIPS_HASH}" >> "$GITHUB_OUTPUT"
+          if [ -n "$(find cache/zips -type f -print -quit 2>/dev/null)" ] && [ "${ZIPS_HASH}" != "${PRE_ZIPS_HASH}" ]; then
+            echo "zips_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "zips_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save updated DTCC ZIP cache
+        if: steps.post_cache.outputs.zips_changed == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cache/zips
+          key: dtcc-zips-v1-${{ steps.post_cache.outputs.zips_hash }}
+
+      - name: Publish updated archives & reset slice state to GitHub Release data-archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p cache/archive
+          tar -czf cache/archive/site_data.tar.gz -C site/data cds_data.json raw_prints.json
+          if gh release view data-archive >/dev/null 2>&1; then
+            gh release upload data-archive cache/archive/dtcc_cds_archive.parquet --clobber
+            [ -f cache/archive/ice_settlements_archive.parquet ] && gh release upload data-archive cache/archive/ice_settlements_archive.parquet --clobber
+            [ -f cache/archive/today_slices.parquet ] && gh release upload data-archive cache/archive/today_slices.parquet --clobber
+            [ -f cache/archive/slice_state.json ] && gh release upload data-archive cache/archive/slice_state.json --clobber
+            gh release upload data-archive cache/archive/site_data.tar.gz --clobber
+          else
+            ASSETS="cache/archive/dtcc_cds_archive.parquet cache/archive/site_data.tar.gz"
+            [ -f cache/archive/ice_settlements_archive.parquet ] && ASSETS="${ASSETS} cache/archive/ice_settlements_archive.parquet"
+            [ -f cache/archive/today_slices.parquet ] && ASSETS="${ASSETS} cache/archive/today_slices.parquet"
+            [ -f cache/archive/slice_state.json ] && ASSETS="${ASSETS} cache/archive/slice_state.json"
+            gh release create data-archive \
+              --title "DTCC CDS Rolling Archive" \
+              --notes "Automated rolling archive of DTCC SEC single-name CDS prints, intraday slices, and ICE settlements." \
+              ${ASSETS}
+          fi
+
+      - name: Verify generated dashboard dataset
+        run: |
+          python3 -c "import json, os; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0; r = json.load(open('site/data/raw_prints.json')); assert r['meta']['total_prints'] > 0; print('Verified prints:', d['meta']['total_prints'], 'issuers:', d['meta']['total_issuers'], 'report_range:', d['meta'].get('report_min_date'), '..', d['meta'].get('report_max_date'), 'slices:', d['meta'].get('slice_count', 0))"
+
+      - name: Stamp cache-busting asset versions
+        run: |
+          python3 - <<'EOF'
+          import os, pathlib, re
+
+          sha = (os.environ.get("GITHUB_SHA") or "dev")[:8]
+          p = pathlib.Path("site/index.html")
+          html = p.read_text(encoding="utf-8")
+          updated = re.sub(
+              r'(href="styles\.css|src="app\.js)(?:\?v=[^"]*)?(")',
+              rf'\1?v={sha}\2',
+              html,
+          )
+          p.write_text(updated, encoding="utf-8")
+          print(f"Stamped site/index.html assets with ?v={sha}")
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

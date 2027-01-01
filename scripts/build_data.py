@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 import html
+import io
 import json
 import os
 from pathlib import Path
@@ -501,13 +502,45 @@ def compute_notional_usd(
     )
 
 
-def get_eastern_today() -> date:
-    """Return today's date in US Eastern time with a fixed EST fallback."""
+def get_eastern_now() -> datetime:
+    """Return current datetime in US Eastern time with a fixed EST fallback."""
     try:
         tz = ZoneInfo("America/New_York")
     except ZoneInfoNotFoundError:
         tz = timezone(timedelta(hours=-5))
-    return datetime.now(tz).date()
+    return datetime.now(tz)
+
+
+def get_eastern_today() -> date:
+    """Return today's date in US Eastern time with a fixed EST fallback."""
+    return get_eastern_now().date()
+
+
+def build_slice_http_session() -> requests.Session:
+    """Create a fast pooled requests Session tuned for intraday DTCC slice downloads."""
+    retry = Retry(
+        total=1,
+        backoff_factor=0.3,
+        status_forcelist=[429, 502, 503, 504],
+        allowed_methods=["GET"],
+        respect_retry_after_header=True,
+    )
+    adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=retry)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    session.headers.update(
+        {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/zip,application/octet-stream,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://pddata.dtcc.com/ppd/secdashboard",
+        }
+    )
+    return session
 
 
 def build_http_session() -> requests.Session:
@@ -629,7 +662,12 @@ def _filter_csvs_by_window(csv_paths: list[Path], days_back: int, today_et: date
     return selected
 
 
-def download_dtcc_reports(cache_dir: Path, days_back: int = 90) -> list[Path]:
+def download_dtcc_reports(
+    cache_dir: Path,
+    days_back: int = 90,
+    include_today: bool = False,
+    today_retry_seconds: int = 0,
+) -> list[Path]:
     """Download weekday DTCC cumulative CDS ZIPs into cache_dir and return CSV paths in window."""
     zip_dir = cache_dir / "zips"
     csv_dir = cache_dir / "csvs"
@@ -641,7 +679,8 @@ def download_dtcc_reports(cache_dir: Path, days_back: int = 90) -> list[Path]:
     downloaded = 0
     failed: dict[int | str, int] = {}
 
-    for offset in range(1, days_back + 1):
+    start_offset = 0 if include_today else 1
+    for offset in range(start_offset, days_back + 1):
         dt = today_et - timedelta(days=offset)
         if dt.weekday() >= 5:
             continue
@@ -660,7 +699,19 @@ def download_dtcc_reports(cache_dir: Path, days_back: int = 90) -> list[Path]:
 
         if need_download:
             ok, status = _download_single_zip(session, url, zip_path)
-            time.sleep(0.2)
+            if not ok and offset == 0 and today_retry_seconds > 0:
+                delay = min(30.0, max(1.0, float(today_retry_seconds) / 3.0))
+                for attempt in range(3):
+                    print(
+                        f"[info] Today's cumulative report ({dt.isoformat()}) not ready ({status}); "
+                        f"retrying in {delay:.0f}s (attempt {attempt + 1}/3)."
+                    )
+                    time.sleep(delay)
+                    ok, status = _download_single_zip(session, url, zip_path)
+                    if ok:
+                        break
+            else:
+                time.sleep(0.2)
             if not ok:
                 failed[status] = failed.get(status, 0) + 1
                 continue
@@ -714,6 +765,531 @@ def _collect_cached_slices(cache_dir: Path) -> tuple[list[Path], dict]:
             if latest_date is None or iso > latest_date:
                 latest_date = iso
     return csvs, {"slice_date": latest_date, "slice_count": len(csvs)}
+
+
+def _prev_weekday(d: date) -> date:
+    cur = d - timedelta(days=1)
+    while cur.weekday() >= 5:
+        cur -= timedelta(days=1)
+    return cur
+
+
+def _next_weekday(d: date) -> date:
+    cur = d + timedelta(days=1)
+    while cur.weekday() >= 5:
+        cur += timedelta(days=1)
+    return cur
+
+
+def _empty_slices_df() -> pd.DataFrame:
+    df = pd.DataFrame(columns=list(ARCHIVE_RAW_COLS) + ["slice_date", "slice_seq"])
+    df["slice_seq"] = df["slice_seq"].astype("int64")
+    return df
+
+
+def _write_json_atomic(payload: dict, out_path: Path) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp_path, out_path)
+
+
+def _archive_max_report_date(df: pd.DataFrame | None) -> str | None:
+    if df is None or df.empty or "report_date" not in df.columns:
+        return None
+    norm = df["report_date"].map(_normalize_report_date)
+    vals = [v for v in norm.tolist() if isinstance(v, str) and v]
+    return max(vals) if vals else None
+
+
+def _determine_active_slice_dates(
+    now_et: datetime,
+    archive_max_report_date: str | None,
+    cache_dir: Path,
+) -> list[date]:
+    """Return weekday DTCC slice dates not yet covered by a cumulative EOD report."""
+    today_et = now_et.date()
+    candidates: list[date] = []
+    if today_et.weekday() < 5:
+        candidates.extend([_prev_weekday(today_et), today_et])
+    else:
+        candidates.append(_prev_weekday(today_et))
+
+    # DTCC starts publishing next-business-day slices shortly after 7:15 PM ET (e.g. 7:23 PM EST)
+    if now_et.hour >= 19 and today_et.weekday() in (0, 1, 2, 3, 6):
+        candidates.append(_next_weekday(today_et))
+
+    seen: set[date] = set()
+    active: list[date] = []
+    zip_dir = cache_dir / "zips"
+    for dt in sorted(candidates):
+        if dt in seen:
+            continue
+        seen.add(dt)
+        dt_iso = dt.isoformat()
+        if archive_max_report_date is not None and dt_iso <= archive_max_report_date:
+            continue
+        if (zip_dir / f"SEC_CUMULATIVE_CREDITS_{dt:%Y_%m_%d}.zip").exists():
+            continue
+        active.append(dt)
+    return active
+
+
+def _build_slice_validation_summary(days_state: dict[str, dict], timed_out_any: bool = False) -> tuple[str | None, int, dict]:
+    """Compute aggregate slice_date, slice_count, and validation dict across active slice days."""
+    active_items = [
+        (dt_iso, info)
+        for dt_iso, info in sorted(days_state.items())
+        if int(info.get("max_seen_seq") or 0) > 0 or int(info.get("total_fetched") or 0) > 0
+    ]
+    if not active_items:
+        return None, 0, {
+            "status": "partial_timeout" if timed_out_any else "none",
+            "complete": not timed_out_any,
+            "timed_out": bool(timed_out_any),
+            "slice_date": None,
+            "max_seen_seq": 0,
+            "latest_contiguous_seq": 0,
+            "total_fetched": 0,
+            "missing_count": 0,
+            "missing_seqs": [],
+            "active_days": {},
+        }
+
+    latest_date, latest_info = active_items[-1]
+    all_missing_count = sum(len(info.get("missing_seqs") or []) for _, info in active_items)
+    any_timed_out = timed_out_any or any(bool(info.get("timed_out")) for _, info in active_items)
+    all_complete = all(bool(info.get("complete", False)) for _, info in active_items) and (not any_timed_out)
+
+    if all_complete:
+        status = "ok"
+    elif any_timed_out:
+        status = "partial_timeout"
+    else:
+        status = "gap_detected"
+
+    latest_missing = [int(x) for x in (latest_info.get("missing_seqs") or [])]
+    active_days_summary = {
+        dt_iso: {
+            "status": str(info.get("status") or "none"),
+            "complete": bool(info.get("complete", False)),
+            "timed_out": bool(info.get("timed_out", False)),
+            "max_seen_seq": int(info.get("max_seen_seq") or 0),
+            "latest_contiguous_seq": int(info.get("latest_contiguous_seq") or 0),
+            "total_fetched": int(info.get("total_fetched") or 0),
+            "missing_count": len(info.get("missing_seqs") or []),
+            "missing_seqs": [int(x) for x in (info.get("missing_seqs") or [])[:50]],
+        }
+        for dt_iso, info in active_items
+    }
+
+    summary = {
+        "status": status,
+        "complete": bool(all_complete),
+        "timed_out": bool(any_timed_out),
+        "slice_date": latest_date,
+        "max_seen_seq": int(latest_info.get("max_seen_seq") or 0),
+        "latest_contiguous_seq": int(latest_info.get("latest_contiguous_seq") or 0),
+        "total_fetched": int(latest_info.get("total_fetched") or 0),
+        "missing_count": int(all_missing_count),
+        "missing_seqs": latest_missing[:50] if latest_missing else [
+            int(x) for _, info in active_items for x in (info.get("missing_seqs") or [])
+        ][:50],
+        "active_days": active_days_summary,
+    }
+    return latest_date, int(latest_info.get("total_fetched") or 0), summary
+
+
+def erase_superseded_slices(
+    slices_parquet: Path | None,
+    slice_state_json: Path | None,
+    cache_dir: Path | None,
+    max_completed_date: str | None,
+) -> int:
+    """Erase cached slice folders, Parquet rows, and state entries <= max_completed_date."""
+    erased_days = 0
+    if cache_dir is not None:
+        slices_root = cache_dir / "slices"
+        zip_dir = cache_dir / "zips"
+        if slices_root.exists():
+            for sub in list(slices_root.iterdir()):
+                if not sub.is_dir():
+                    continue
+                m = DATE_RE.search(sub.name)
+                if not m:
+                    continue
+                folder_dt = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                folder_iso = folder_dt.isoformat()
+                cum_zip = zip_dir / f"SEC_CUMULATIVE_CREDITS_{folder_dt:%Y_%m_%d}.zip"
+                if cum_zip.exists() or (max_completed_date is not None and folder_iso <= max_completed_date):
+                    shutil.rmtree(sub, ignore_errors=True)
+                    erased_days += 1
+
+    if max_completed_date is not None and slices_parquet is not None and slices_parquet.exists():
+        try:
+            sdf = pd.read_parquet(slices_parquet)
+        except Exception:
+            sdf = _empty_slices_df()
+        if not sdf.empty and "slice_date" in sdf.columns:
+            keep = sdf["slice_date"].astype(str) > max_completed_date
+            if not keep.all():
+                kept_df = sdf.loc[keep].reset_index(drop=True)
+                if kept_df.empty:
+                    kept_df = _empty_slices_df()
+                _write_parquet_atomic(kept_df, slices_parquet)
+        elif sdf.empty:
+            _write_parquet_atomic(_empty_slices_df(), slices_parquet)
+
+    if max_completed_date is not None and slice_state_json is not None and slice_state_json.exists():
+        try:
+            state = json.loads(slice_state_json.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+        days = dict(state.get("days") or {})
+        removed = [d for d in list(days.keys()) if d <= max_completed_date]
+        for d in removed:
+            days.pop(d, None)
+            erased_days += 1
+        state["days"] = days
+        latest_date, latest_cnt, validation = _build_slice_validation_summary(days)
+        state["active_date"] = latest_date
+        state["slice_count"] = latest_cnt
+        state["validation"] = validation
+        if removed:
+            state["data_changed"] = True
+        _write_json_atomic(state, slice_state_json)
+
+    return erased_days
+
+
+def load_cached_slice_dataset(
+    slices_parquet: Path | None,
+    slice_state_json: Path | None,
+) -> tuple[pd.DataFrame, dict]:
+    """Load persisted today_slices.parquet and slice_state.json metadata without network access."""
+    slice_df = _empty_slices_df()
+    if slices_parquet is not None and slices_parquet.exists():
+        try:
+            slice_df = pd.read_parquet(slices_parquet)
+        except Exception:
+            slice_df = _empty_slices_df()
+
+    state: dict = {}
+    if slice_state_json is not None and slice_state_json.exists():
+        try:
+            state = json.loads(slice_state_json.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+
+    days = dict(state.get("days") or {})
+    latest_date, latest_cnt, validation = _build_slice_validation_summary(days)
+    meta = {
+        "slice_date": latest_date,
+        "slice_count": latest_cnt,
+        "new_slices_pulled": 0,
+        "data_changed": False,
+        "validation": validation,
+    }
+    return slice_df, meta
+
+
+def sync_intraday_slices(
+    cache_dir: Path,
+    slices_parquet: Path | None = None,
+    slice_state_json: Path | None = None,
+    archive_max_report_date: str | None = None,
+    now_et: datetime | None = None,
+    max_workers: int = 12,
+    time_budget_sec: float = 120.0,
+    trigger: str = "auto",
+    session: requests.Session | None = None,
+) -> tuple[pd.DataFrame, dict]:
+    """Incrementally sync DTCC intraday slices newest-first, tracking contiguous seqs and gaps."""
+    now_et = now_et or get_eastern_now()
+    erase_superseded_slices(slices_parquet, slice_state_json, cache_dir, archive_max_report_date)
+
+    slice_df = _empty_slices_df()
+    if slices_parquet is not None and slices_parquet.exists():
+        try:
+            slice_df = pd.read_parquet(slices_parquet)
+        except Exception:
+            slice_df = _empty_slices_df()
+
+    state: dict = {}
+    if slice_state_json is not None and slice_state_json.exists():
+        try:
+            state = json.loads(slice_state_json.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+
+    days_state: dict[str, dict] = dict(state.get("days") or {})
+    prev_missing_snapshot = {
+        d: list(info.get("missing_seqs") or []) for d, info in sorted(days_state.items())
+    }
+
+    started_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_start = time.monotonic()
+
+    active_dates = _determine_active_slice_dates(now_et, archive_max_report_date, cache_dir)
+    # Remove any inactive days already superseded in memory
+    active_isos = {d.isoformat() for d in active_dates}
+    if archive_max_report_date is not None:
+        days_state = {d: info for d, info in days_state.items() if d > archive_max_report_date}
+
+    tls = threading.local()
+
+    def _get_session() -> requests.Session:
+        if session is not None:
+            return session
+        sess = getattr(tls, "session", None)
+        if sess is None:
+            sess = build_slice_http_session()
+            tls.session = sess
+        return sess
+
+    def _fetch_and_parse_one(dt: date, seq: int) -> tuple[str, pd.DataFrame | None]:
+        url = SLICE_API_FMT.format(y=dt.year, m=dt.month, d=dt.day, seq=seq)
+        try:
+            resp = _get_session().get(url, timeout=(4, 12))
+        except requests.RequestException:
+            return "error", None
+        if resp.status_code == 404:
+            return "not_found", None
+        if resp.status_code != 200:
+            return "error", None
+        content = getattr(resp, "content", b"")
+        if not content or not content.startswith(b"PK"):
+            return "error", None
+        try:
+            with zipfile.ZipFile(io.BytesIO(content), "r") as zf:
+                csv_members = [m for m in zf.namelist() if m.lower().endswith(".csv") and not m.endswith("/")]
+                if not csv_members:
+                    return "error", None
+                member_frames: list[pd.DataFrame] = []
+                for member in csv_members:
+                    parsed = _parse_single_cds_csv(
+                        io.BytesIO(zf.read(member)),
+                        report_dt=dt.isoformat(),
+                        source_label=f"{dt:%Y_%m_%d}_{seq}:{member}",
+                    )
+                    if not parsed.empty:
+                        parsed["slice_date"] = dt.isoformat()
+                        parsed["slice_seq"] = int(seq)
+                        member_frames.append(parsed)
+                if member_frames:
+                    return "ok", pd.concat(member_frames, ignore_index=True)
+                return "ok", _empty_slices_df()
+        except zipfile.BadZipFile:
+            return "error", None
+
+    new_frames: list[pd.DataFrame] = []
+    newly_fetched_pairs: set[tuple[str, int]] = set()
+    new_slices_pulled = 0
+    timed_out_any = False
+
+    def _budget_left() -> bool:
+        return (time.monotonic() - t_start) < time_budget_sec
+
+    for dt in active_dates:
+        dt_iso = dt.isoformat()
+        day_entry = dict(days_state.get(dt_iso) or {})
+        fetched_seqs: set[int] = {int(x) for x in (day_entry.get("fetched_seqs") or []) if int(x) > 0}
+        # Also seed from existing rows in slice_df for this date if state was missing
+        if not fetched_seqs and not slice_df.empty and {"slice_date", "slice_seq"}.issubset(slice_df.columns):
+            sub_seqs = slice_df.loc[slice_df["slice_date"].astype(str) == dt_iso, "slice_seq"].dropna()
+            fetched_seqs.update(int(x) for x in sub_seqs.tolist() if int(x) > 0)
+
+        known_max = max(fetched_seqs, default=0)
+        probe_cache: dict[int, tuple[str, pd.DataFrame | None]] = {}
+        day_timed_out = False
+
+        def _fetch_cached(seq: int, target_dt: date = dt) -> str:
+            if seq in probe_cache:
+                return probe_cache[seq][0]
+            res = _fetch_and_parse_one(target_dt, seq)
+            probe_cache[seq] = res
+            return res[0]
+
+        def _probe_exists(seq: int) -> bool:
+            if _fetch_cached(seq) == "ok":
+                return True
+            if not _budget_left():
+                return False
+            return _fetch_cached(seq + 1) == "ok"
+
+        probe_start = known_max + 1
+        max_seq = known_max
+        if not _budget_left():
+            day_timed_out = True
+            timed_out_any = True
+        elif _probe_exists(probe_start):
+            lo = probe_start
+            hi = 4096
+            step = 8
+            while lo + step <= 4096:
+                if not _budget_left():
+                    day_timed_out = True
+                    timed_out_any = True
+                    hi = lo
+                    break
+                cand = lo + step
+                if _probe_exists(cand):
+                    lo = cand
+                    step *= 2
+                else:
+                    hi = cand - 1
+                    break
+            while lo < hi:
+                if not _budget_left():
+                    day_timed_out = True
+                    timed_out_any = True
+                    break
+                mid = (lo + hi + 1) // 2
+                if _probe_exists(mid):
+                    lo = mid
+                else:
+                    hi = mid - 1
+            ok_in_cache = [s for s, (st, _df) in probe_cache.items() if st == "ok"]
+            max_seq = max([known_max, lo, *ok_in_cache])
+
+        # Newest-first backward pull (N down to 1, skipping already-fetched seqs and probe hits)
+        to_pull = [
+            s
+            for s in range(max_seq, 0, -1)
+            if s not in fetched_seqs and probe_cache.get(s, ("", None))[0] != "ok"
+        ]
+        failed_seqs: list[int] = [
+            s for s, (st, _df) in probe_cache.items() if s <= max_seq and st in ("error", "not_found")
+        ]
+
+        chunk_size = max(1, max_workers * 3)
+        for i in range(0, len(to_pull), chunk_size):
+            if not _budget_left():
+                day_timed_out = True
+                timed_out_any = True
+                break
+            chunk = to_pull[i : i + chunk_size]
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futs = {pool.submit(_fetch_and_parse_one, dt, s): s for s in chunk}
+                for fut in as_completed(futs):
+                    seq_i = futs[fut]
+                    st_i, df_i = fut.result()
+                    probe_cache[seq_i] = (st_i, df_i)
+                    if st_i in ("error", "not_found"):
+                        failed_seqs.append(seq_i)
+
+        # Single retry pass for transient errors or interior gaps if time budget allows
+        retry_targets = sorted(
+            {
+                s
+                for s in failed_seqs
+                if s <= max_seq and s not in fetched_seqs and probe_cache.get(s, ("", None))[0] != "ok"
+            },
+            reverse=True,
+        )
+        if retry_targets and _budget_left():
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(retry_targets))) as pool:
+                futs = {pool.submit(_fetch_and_parse_one, dt, s): s for s in retry_targets}
+                for fut in as_completed(futs):
+                    seq_i = futs[fut]
+                    st_i, df_i = fut.result()
+                    if st_i == "ok":
+                        probe_cache[seq_i] = (st_i, df_i)
+
+        # Absorb all newly fetched OK slices
+        for seq_i, (st_i, df_i) in probe_cache.items():
+            if st_i != "ok" or seq_i > max_seq:
+                continue
+            if seq_i not in fetched_seqs:
+                fetched_seqs.add(seq_i)
+                new_slices_pulled += 1
+            newly_fetched_pairs.add((dt_iso, int(seq_i)))
+            if df_i is not None and not df_i.empty:
+                new_frames.append(df_i)
+
+        effective_max = max(max_seq, max(fetched_seqs, default=0))
+        missing_seqs = sorted(set(range(1, effective_max + 1)) - fetched_seqs) if effective_max > 0 else []
+        latest_contiguous_seq = (missing_seqs[0] - 1) if missing_seqs else effective_max
+        complete = (len(missing_seqs) == 0) and (not day_timed_out)
+        if complete and effective_max > 0:
+            day_status = "ok"
+        elif complete and effective_max == 0:
+            day_status = "none"
+        elif day_timed_out:
+            day_status = "partial_timeout"
+        else:
+            day_status = "gap_detected"
+
+        days_state[dt_iso] = {
+            "fetched_seqs": sorted(fetched_seqs),
+            "max_seen_seq": int(effective_max),
+            "latest_contiguous_seq": int(latest_contiguous_seq),
+            "total_fetched": int(len(fetched_seqs)),
+            "missing_seqs": missing_seqs,
+            "missing_count": int(len(missing_seqs)),
+            "complete": bool(complete),
+            "timed_out": bool(day_timed_out),
+            "status": day_status,
+        }
+
+    # Merge new slice rows idempotently (preserving multi-row slices per seq)
+    if newly_fetched_pairs:
+        if not slice_df.empty and {"slice_date", "slice_seq"}.issubset(slice_df.columns):
+            pair_keys = list(
+                zip(
+                    slice_df["slice_date"].astype(str).tolist(),
+                    pd.to_numeric(slice_df["slice_seq"], errors="coerce").fillna(-1).astype(int).tolist(),
+                )
+            )
+            keep_mask = [pk not in newly_fetched_pairs for pk in pair_keys]
+            slice_df = slice_df.loc[keep_mask].reset_index(drop=True)
+        if new_frames:
+            slice_df = pd.concat([slice_df, *new_frames], ignore_index=True)
+
+    # Prune state for any date not active and already empty
+    for dt_iso in list(days_state.keys()):
+        if dt_iso not in active_isos and int(days_state[dt_iso].get("total_fetched") or 0) == 0:
+            days_state.pop(dt_iso, None)
+
+    latest_date, latest_cnt, validation = _build_slice_validation_summary(days_state, timed_out_any=timed_out_any)
+    cur_missing_snapshot = {
+        d: list(info.get("missing_seqs") or []) for d, info in sorted(days_state.items())
+    }
+    data_changed = bool(new_slices_pulled > 0 or prev_missing_snapshot != cur_missing_snapshot)
+    completed_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    state_out = {
+        "version": 2,
+        "started_at": started_iso,
+        "completed_at": completed_iso,
+        "last_trigger": trigger,
+        "last_manual_completed_at": completed_iso if trigger == "manual" else state.get("last_manual_completed_at"),
+        "active_date": latest_date,
+        "slice_count": latest_cnt,
+        "new_slices_pulled": int(new_slices_pulled),
+        "data_changed": data_changed,
+        "validation": validation,
+        "days": days_state,
+    }
+
+    if slices_parquet is not None:
+        _write_parquet_atomic(slice_df if not slice_df.empty else _empty_slices_df(), slices_parquet)
+    if slice_state_json is not None:
+        _write_json_atomic(state_out, slice_state_json)
+
+    slice_meta = {
+        "slice_date": latest_date,
+        "slice_count": latest_cnt,
+        "new_slices_pulled": int(new_slices_pulled),
+        "data_changed": data_changed,
+        "validation": validation,
+    }
+    print(
+        f"DTCC slice sync ({trigger}): new={new_slices_pulled}, active_date={latest_date}, "
+        f"total={latest_cnt}, status={validation['status']}, missing={validation['missing_count']}, "
+        f"data_changed={data_changed}, elapsed={time.monotonic() - t_start:.1f}s"
+    )
+    return slice_df, slice_meta
 
 
 def download_dtcc_slices(
@@ -2665,152 +3241,161 @@ def _resolve_ufro_spreads(
     return exact_5m_fp, cap_basis
 
 
+def _parse_single_cds_csv(
+    source: Path | io.BytesIO,
+    report_dt: str | None = None,
+    source_label: str = "",
+) -> pd.DataFrame:
+    """Read one DTCC CSV (from disk Path or in-memory BytesIO), filter to single-name CDS, and normalize columns."""
+    label = source_label or (source.name if isinstance(source, Path) else "<stream>")
+    try:
+        raw = pd.read_csv(source, dtype=str, low_memory=False)
+    except Exception as exc:
+        print(f"[warn] Skipping unreadable CSV {label}: {exc}")
+        return pd.DataFrame(columns=ARCHIVE_RAW_COLS)
+    if raw.empty:
+        return pd.DataFrame(columns=ARCHIVE_RAW_COLS)
+
+    cols_map = {c.strip().lower(): c for c in raw.columns}
+
+    # Filter to Single-Name CDS instruments (allow empty UPI FISN for synthetic test fixtures)
+    upi_fisn = _get_col(raw, cols_map, "UPI FISN").fillna("").astype(str).str.strip()
+    is_sn_cds = (upi_fisn == "") | upi_fisn.str.contains(CDS_SN_FISN_RE, na=False)
+
+    custom_basket = (
+        _get_col(raw, cols_map, "Custom basket indicator").fillna("").astype(str).str.strip().str.lower()
+        == "true"
+    )
+    post_priced = (
+        _get_col(raw, cols_map, "Post-priced swap indicator").fillna("").astype(str).str.strip().str.lower()
+        == "true"
+    )
+    id_src_bad = (
+        _get_col(raw, cols_map, "Underlier ID source-Leg 1")
+        .fillna("")
+        .astype(str)
+        .str.contains(r"INDEX|BASKET", case=False, na=False)
+    )
+    pkg_dummy = (
+        _get_col(raw, cols_map, "Package transaction price")
+        .fillna("")
+        .astype(str)
+        .str.strip()
+        .isin(DUMMY_PACKAGE_PRICES)
+    )
+
+    mask = (is_sn_cds & (~custom_basket) & (~post_priced) & (~id_src_bad) & (~pkg_dummy)).values
+    if not mask.any():
+        return pd.DataFrame(columns=ARCHIVE_RAW_COLS)
+
+    n_rows = int(mask.sum())
+
+    pmt_amt_s, pmt_type_s, pmt_ccy_s, pmt_orig_multi = _extract_single_ufro_payment(
+        _get_col(raw, cols_map, "Other payment amount")[mask],
+        _get_col(raw, cols_map, "Other payment type")[mask],
+        _get_col(raw, cols_map, "Other payment currency")[mask],
+    )
+
+    sub = pd.DataFrame(
+        {
+            "asset_name": _get_col(raw, cols_map, "Underlying Asset Name")[mask].astype("object").values,
+            "upi_underlier": _get_col(raw, cols_map, "UPI Underlier Name")[mask].astype("object").values,
+            "underlier_id": _get_col(raw, cols_map, "Underlier ID-Leg 1")[mask].astype("object").values,
+            "ref_entity": _get_col(raw, cols_map, "UPI Reference Entity")[mask].astype("object").values,
+            "product_name": _get_col(raw, cols_map, "Product name")[mask].astype("object").values,
+            "is_sub": upi_fisn[mask].str.contains(SUB_FISN_RE, na=False).values,
+            "dissem_id": _get_col(raw, cols_map, "Dissemination Identifier")[mask].astype("object").values,
+            "orig_id": _get_col(raw, cols_map, "Original Dissemination Identifier")[mask].astype("object").values,
+            "action": (
+                _get_col(raw, cols_map, "Action type")[mask]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .values
+            ),
+            "event_type": (
+                _get_col(raw, cols_map, "Event type")[mask]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .values
+            ),
+            "event_ts": pd.to_datetime(
+                _get_col(raw, cols_map, "Event timestamp")[mask], errors="coerce", utc=True
+            ).values,
+            "exec_ts": pd.to_datetime(
+                _get_col(raw, cols_map, "Execution Timestamp")[mask], errors="coerce", utc=True
+            ).values,
+            "exp_dt": pd.to_datetime(
+                _get_col(raw, cols_map, "Expiration Date")[mask], errors="coerce", utc=True
+            ).values,
+            "eff_dt": pd.to_datetime(
+                _get_col(raw, cols_map, "Effective Date")[mask], errors="coerce", utc=True
+            ).values,
+            "notional_raw": _get_col(raw, cols_map, "Notional amount-Leg 1")[mask].values,
+            "notional_ccy": (
+                _get_col(raw, cols_map, "Notional currency-Leg 1")[mask]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .values
+            ),
+            "coupon_bps": normalize_coupon_bps(_get_col(raw, cols_map, "Fixed rate-Leg 1")[mask]).values,
+            "price": _to_numeric_clean(_get_col(raw, cols_map, "Price")[mask]).values,
+            "price_unit": (
+                _get_col(raw, cols_map, "Price unit of measure", "Price notation")[mask]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .values
+            ),
+            "spread_raw": _to_numeric_clean(_get_col(raw, cols_map, "Spread-Leg 1")[mask]).values,
+            "spread_unit": (
+                _get_col(
+                    raw,
+                    cols_map,
+                    "Spread notation-Leg 1",
+                    "Spread unit of measure-Leg 1",
+                    "Spread unit of measure",
+                )[mask]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .values
+            ),
+            "other_pmt": _to_numeric_clean(pmt_amt_s).values,
+            "other_pmt_type": pmt_type_s.values,
+            "other_pmt_ccy": pmt_ccy_s.values,
+            "upi": _get_col(raw, cols_map, "Unique Product Identifier")[mask].values,
+            "report_date": np.full(n_rows, report_dt, dtype="object"),
+        }
+    )
+    if pd.notna(pmt_orig_multi).any():
+        sub[f"{RAW_EXTRA_PREFIX}Other payment (Original Multi-Leg)"] = pmt_orig_multi
+    for orig_col in raw.columns:
+        col_clean = orig_col.strip()
+        if col_clean.lower() in CORE_NATIVE_CSV_COLS_LOWER:
+            continue
+        extra_key = f"{RAW_EXTRA_PREFIX}{col_clean}"
+        if extra_key in sub.columns:
+            continue
+        vals = raw[orig_col][mask].astype("object").map(
+            lambda v: (v.strip() or None) if isinstance(v, str) else None
+        )
+        sub[extra_key] = vals.values
+    return sub
+
+
 def _load_raw_cds_frames(paths: list[Path]) -> pd.DataFrame:
     """Read DTCC CSVs, apply Single-Name CDS instrument filtering, and return normalized raw rows."""
     frames: list[pd.DataFrame] = []
-
     for path in paths:
-        try:
-            raw = pd.read_csv(path, dtype=str, low_memory=False)
-        except Exception as exc:
-            print(f"[warn] Skipping unreadable CSV {path.name}: {exc}")
-            continue
-        if raw.empty:
-            continue
-
-        cols_map = {c.strip().lower(): c for c in raw.columns}
-
-        # Filter to Single-Name CDS instruments (allow empty UPI FISN for synthetic test fixtures)
-        upi_fisn = _get_col(raw, cols_map, "UPI FISN").fillna("").astype(str).str.strip()
-        is_sn_cds = (upi_fisn == "") | upi_fisn.str.contains(CDS_SN_FISN_RE, na=False)
-
-        custom_basket = (
-            _get_col(raw, cols_map, "Custom basket indicator").fillna("").astype(str).str.strip().str.lower()
-            == "true"
-        )
-        post_priced = (
-            _get_col(raw, cols_map, "Post-priced swap indicator").fillna("").astype(str).str.strip().str.lower()
-            == "true"
-        )
-        id_src_bad = (
-            _get_col(raw, cols_map, "Underlier ID source-Leg 1")
-            .fillna("")
-            .astype(str)
-            .str.contains(r"INDEX|BASKET", case=False, na=False)
-        )
-        pkg_dummy = (
-            _get_col(raw, cols_map, "Package transaction price")
-            .fillna("")
-            .astype(str)
-            .str.strip()
-            .isin(DUMMY_PACKAGE_PRICES)
-        )
-
-        mask = (is_sn_cds & (~custom_basket) & (~post_priced) & (~id_src_bad) & (~pkg_dummy)).values
-        if not mask.any():
-            continue
-
-        report_dt = _extract_report_date(path)
-        n_rows = int(mask.sum())
-
-        pmt_amt_s, pmt_type_s, pmt_ccy_s, pmt_orig_multi = _extract_single_ufro_payment(
-            _get_col(raw, cols_map, "Other payment amount")[mask],
-            _get_col(raw, cols_map, "Other payment type")[mask],
-            _get_col(raw, cols_map, "Other payment currency")[mask],
-        )
-
-        sub = pd.DataFrame(
-            {
-                "asset_name": _get_col(raw, cols_map, "Underlying Asset Name")[mask].astype("object").values,
-                "upi_underlier": _get_col(raw, cols_map, "UPI Underlier Name")[mask].astype("object").values,
-                "underlier_id": _get_col(raw, cols_map, "Underlier ID-Leg 1")[mask].astype("object").values,
-                "ref_entity": _get_col(raw, cols_map, "UPI Reference Entity")[mask].astype("object").values,
-                "product_name": _get_col(raw, cols_map, "Product name")[mask].astype("object").values,
-                "is_sub": upi_fisn[mask].str.contains(SUB_FISN_RE, na=False).values,
-                "dissem_id": _get_col(raw, cols_map, "Dissemination Identifier")[mask].astype("object").values,
-                "orig_id": _get_col(raw, cols_map, "Original Dissemination Identifier")[mask].astype("object").values,
-                "action": (
-                    _get_col(raw, cols_map, "Action type")[mask]
-                    .fillna("")
-                    .astype(str)
-                    .str.strip()
-                    .str.upper()
-                    .values
-                ),
-                "event_type": (
-                    _get_col(raw, cols_map, "Event type")[mask]
-                    .fillna("")
-                    .astype(str)
-                    .str.strip()
-                    .str.upper()
-                    .values
-                ),
-                "event_ts": pd.to_datetime(
-                    _get_col(raw, cols_map, "Event timestamp")[mask], errors="coerce", utc=True
-                ).values,
-                "exec_ts": pd.to_datetime(
-                    _get_col(raw, cols_map, "Execution Timestamp")[mask], errors="coerce", utc=True
-                ).values,
-                "exp_dt": pd.to_datetime(
-                    _get_col(raw, cols_map, "Expiration Date")[mask], errors="coerce", utc=True
-                ).values,
-                "eff_dt": pd.to_datetime(
-                    _get_col(raw, cols_map, "Effective Date")[mask], errors="coerce", utc=True
-                ).values,
-                "notional_raw": _get_col(raw, cols_map, "Notional amount-Leg 1")[mask].values,
-                "notional_ccy": (
-                    _get_col(raw, cols_map, "Notional currency-Leg 1")[mask]
-                    .fillna("")
-                    .astype(str)
-                    .str.strip()
-                    .str.upper()
-                    .values
-                ),
-                "coupon_bps": normalize_coupon_bps(_get_col(raw, cols_map, "Fixed rate-Leg 1")[mask]).values,
-                "price": _to_numeric_clean(_get_col(raw, cols_map, "Price")[mask]).values,
-                "price_unit": (
-                    _get_col(raw, cols_map, "Price unit of measure", "Price notation")[mask]
-                    .fillna("")
-                    .astype(str)
-                    .str.strip()
-                    .values
-                ),
-                "spread_raw": _to_numeric_clean(_get_col(raw, cols_map, "Spread-Leg 1")[mask]).values,
-                "spread_unit": (
-                    _get_col(
-                        raw,
-                        cols_map,
-                        "Spread notation-Leg 1",
-                        "Spread unit of measure-Leg 1",
-                        "Spread unit of measure",
-                    )[mask]
-                    .fillna("")
-                    .astype(str)
-                    .str.strip()
-                    .values
-                ),
-                "other_pmt": _to_numeric_clean(pmt_amt_s).values,
-                "other_pmt_type": pmt_type_s.values,
-                "other_pmt_ccy": pmt_ccy_s.values,
-                "upi": _get_col(raw, cols_map, "Unique Product Identifier")[mask].values,
-                "report_date": np.full(n_rows, report_dt, dtype="object"),
-            }
-        )
-        if pd.notna(pmt_orig_multi).any():
-            sub[f"{RAW_EXTRA_PREFIX}Other payment (Original Multi-Leg)"] = pmt_orig_multi
-        for orig_col in raw.columns:
-            col_clean = orig_col.strip()
-            if col_clean.lower() in CORE_NATIVE_CSV_COLS_LOWER:
-                continue
-            extra_key = f"{RAW_EXTRA_PREFIX}{col_clean}"
-            if extra_key in sub.columns:
-                continue
-            vals = raw[orig_col][mask].astype("object").map(
-                lambda v: (v.strip() or None) if isinstance(v, str) else None
-            )
-            sub[extra_key] = vals.values
-        frames.append(sub)
-
+        sub = _parse_single_cds_csv(path, report_dt=_extract_report_date(path), source_label=path.name)
+        if not sub.empty:
+            frames.append(sub)
     if not frames:
         return pd.DataFrame(columns=ARCHIVE_RAW_COLS)
     return pd.concat(frames, ignore_index=True)
@@ -3405,9 +3990,21 @@ def parse_all_cds_csvs(
     ice_priors: dict[tuple[str, bool], tuple] | None = None,
     fx_rates_to_usd: dict[str, float] | None = None,
     ice_archive_parquet: Path | None = None,
+    extra_raw_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Parse DTCC SEC Cumulative CDS CSV files, optionally merging with an existing Parquet archive."""
-    new_raw = _load_raw_cds_frames(paths) if paths else pd.DataFrame(columns=ARCHIVE_RAW_COLS)
+    new_parts: list[pd.DataFrame] = []
+    if paths:
+        loaded = _load_raw_cds_frames(paths)
+        if not loaded.empty:
+            new_parts.append(loaded)
+    if extra_raw_df is not None and not extra_raw_df.empty:
+        er_clean = extra_raw_df[[c for c in extra_raw_df.columns if c not in ("slice_date", "slice_seq")]].copy()
+        for col in ARCHIVE_RAW_COLS:
+            if col not in er_clean.columns:
+                er_clean[col] = False if col == "is_sub" else np.nan
+        new_parts.append(er_clean)
+    new_raw = pd.concat(new_parts, ignore_index=True) if new_parts else pd.DataFrame(columns=ARCHIVE_RAW_COLS)
 
     parts: list[pd.DataFrame] = []
     if existing_archive is not None and not existing_archive.empty:
@@ -3437,6 +4034,107 @@ def parse_all_cds_csvs(
         fx_rates_to_usd=fx_rates_to_usd,
         ice_archive_parquet=ice_archive_parquet,
     )
+
+
+def overlay_slices_fast(
+    existing_archive: pd.DataFrame | None,
+    slice_df: pd.DataFrame | None,
+    risk_free_rate: float = 0.042,
+    recovery: float = 0.40,
+    ice_priors: dict[tuple[str, bool], tuple] | None = None,
+    fx_rates_to_usd: dict[str, float] | None = None,
+    ice_archive_parquet: Path | None = None,
+) -> pd.DataFrame:
+    """Overlay intraday slices onto a solved rolling archive by re-solving only active issuers & recent 35d."""
+    if slice_df is None or slice_df.empty:
+        return existing_archive if existing_archive is not None else pd.DataFrame()
+
+    solved_cols = {"par_spread_bps", "issuer", "pricing_source"}
+    if existing_archive is None or existing_archive.empty or not solved_cols.issubset(existing_archive.columns):
+        return parse_all_cds_csvs(
+            [],
+            risk_free_rate=risk_free_rate,
+            recovery=recovery,
+            existing_archive=existing_archive,
+            ice_priors=ice_priors,
+            fx_rates_to_usd=fx_rates_to_usd,
+            ice_archive_parquet=ice_archive_parquet,
+            extra_raw_df=slice_df,
+        )
+
+    raw_slices = slice_df[[c for c in slice_df.columns if c not in ("slice_date", "slice_seq")]].copy()
+    for col in ARCHIVE_RAW_COLS:
+        if col not in raw_slices.columns:
+            raw_slices[col] = False if col == "is_sub" else np.nan
+    raw_slices["exec_ts"] = pd.to_datetime(raw_slices["exec_ts"], utc=True, errors="coerce")
+
+    slice_ids = set(raw_slices["dissem_id"].dropna().astype(str).str.strip()) | set(
+        raw_slices["orig_id"].dropna().astype(str).str.strip()
+    )
+    slice_ids.discard("")
+
+    arch_exec = pd.to_datetime(existing_archive["exec_ts"], utc=True, errors="coerce")
+    min_slice_ts = raw_slices["exec_ts"].dropna().min()
+    if pd.isna(min_slice_ts):
+        min_slice_ts = arch_exec.dropna().max()
+    cutoff_ts = (min_slice_ts - pd.Timedelta(days=35)) if pd.notna(min_slice_ts) else None
+
+    recent_mask = (arch_exec >= cutoff_ts).fillna(False).to_numpy(dtype=bool) if cutoff_ts is not None else np.zeros(len(existing_archive), dtype=bool)
+    id_match_mask = existing_archive["dissem_id"].fillna("").astype(str).str.strip().isin(slice_ids).to_numpy(dtype=bool)
+
+    # Compact 1-row-per-unique-ID seed so Pass-2 cross-CSV ID/UPI rescue sees the full archive
+    seed_cols = [c for c in ("asset_name", "upi_underlier", "underlier_id", "ref_entity", "product_name", "upi", "is_sub") if c in existing_archive.columns]
+    seed_base = existing_archive[seed_cols].copy()
+    if "issuer" in existing_archive.columns:
+        seed_base["_prev_issuer"] = existing_archive["issuer"]
+    seed_parts: list[pd.DataFrame] = []
+    if "underlier_id" in seed_base.columns:
+        non_empty_uid = seed_base["underlier_id"].fillna("").astype(str).str.strip() != ""
+        seed_parts.append(seed_base.loc[non_empty_uid].drop_duplicates(subset=["underlier_id"], keep="last"))
+    if "upi" in seed_base.columns:
+        non_empty_upi = seed_base["upi"].fillna("").astype(str).str.strip() != ""
+        seed_parts.append(seed_base.loc[non_empty_upi].drop_duplicates(subset=["upi"], keep="last"))
+    if (recent_mask | id_match_mask).any():
+        seed_parts.append(seed_base.loc[recent_mask | id_match_mask])
+
+    res_in = pd.concat([*seed_parts, raw_slices], ignore_index=True) if seed_parts else raw_slices.copy()
+    for col in ("asset_name", "upi_underlier", "underlier_id", "ref_entity", "product_name"):
+        if col not in res_in.columns:
+            res_in[col] = ""
+    if "is_sub" not in res_in.columns:
+        res_in["is_sub"] = False
+    res_in["is_sub"] = res_in["is_sub"].fillna(False).astype(bool)
+    res_tag = np.zeros(len(res_in), dtype=bool)
+    res_tag[len(res_in) - len(raw_slices) :] = True
+    res_in["_is_slice_row"] = res_tag
+    resolved_all = _resolve_issuers_two_pass(res_in)
+    resolved_slices = resolved_all.loc[resolved_all["_is_slice_row"].astype(bool)]
+    active_entity_keys = {_norm_entity_key(str(nm)) for nm in resolved_slices["issuer"].dropna().tolist()}
+    active_entity_keys.discard("")
+
+    arch_eks = existing_archive["issuer"].map(lambda v: _norm_entity_key(str(v)) if pd.notna(v) else "")
+    active_arch_mask = arch_eks.isin(active_entity_keys).to_numpy(dtype=bool) | id_match_mask | recent_mask
+
+    untouched_df = existing_archive.loc[~active_arch_mask].copy()
+    active_arch_df = existing_archive.loc[active_arch_mask].copy()
+
+    solved_active = parse_all_cds_csvs(
+        [],
+        risk_free_rate=risk_free_rate,
+        recovery=recovery,
+        existing_archive=active_arch_df,
+        ice_priors=ice_priors,
+        fx_rates_to_usd=fx_rates_to_usd,
+        ice_archive_parquet=ice_archive_parquet,
+        extra_raw_df=raw_slices,
+    )
+    if untouched_df.empty:
+        return solved_active
+
+    combined = pd.concat([untouched_df, solved_active], ignore_index=True)
+    if "fx_rates_to_usd" in solved_active.attrs:
+        combined.attrs["fx_rates_to_usd"] = solved_active.attrs["fx_rates_to_usd"]
+    return combined
 
 
 def _valid_export_mask(df: pd.DataFrame) -> pd.Series:
@@ -3550,6 +4248,7 @@ def export_dashboard_json(
             "files_processed": int(files_processed),
             "slice_date": s_meta.get("slice_date"),
             "slice_count": int(s_meta.get("slice_count") or 0),
+            "slice_validation": s_meta.get("validation"),
             "core_issuers": sorted(AI_WATCHLIST.keys()),
             "tenors": TENOR_ORDER,
             "sources": SOURCE_ORDER,
@@ -3782,6 +4481,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Fast intraday refresh: reuse existing --archive-parquet without downloading new cumulative reports or mutating the archive",
     )
+    parser.add_argument(
+        "--slices-parquet",
+        type=Path,
+        default=None,
+        help="Optional persistent Parquet store for today's intraday DTCC slices",
+    )
+    parser.add_argument(
+        "--slice-state-json",
+        type=Path,
+        default=None,
+        help="Optional persistent JSON state/validation file for intraday DTCC slice sync",
+    )
+    parser.add_argument(
+        "--slice-trigger",
+        default="auto",
+        choices=["auto", "manual", "schedule", "eod"],
+        help="Trigger label recorded in slice_state.json (default: auto)",
+    )
+    parser.add_argument(
+        "--slice-time-budget",
+        type=float,
+        default=120.0,
+        help="Soft wall-clock budget in seconds for intraday slice sync (default: 120)",
+    )
+    parser.add_argument(
+        "--include-today-eod",
+        action="store_true",
+        help="Include offset=0 (today's date) when fetching DTCC cumulative EOD reports",
+    )
+    parser.add_argument(
+        "--eod-retry-seconds",
+        type=int,
+        default=0,
+        help="Optional retry window when today's 7:15 PM ET cumulative report is not yet posted",
+    )
     parser.add_argument("--skip-download", action="store_true", help="Only parse already-cached CSV files")
     parser.add_argument("--risk-free-rate", type=float, default=0.042, help="Flat risk-free rate (default: 0.042)")
     parser.add_argument("--recovery", type=float, default=0.40, help="Assumed recovery rate (default: 0.40)")
@@ -3822,7 +4556,12 @@ def main(argv: list[str] | None = None) -> int:
             csv_dir = args.cache_dir / "csvs"
             csv_files = _filter_csvs_by_window(list(csv_dir.glob("*.csv")), args.days_back, get_eastern_today())
         else:
-            csv_files = download_dtcc_reports(args.cache_dir, days_back=args.days_back)
+            csv_files = download_dtcc_reports(
+                args.cache_dir,
+                days_back=args.days_back,
+                include_today=args.include_today_eod,
+                today_retry_seconds=args.eod_retry_seconds,
+            )
 
         if not csv_files and (existing_archive is None or existing_archive.empty) and not use_slices:
             print("Error: no CSV files available to parse and no existing archive.", file=sys.stderr)
@@ -3848,23 +4587,88 @@ def main(argv: list[str] | None = None) -> int:
             arch_mb = args.archive_parquet.stat().st_size / (1024.0 * 1024.0)
             print(f"Updated rolling archive: {len(arch_valid):,} rows -> {args.archive_parquet} ({arch_mb:.2f} MB)")
 
-    slice_meta = {"slice_date": None, "slice_count": 0}
-    if use_slices:
-        if args.skip_download:
-            slice_csvs, slice_meta = _collect_cached_slices(args.cache_dir)
+    archive_max_rdate = _archive_max_report_date(base_df)
+    if not run_slices_only:
+        erased = erase_superseded_slices(
+            args.slices_parquet,
+            args.slice_state_json,
+            args.cache_dir,
+            archive_max_rdate,
+        )
+        if erased > 0:
+            print(f"Erased {erased} superseded slice day(s) <= {archive_max_rdate}.")
+
+    today_et = get_eastern_today()
+    slice_meta: dict = {"slice_date": None, "slice_count": 0}
+    if args.slice_trigger == "eod":
+        # On 7:30 PM ET EOD rollover:
+        # - If today's cumulative report landed, leave slices erased (pure EOD).
+        # - If DTCC was delayed, retain today_slices.parquet overlaid so live prints do not vanish.
+        today_covered = archive_max_rdate is not None and today_et.isoformat() <= archive_max_rdate
+        if not today_covered and args.slices_parquet is not None and args.slices_parquet.exists():
+            slice_df, slice_meta = load_cached_slice_dataset(args.slices_parquet, args.slice_state_json)
+            if not slice_df.empty:
+                final_df = overlay_slices_fast(
+                    existing_archive=base_df,
+                    slice_df=slice_df,
+                    risk_free_rate=args.risk_free_rate,
+                    recovery=args.recovery,
+                    fx_rates_to_usd=fx_rates,
+                    ice_archive_parquet=args.ice_archive_parquet,
+                )
+            else:
+                final_df = base_df
         else:
-            slice_csvs, slice_meta = download_dtcc_slices(args.cache_dir)
-        if slice_csvs:
-            final_df = parse_all_cds_csvs(
-                slice_csvs,
+            final_df = base_df
+            if args.slice_state_json is not None or args.slices_parquet is not None:
+                _sdf, slice_meta = load_cached_slice_dataset(args.slices_parquet, args.slice_state_json)
+    elif use_slices:
+        if args.skip_download and (args.slices_parquet is None or not args.slices_parquet.exists()):
+            slice_csvs, slice_meta = _collect_cached_slices(args.cache_dir)
+            if slice_csvs:
+                final_df = parse_all_cds_csvs(
+                    slice_csvs,
+                    risk_free_rate=args.risk_free_rate,
+                    recovery=args.recovery,
+                    existing_archive=base_df,
+                    fx_rates_to_usd=fx_rates,
+                    ice_archive_parquet=args.ice_archive_parquet,
+                )
+            else:
+                final_df = base_df
+        elif args.skip_download:
+            erase_superseded_slices(
+                args.slices_parquet,
+                args.slice_state_json,
+                args.cache_dir,
+                archive_max_rdate,
+            )
+            slice_df, slice_meta = load_cached_slice_dataset(args.slices_parquet, args.slice_state_json)
+            final_df = overlay_slices_fast(
+                existing_archive=base_df,
+                slice_df=slice_df,
                 risk_free_rate=args.risk_free_rate,
                 recovery=args.recovery,
-                existing_archive=base_df,
                 fx_rates_to_usd=fx_rates,
                 ice_archive_parquet=args.ice_archive_parquet,
             )
         else:
-            final_df = base_df
+            slice_df, slice_meta = sync_intraday_slices(
+                cache_dir=args.cache_dir,
+                slices_parquet=args.slices_parquet,
+                slice_state_json=args.slice_state_json,
+                archive_max_report_date=archive_max_rdate,
+                time_budget_sec=args.slice_time_budget,
+                trigger=args.slice_trigger,
+            )
+            final_df = overlay_slices_fast(
+                existing_archive=base_df,
+                slice_df=slice_df,
+                risk_free_rate=args.risk_free_rate,
+                recovery=args.recovery,
+                fx_rates_to_usd=fx_rates,
+                ice_archive_parquet=args.ice_archive_parquet,
+            )
     else:
         final_df = base_df
 

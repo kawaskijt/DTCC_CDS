@@ -3527,3 +3527,335 @@ def test_multi_sovereign_global_bd_and_spinoff_and_ticker_resolution(tmp_path: P
         == "insurance"
     )
 
+
+def _make_slice_zip_bytes(csv_name: str, rows: list[dict]) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(csv_name, pd.DataFrame(rows).to_csv(index=False))
+    return buf.getvalue()
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, content: bytes = b""):
+        self.status_code = status_code
+        self.content = content
+
+
+class _FakeSliceSession:
+    def __init__(self, payloads: dict[str, bytes], failures: dict[str, int] | None = None):
+        self.payloads = payloads
+        self.failures = failures or {}
+        self.requested_urls: list[str] = []
+
+    def get(self, url: str, timeout=None):
+        self.requested_urls.append(url)
+        if url in self.failures:
+            return _FakeResponse(self.failures[url], b"")
+        if url in self.payloads:
+            return _FakeResponse(200, self.payloads[url])
+        return _FakeResponse(404, b"")
+
+
+def _slice_row(dissem_id: str, issuer: str, spread: str = "0.012", ts: str = "2026-12-18T14:00:00Z", action: str = "NEWT", orig_id: str = "") -> dict:
+    return {
+        "Underlying Asset Name": issuer,
+        "UPI FISN": "NA/CDS Corp SN Sr",
+        "Dissemination Identifier": dissem_id,
+        "Original Dissemination Identifier": orig_id,
+        "Action type": action,
+        "Event type": "TRAD",
+        "Event timestamp": ts,
+        "Execution Timestamp": ts,
+        "Expiration Date": "2031-12-20T00:00:00Z",
+        "Notional amount-Leg 1": "2,000,000",
+        "Notional currency-Leg 1": "USD",
+        "Fixed rate-Leg 1": "0.01",
+        "Spread-Leg 1": spread,
+        "Spread notation-Leg 1": "3",
+    }
+
+
+def test_newest_first_backward_slice_sync_and_incremental_append(tmp_path: Path):
+    """sync_intraday_slices discovers newest seq, pulls backwards, and appends only new slices on subsequent runs."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from build_data import SLICE_API_FMT, sync_intraday_slices
+
+    cache_dir = tmp_path / "cache"
+    slices_pq = tmp_path / "today_slices.parquet"
+    state_json = tmp_path / "slice_state.json"
+    now_et = datetime(2026, 12, 18, 12, 0, tzinfo=ZoneInfo("America/New_York"))
+
+    def _url(seq: int) -> str:
+        return SLICE_API_FMT.format(y=2026, m=12, d=18, seq=seq)
+
+    # First sync: slices 1..5 (slice 3 has 2 rows; slice 4 is index-only -> 0 CDS rows)
+    payloads = {
+        _url(1): _make_slice_zip_bytes("s1.csv", [_slice_row("S1", "Alpha Corp")]),
+        _url(2): _make_slice_zip_bytes("s2.csv", [_slice_row("S2", "Beta Corp")]),
+        _url(3): _make_slice_zip_bytes("s3.csv", [_slice_row("S3A", "Gamma Corp"), _slice_row("S3B", "Delta Corp")]),
+        _url(4): _make_slice_zip_bytes("s4.csv", [{"UPI FISN": "NA/Cr Sw Idx", "Dissemination Identifier": "IDX1"}]),
+        _url(5): _make_slice_zip_bytes("s5.csv", [_slice_row("S5", "Epsilon Corp")]),
+    }
+    sess1 = _FakeSliceSession(payloads)
+    df1, meta1 = sync_intraday_slices(
+        cache_dir=cache_dir,
+        slices_parquet=slices_pq,
+        slice_state_json=state_json,
+        archive_max_report_date="2026-12-17",
+        now_et=now_et,
+        max_workers=1,
+        trigger="manual",
+        session=sess1,
+    )
+    assert meta1["slice_date"] == "2026-12-18"
+    assert meta1["slice_count"] == 5
+    assert meta1["new_slices_pulled"] == 5
+    assert meta1["data_changed"] is True
+    assert meta1["validation"]["complete"] is True
+    assert meta1["validation"]["status"] == "ok"
+    assert meta1["validation"]["latest_contiguous_seq"] == 5
+    assert set(df1["dissem_id"]) == {"S1", "S2", "S3A", "S3B", "S5"}
+
+    # Verify backward pull order for non-probed interior slices
+    pulled_seqs = [int(u.rsplit("_", 1)[1].split(".")[0]) for u in sess1.requested_urls]
+    interior = [s for s in pulled_seqs if s in (2, 3, 4)]
+    assert interior.index(4) < interior.index(3) < interior.index(2)
+
+    # Second sync: add slices 6..8 -> must NOT re-fetch 1..5
+    payloads[_url(6)] = _make_slice_zip_bytes("s6.csv", [_slice_row("S6", "Zeta Corp")])
+    payloads[_url(7)] = _make_slice_zip_bytes("s7.csv", [_slice_row("S7", "Eta Corp")])
+    payloads[_url(8)] = _make_slice_zip_bytes("s8.csv", [_slice_row("S8", "Theta Corp")])
+    sess2 = _FakeSliceSession(payloads)
+    df2, meta2 = sync_intraday_slices(
+        cache_dir=cache_dir,
+        slices_parquet=slices_pq,
+        slice_state_json=state_json,
+        archive_max_report_date="2026-12-17",
+        now_et=now_et,
+        max_workers=1,
+        trigger="schedule",
+        session=sess2,
+    )
+    sess2_seqs = {int(u.rsplit("_", 1)[1].split(".")[0]) for u in sess2.requested_urls}
+    assert sess2_seqs.isdisjoint({1, 2, 3, 4, 5})
+    assert meta2["new_slices_pulled"] == 3
+    assert meta2["slice_count"] == 8
+    assert meta2["data_changed"] is True
+    assert meta2["validation"]["latest_contiguous_seq"] == 8
+    assert len(df2) == 8
+    assert set(df2["dissem_id"]) == {"S1", "S2", "S3A", "S3B", "S5", "S6", "S7", "S8"}
+
+    # Third sync: 0 new slices -> data_changed is False
+    sess3 = _FakeSliceSession(payloads)
+    _df3, meta3 = sync_intraday_slices(
+        cache_dir=cache_dir,
+        slices_parquet=slices_pq,
+        slice_state_json=state_json,
+        archive_max_report_date="2026-12-17",
+        now_et=now_et,
+        max_workers=1,
+        trigger="schedule",
+        session=sess3,
+    )
+    assert meta3["new_slices_pulled"] == 0
+    assert meta3["data_changed"] is False
+    assert meta3["validation"]["complete"] is True
+
+
+def test_slice_gap_validation_flag_and_auto_backfill(tmp_path: Path):
+    """Missing/timed-out slices raise gap_detected/partial_timeout flags and self-heal on next sync."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from build_data import SLICE_API_FMT, sync_intraday_slices
+
+    cache_dir = tmp_path / "cache"
+    slices_pq = tmp_path / "today_slices.parquet"
+    state_json = tmp_path / "slice_state.json"
+    now_et = datetime(2026, 12, 18, 13, 0, tzinfo=ZoneInfo("America/New_York"))
+
+    def _url(seq: int) -> str:
+        return SLICE_API_FMT.format(y=2026, m=12, d=18, seq=seq)
+
+    payloads = {
+        _url(i): _make_slice_zip_bytes(f"s{i}.csv", [_slice_row(f"G{i}", "Acme Corp")])
+        for i in range(1, 6)
+    }
+    # Slice #3 returns HTTP 503
+    sess_gap = _FakeSliceSession(payloads, failures={_url(3): 503})
+    df_gap, meta_gap = sync_intraday_slices(
+        cache_dir=cache_dir,
+        slices_parquet=slices_pq,
+        slice_state_json=state_json,
+        archive_max_report_date="2026-12-17",
+        now_et=now_et,
+        max_workers=2,
+        trigger="manual",
+        session=sess_gap,
+    )
+    assert meta_gap["validation"]["complete"] is False
+    assert meta_gap["validation"]["status"] == "gap_detected"
+    assert meta_gap["validation"]["missing_seqs"] == [3]
+    assert meta_gap["validation"]["latest_contiguous_seq"] == 2
+    assert set(df_gap["dissem_id"]) == {"G1", "G2", "G4", "G5"}
+
+    # Export dashboard JSON and verify slice_validation is surfaced
+    parsed = parse_all_cds_csvs([], extra_raw_df=df_gap, ice_priors={})
+    out_json = tmp_path / "cds_data.json"
+    payload = export_dashboard_json(parsed, out_json=out_json, days_back=14, files_processed=0, slice_meta=meta_gap)
+    assert payload["meta"]["slice_validation"]["status"] == "gap_detected"
+    assert payload["meta"]["slice_validation"]["missing_seqs"] == [3]
+
+    # Time-budget expiry sets timed_out=True and status='partial_timeout'
+    _df_to, meta_to = sync_intraday_slices(
+        cache_dir=cache_dir,
+        slices_parquet=slices_pq,
+        slice_state_json=state_json,
+        archive_max_report_date="2026-12-17",
+        now_et=now_et,
+        max_workers=2,
+        time_budget_sec=0.0,
+        trigger="manual",
+        session=_FakeSliceSession(payloads),
+    )
+    assert meta_to["validation"]["timed_out"] is True
+    assert meta_to["validation"]["status"] == "partial_timeout"
+
+    # Next healthy sync backfills slice #3 and restores complete=True / status='ok'
+    df_healed, meta_healed = sync_intraday_slices(
+        cache_dir=cache_dir,
+        slices_parquet=slices_pq,
+        slice_state_json=state_json,
+        archive_max_report_date="2026-12-17",
+        now_et=now_et,
+        max_workers=2,
+        trigger="schedule",
+        session=_FakeSliceSession(payloads),
+    )
+    assert meta_healed["validation"]["complete"] is True
+    assert meta_healed["validation"]["status"] == "ok"
+    assert meta_healed["validation"]["missing_seqs"] == []
+    assert meta_healed["validation"]["latest_contiguous_seq"] == 5
+    assert set(df_healed["dissem_id"]) == {"G1", "G2", "G3", "G4", "G5"}
+
+
+def test_eod_730pm_cumulative_rollover_erases_todays_slices(tmp_path: Path):
+    """7:30 PM ET EOD rollover erases today's slices once the cumulative report lands, and retains them if delayed."""
+    from build_data import erase_superseded_slices
+
+    cache_dir = tmp_path / "cache"
+    csv_dir = cache_dir / "csvs"
+    zip_dir = cache_dir / "zips"
+    slice_day_dir = cache_dir / "slices" / "2026_12_18"
+    csv_dir.mkdir(parents=True)
+    zip_dir.mkdir(parents=True)
+    slice_day_dir.mkdir(parents=True)
+    (slice_day_dir / "SEC_SLICE_CREDITS_2026_12_18_1.csv").write_text("a\n", encoding="utf-8")
+
+    # Seed EOD archive through 2026-12-17
+    arch_path = tmp_path / "dtcc_cds_archive.parquet"
+    day17_csv = csv_dir / "SEC_CUMULATIVE_CREDITS_2026_12_17.csv"
+    pd.DataFrame([_slice_row("EOD17", "Old Corp", ts="2026-12-17T15:00:00Z")]).to_csv(day17_csv, index=False)
+    parse_all_cds_csvs([day17_csv], ice_priors={}).to_parquet(arch_path, index=False)
+
+    # Seed today_slices.parquet + slice_state.json for 2026-12-18
+    slices_pq = tmp_path / "today_slices.parquet"
+    state_json = tmp_path / "slice_state.json"
+    from build_data import _parse_single_cds_csv
+
+    s_df = _parse_single_cds_csv(
+        pd.io.common.StringIO(pd.DataFrame([_slice_row("SL18", "Slice Only Corp")]).to_csv(index=False)),
+        report_dt="2026-12-18",
+    )
+    s_df["slice_date"] = "2026-12-18"
+    s_df["slice_seq"] = 1
+    s_df.to_parquet(slices_pq, index=False)
+    state_json.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "active_date": "2026-12-18",
+                "slice_count": 1,
+                "days": {
+                    "2026-12-18": {
+                        "fetched_seqs": [1],
+                        "max_seen_seq": 1,
+                        "latest_contiguous_seq": 1,
+                        "total_fetched": 1,
+                        "missing_seqs": [],
+                        "complete": True,
+                        "timed_out": False,
+                        "status": "ok",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Safety check: when max_completed_date is still 2026-12-17, 2026-12-18 slices MUST be retained
+    erase_superseded_slices(slices_pq, state_json, cache_dir, "2026-12-17")
+    assert len(pd.read_parquet(slices_pq)) == 1
+    assert slice_day_dir.exists()
+
+    # Now 2026-12-18 cumulative report arrives -> run erase_superseded_slices with 2026-12-18
+    day18_csv = csv_dir / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    pd.DataFrame([_slice_row("CUM18", "Cumulative Corp", ts="2026-12-18T16:00:00Z")]).to_csv(day18_csv, index=False)
+    merged = parse_all_cds_csvs([day18_csv], existing_archive=pd.read_parquet(arch_path), ice_priors={})
+    merged.to_parquet(arch_path, index=False)
+
+    erased = erase_superseded_slices(slices_pq, state_json, cache_dir, "2026-12-18")
+    assert erased >= 1
+    assert len(pd.read_parquet(slices_pq)) == 0
+    assert not slice_day_dir.exists()
+    reset_state = json.loads(state_json.read_text(encoding="utf-8"))
+    assert reset_state["days"] == {}
+    assert reset_state["validation"]["status"] == "none"
+    assert reset_state["slice_count"] == 0
+    assert {"EOD17", "CUM18"}.issubset(set(pd.read_parquet(arch_path)["dissem_id"]))
+
+
+def test_fast_active_issuer_slice_overlay_equivalence(tmp_path: Path):
+    """overlay_slices_fast matches full parse_all_cds_csvs across untouched, CORR, and CANC prints."""
+    from build_data import overlay_slices_fast, _parse_single_cds_csv
+
+    hist_csv = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_17.csv"
+    pd.DataFrame(
+        [
+            # Untouched old issuer (>35d ago)
+            _slice_row("OLD_UNTOUCHED", "Dormant Holdings", spread="0.0185", ts="2026-08-01T14:00:00Z"),
+            # Active issuer old print that will be corrected by slice CORR
+            _slice_row("ACT_OLD", "Active Corp", spread="0.0110", ts="2026-08-05T14:00:00Z"),
+            # Active issuer old print that will be cancelled by slice CANC
+            _slice_row("ACT_CANC", "Active Corp", spread="0.0115", ts="2026-08-06T14:00:00Z"),
+            # Recent print inside 35d window
+            _slice_row("RECENT_1", "Recent Corp", spread="0.0095", ts="2026-12-15T14:00:00Z"),
+        ]
+    ).to_csv(hist_csv, index=False)
+    archive = parse_all_cds_csvs([hist_csv], ice_priors={})
+
+    slice_csv_text = pd.DataFrame(
+        [
+            _slice_row("ACT_CORR", "Active Corp", spread="0.0125", ts="2026-12-18T14:00:00Z", action="CORR", orig_id="ACT_OLD"),
+            _slice_row("ACT_CANC_MSG", "Active Corp", spread="0.0115", ts="2026-12-18T14:01:00Z", action="CANC", orig_id="ACT_CANC"),
+            _slice_row("ACT_NEW", "Active Corp", spread="0.0130", ts="2026-12-18T14:02:00Z", action="NEWT"),
+        ]
+    ).to_csv(index=False)
+    slice_df = _parse_single_cds_csv(pd.io.common.StringIO(slice_csv_text), report_dt="2026-12-18")
+    slice_df["slice_date"] = "2026-12-18"
+    slice_df["slice_seq"] = 1
+
+    full = parse_all_cds_csvs([], existing_archive=archive, extra_raw_df=slice_df, ice_priors={})
+    fast = overlay_slices_fast(existing_archive=archive, slice_df=slice_df, ice_priors={})
+
+    assert set(fast["dissem_id"]) == set(full["dissem_id"]) == {"OLD_UNTOUCHED", "ACT_CORR", "ACT_NEW", "RECENT_1"}
+    f_idx = full.set_index("dissem_id").sort_index()
+    o_idx = fast.set_index("dissem_id").sort_index()
+    assert (f_idx["issuer"] == o_idx["issuer"]).all()
+    assert (f_idx["pricing_source"] == o_idx["pricing_source"]).all()
+    assert np.allclose(f_idx["par_spread_bps"].to_numpy(dtype=float), o_idx["par_spread_bps"].to_numpy(dtype=float))
+
+

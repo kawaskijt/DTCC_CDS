@@ -1,0 +1,351 @@
+name: Live Intraday DTCC Slice Sync
+
+on:
+  schedule:
+    # Top-of-hour Market-Extended (06:00-19:00 ET; gated in gate job for DST & Mon-Fri)
+    - cron: "0 10-23 * * 1-5"
+    # 19:00 EST Mon-Fri (UTC 00:00 Tue-Sat)
+    - cron: "0 0 * * 2-6"
+    # Half-hour Market-Extended (05:30-18:30 ET) + Overnight hourly (:30)
+    - cron: "30 * * * 1-5"
+    # Friday evening EST (20:30-23:30 EST -> UTC 00:30-04:30 Sat)
+    - cron: "30 0-4 * * 6"
+  workflow_dispatch:
+    inputs:
+      force_deploy:
+        description: "Force GitHub Pages redeploy even if 0 new DTCC slices were found"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+  pages: write
+  id-token: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.eval.outputs.should_run }}
+      trigger_kind: ${{ steps.eval.outputs.trigger_kind }}
+    steps:
+      - name: Evaluate schedule slot, DST window, and 10-minute manual refresh snooze
+        id: eval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_EXPR: ${{ github.event.schedule }}
+        run: |
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "Manual Refresh Live dispatch received."
+            # Cancel any overlapping queued/in-progress automatic schedule runs on live_slices.yml
+            for STATE in queued in_progress; do
+              IDS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/live_slices.yml/runs?event=schedule&status=${STATE}&per_page=10" --jq '.workflow_runs[].id' 2>/dev/null || true)
+              for RUN_ID in ${IDS}; do
+                if [ -n "${RUN_ID}" ]; then
+                  echo "Cancelling overlapping scheduled run ${RUN_ID} (${STATE})."
+                  gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/cancel" >/dev/null 2>&1 || true
+                fi
+              done
+            done
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "trigger_kind=manual" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Recover jitter-free intended slot timestamp in America/New_York
+          NOW_EPOCH=$(date +%s)
+          NOW_MIN=$(date +%-M)
+          case "${SCHEDULE_EXPR}" in
+            0\ *) EXPECTED_MIN=0 ;;
+            30\ *) EXPECTED_MIN=30 ;;
+            *)
+              echo "Unexpected schedule '${SCHEDULE_EXPR}'; skipping."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "trigger_kind=schedule" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          DELAY_MIN=$(( (NOW_MIN - EXPECTED_MIN + 60) % 60 ))
+          INTENDED_EPOCH=$(( NOW_EPOCH - DELAY_MIN * 60 ))
+          export NOW_EPOCH INTENDED_EPOCH
+
+          SLOT_DOW=$(TZ="America/New_York" date -d "@${INTENDED_EPOCH}" +%u)
+          SLOT_H=$(TZ="America/New_York" date -d "@${INTENDED_EPOCH}" +%-H)
+          SLOT_HM=$(TZ="America/New_York" date -d "@${INTENDED_EPOCH}" +%H%M)
+          echo "Schedule slot check: expr='${SCHEDULE_EXPR}', intended ET dow=${SLOT_DOW} hm=${SLOT_HM} (delay=${DELAY_MIN}m)"
+
+          # Must be weekday Mon-Fri ET (1..5)
+          if [ "${SLOT_DOW}" -lt 1 ] || [ "${SLOT_DOW}" -gt 5 ]; then
+            echo "Skipping weekend ET slot (dow=${SLOT_DOW})."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "trigger_kind=schedule" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Skip Mon 00:00 ET and Fri >= 19:30 ET
+          if [ "${SLOT_DOW}" -eq 1 ] && [ "${SLOT_H}" -eq 0 ] && [ "${EXPECTED_MIN}" -eq 0 ]; then
+            echo "Skipping Mon 00:00 ET."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "trigger_kind=schedule" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${SLOT_DOW}" -eq 5 ] && [ "${SLOT_HM}" -ge 1930 ]; then
+            echo "Skipping Friday evening post-close slot (${SLOT_HM} ET)."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "trigger_kind=schedule" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # 19:30 ET (7:30 PM ET) belongs exclusively to eod_cumulative.yml
+          if [ "${SLOT_HM}" = "1930" ]; then
+            echo "Skipping 19:30 ET slot (owned by eod_cumulative.yml)."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "trigger_kind=schedule" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Top-of-hour runs only during Market-Extended hours (06:00-19:00 ET)
+          if [ "${EXPECTED_MIN}" -eq 0 ]; then
+            if [ "${SLOT_H}" -lt 6 ] || [ "${SLOT_H}" -gt 19 ]; then
+              echo "Skipping top-of-hour overnight slot (${SLOT_HM} ET); overnight runs hourly at :30."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "trigger_kind=schedule" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # 10-minute snooze if a manual Refresh Live run is active or ran within 600s
+          SNOOZE=$(python3 - <<'EOF'
+          import json, os, subprocess, datetime
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          now_ep = int(os.environ["NOW_EPOCH"])
+          int_ep = int(os.environ["INTENDED_EPOCH"])
+          try:
+              out = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/actions/workflows/live_slices.yml/runs?event=workflow_dispatch&per_page=5"],
+                  text=True,
+              )
+              runs = json.loads(out).get("workflow_runs", [])
+          except Exception:
+              print("0")
+              raise SystemExit(0)
+
+          for r in runs:
+              if r.get("status") in ("queued", "in_progress"):
+                  print(f"1:active:{r.get('id')}")
+                  raise SystemExit(0)
+              for key in ("created_at", "updated_at"):
+                  ts = r.get(key)
+                  if not ts:
+                      continue
+                  ep = int(datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp())
+                  if abs(now_ep - ep) <= 600 or abs(int_ep - ep) <= 600:
+                      print(f"1:recent:{r.get('id')}:{key}={ts}")
+                      raise SystemExit(0)
+          print("0")
+          EOF
+          )
+          if [[ "${SNOOZE}" == 1:* ]]; then
+            echo "Snoozing scheduled run (${SNOOZE}) due to manual Refresh Live within 10 minutes."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "trigger_kind=schedule" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "trigger_kind=schedule" >> "$GITHUB_OUTPUT"
+
+  sync:
+    needs: gate
+    if: needs.gate.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dtcc-slice-data
+      cancel-in-progress: false
+    outputs:
+      should_deploy: ${{ steps.check_changes.outputs.should_deploy }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download rolling archive & slice state from GitHub Release data-archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p cache/archive cache/site_data
+          gh release download data-archive --pattern "dtcc_cds_archive.parquet" --dir cache/archive --clobber || true
+          gh release download data-archive --pattern "ice_settlements_archive.parquet" --dir cache/archive --clobber || true
+          gh release download data-archive --pattern "today_slices.parquet" --dir cache/archive --clobber || true
+          gh release download data-archive --pattern "slice_state.json" --dir cache/archive --clobber || true
+          gh release download data-archive --pattern "site_data.tar.gz" --dir cache/site_data --clobber || true
+
+      - name: Secondary 10-minute manual snooze check against slice_state.json
+        id: state_snooze
+        env:
+          TRIGGER_KIND: ${{ needs.gate.outputs.trigger_kind }}
+        run: |
+          if [ "${TRIGGER_KIND}" = "schedule" ] && [ -s cache/archive/slice_state.json ]; then
+            SKIP=$(python3 - <<'EOF'
+          import datetime, json, time
+          try:
+              st = json.load(open("cache/archive/slice_state.json", encoding="utf-8"))
+              ts = st.get("last_manual_completed_at")
+              if ts:
+                  ep = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+                  if time.time() - ep <= 600:
+                      print(f"1:{ts}")
+                      raise SystemExit(0)
+          except Exception:
+              pass
+          print("0")
+          EOF
+            )
+            if [[ "${SKIP}" == 1:* ]]; then
+              echo "Skipping scheduled slice sync; manual run completed within 10 min (${SKIP})."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Sync DTCC intraday slices (newest-first O(delta))
+        if: steps.state_snooze.outputs.skip != 'true'
+        env:
+          TRIGGER_KIND: ${{ needs.gate.outputs.trigger_kind }}
+        run: |
+          if [ -s cache/archive/dtcc_cds_archive.parquet ]; then
+            python scripts/build_data.py \
+              --slices-only \
+              --include-slices \
+              --cache-dir cache \
+              --archive-parquet cache/archive/dtcc_cds_archive.parquet \
+              --ice-archive-parquet cache/archive/ice_settlements_archive.parquet \
+              --slices-parquet cache/archive/today_slices.parquet \
+              --slice-state-json cache/archive/slice_state.json \
+              --slice-trigger "${TRIGGER_KIND}" \
+              --slice-time-budget 120 \
+              --out-json site/data/cds_data.json
+          else
+            echo "No dtcc_cds_archive.parquet found; falling back to initial 366d build."
+            python scripts/build_data.py \
+              --days-back 366 \
+              --include-slices \
+              --cache-dir cache \
+              --archive-parquet cache/archive/dtcc_cds_archive.parquet \
+              --ice-archive-parquet cache/archive/ice_settlements_archive.parquet \
+              --slices-parquet cache/archive/today_slices.parquet \
+              --slice-state-json cache/archive/slice_state.json \
+              --slice-trigger "${TRIGGER_KIND}" \
+              --slice-time-budget 120 \
+              --out-json site/data/cds_data.json
+          fi
+
+      - name: Check whether new slices arrived and publish slice state
+        id: check_changes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SKIP_SYNC: ${{ steps.state_snooze.outputs.skip }}
+          FORCE_DEPLOY: ${{ inputs.force_deploy }}
+        run: |
+          if [ "${SKIP_SYNC}" = "true" ]; then
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED=$(python3 - <<'EOF'
+          import json, os
+          try:
+              st = json.load(open("cache/archive/slice_state.json", encoding="utf-8"))
+              print("true" if st.get("data_changed") else "false")
+          except Exception:
+              print("true")
+          EOF
+          )
+          HAS_SITE_TAR="false"
+          if [ -s cache/site_data/site_data.tar.gz ]; then
+            HAS_SITE_TAR="true"
+          fi
+
+          if gh release view data-archive >/dev/null 2>&1; then
+            [ -f cache/archive/today_slices.parquet ] && gh release upload data-archive cache/archive/today_slices.parquet --clobber
+            [ -f cache/archive/slice_state.json ] && gh release upload data-archive cache/archive/slice_state.json --clobber
+          fi
+
+          if [ "${CHANGED}" = "true" ] || [ "${FORCE_DEPLOY}" = "true" ] || [ "${HAS_SITE_TAR}" != "true" ]; then
+            echo "Publishing updated site_data.tar.gz (data_changed=${CHANGED}, force_deploy=${FORCE_DEPLOY})."
+            tar -czf cache/archive/site_data.tar.gz -C site/data cds_data.json raw_prints.json
+            if gh release view data-archive >/dev/null 2>&1; then
+              gh release upload data-archive cache/archive/site_data.tar.gz --clobber
+            else
+              ASSETS="cache/archive/site_data.tar.gz"
+              [ -f cache/archive/dtcc_cds_archive.parquet ] && ASSETS="${ASSETS} cache/archive/dtcc_cds_archive.parquet"
+              [ -f cache/archive/today_slices.parquet ] && ASSETS="${ASSETS} cache/archive/today_slices.parquet"
+              [ -f cache/archive/slice_state.json ] && ASSETS="${ASSETS} cache/archive/slice_state.json"
+              gh release create data-archive \
+                --title "DTCC CDS Rolling Archive" \
+                --notes "Automated rolling archive of DTCC SEC single-name CDS prints, intraday slices, and ICE settlements." \
+                ${ASSETS}
+            fi
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "0 new slices on DTCC; skipping redundant GitHub Pages deployment."
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify generated dashboard dataset
+        if: steps.check_changes.outputs.should_deploy == 'true'
+        run: |
+          python3 -c "import json; d = json.load(open('site/data/cds_data.json')); assert d['meta']['total_prints'] > 0; sv = d['meta'].get('slice_validation') or {}; print('Verified prints:', d['meta']['total_prints'], 'slices:', d['meta'].get('slice_count', 0), 'status:', sv.get('status'), 'missing:', sv.get('missing_count', 0))"
+
+      - name: Stamp cache-busting asset versions
+        if: steps.check_changes.outputs.should_deploy == 'true'
+        run: |
+          python3 - <<'EOF'
+          import os, pathlib, re
+
+          sha = (os.environ.get("GITHUB_SHA") or "dev")[:8]
+          p = pathlib.Path("site/index.html")
+          html = p.read_text(encoding="utf-8")
+          updated = re.sub(
+              r'(href="styles\.css|src="app\.js)(?:\?v=[^"]*)?(")',
+              rf'\1?v={sha}\2',
+              html,
+          )
+          p.write_text(updated, encoding="utf-8")
+          print(f"Stamped site/index.html assets with ?v={sha}")
+          EOF
+
+      - name: Setup Pages
+        if: steps.check_changes.outputs.should_deploy == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        if: steps.check_changes.outputs.should_deploy == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: sync
+    if: needs.sync.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

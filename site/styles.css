@@ -361,6 +361,12 @@ input {
   margin-right: 0.4rem;
 }
 
+.live-slice-tag.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
 .layout {
   display: grid;
   grid-template-columns: 440px minmax(0, 1fr);

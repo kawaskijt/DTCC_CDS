@@ -1580,6 +1580,7 @@
   let tvMainChart = null;
   let tvTapeChart = null;
   let tvLastBarCount = 0;
+  let tvSyncCleanup = null;
 
   const el = (id) => document.getElementById(id);
 
@@ -2909,6 +2910,12 @@
   }
 
   function destroyTvCharts() {
+    if (typeof tvSyncCleanup === "function") {
+      try {
+        tvSyncCleanup();
+      } catch (_e) {}
+      tvSyncCleanup = null;
+    }
     if (tvMainChart) {
       tvMainChart.remove();
       tvMainChart = null;
@@ -2994,7 +3001,11 @@
   }
 
   function buildUniqueTimePoints(rows, tenorKey) {
-    const sorted = [...rows].sort((a, b) => a.ts - b.ts);
+    const sorted = [...rows].sort((a, b) => {
+      const ta = Number.isFinite(a._sharedTime) ? a._sharedTime : a.ts;
+      const tb = Number.isFinite(b._sharedTime) ? b._sharedTime : b.ts;
+      return ta - tb;
+    });
     const points = [];
     const metaByTime = new Map();
     let prev = -Infinity;
@@ -3002,7 +3013,7 @@
       const tInfo = classifyIssuerTheme(r.issuer);
       const v = tvMetricVal(r.spread, tenorKey, tInfo.recovery, r.effRec);
       if (v === null || !Number.isFinite(v) || v <= 0) continue;
-      let t = Math.floor(r.ts);
+      let t = Number.isFinite(r._sharedTime) ? r._sharedTime : Math.floor(r.ts);
       if (t <= prev) t = prev + 1;
       prev = t;
       points.push({ time: t, value: Number(v.toFixed(2)) });
@@ -3011,7 +3022,57 @@
     return { points, metaByTime };
   }
 
-  function createTvChartInstance(container, { isIntraday = false, scaleMode = "normal", showVol = false } = {}) {
+  function addInvisibleTimelineSeries(chart, times) {
+    if (!chart || !Array.isArray(times) || !times.length) return null;
+    const carrier = chart.addLineSeries({
+      color: "rgba(0,0,0,0)",
+      lineVisible: false,
+      pointMarkersVisible: false,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      autoscaleInfoProvider: () => null,
+    });
+    carrier.setData(times.map((t) => (typeof t === "object" && t !== null ? t : { time: t })));
+    return carrier;
+  }
+
+  function buildSharedIntradayTimeline(mainRows, tapeRows) {
+    const combined = [];
+    for (let i = 0; i < mainRows.length; i++) {
+      combined.push({ kind: "m", idx: i, r: mainRows[i] });
+    }
+    for (let i = 0; i < tapeRows.length; i++) {
+      combined.push({ kind: "t", idx: i, r: tapeRows[i] });
+    }
+    combined.sort((a, b) => a.r.ts - b.r.ts);
+    const mainRowsTimed = new Array(mainRows.length);
+    const tapeRowsTimed = new Array(tapeRows.length);
+    const allTimes = [];
+    let prev = -Infinity;
+    for (const item of combined) {
+      let t = Math.floor(item.r.ts);
+      if (t <= prev) t = prev + 1;
+      prev = t;
+      allTimes.push(t);
+      const tagged = { ...item.r, _sharedTime: t };
+      if (item.kind === "m") mainRowsTimed[item.idx] = tagged;
+      else tapeRowsTimed[item.idx] = tagged;
+    }
+    return { mainRowsTimed, tapeRowsTimed, allTimes };
+  }
+
+  function createTvChartInstance(
+    container,
+    {
+      isIntraday = false,
+      scaleMode = "normal",
+      showVol = false,
+      hideTimeScale = false,
+      minBarSpacing = 0.5,
+      customTickFormatter = null,
+    } = {}
+  ) {
     const isDark = state.theme === "dark";
     const bg = isDark ? "#131b26" : "#ffffff";
     const textCol = isDark ? "#94a3b8" : "#475569";
@@ -3025,6 +3086,20 @@
         : scaleMode === "pct"
         ? LightweightCharts.PriceScaleMode.Percentage
         : LightweightCharts.PriceScaleMode.Normal;
+
+    const tickFmt =
+      typeof customTickFormatter === "function"
+        ? customTickFormatter
+        : isIntraday
+        ? (time, tickMarkType) => {
+            if (typeof time !== "number") return fmtBusinessDate(time);
+            const d = new Date(time * 1000);
+            if (tickMarkType === 0) return String(d.getFullYear());
+            if (tickMarkType === 1) return MONTH_NAMES[d.getMonth()];
+            if (tickMarkType === 2) return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}`;
+            return fmtLocalClock(d, tickMarkType === 4);
+          }
+        : undefined;
 
     return LightweightCharts.createChart(container, {
       autoSize: true,
@@ -3049,22 +3124,13 @@
         scaleMargins: { top: 0.14, bottom: showVol ? 0.25 : 0.08 },
       },
       timeScale: {
+        visible: !hideTimeScale,
         borderColor: borderCol,
         timeVisible: isIntraday,
         secondsVisible: false,
         rightOffset: 4,
-        ...(isIntraday
-          ? {
-              tickMarkFormatter: (time, tickMarkType) => {
-                if (typeof time !== "number") return fmtBusinessDate(time);
-                const d = new Date(time * 1000);
-                if (tickMarkType === 0) return String(d.getFullYear());
-                if (tickMarkType === 1) return MONTH_NAMES[d.getMonth()];
-                if (tickMarkType === 2) return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}`;
-                return fmtLocalClock(d, tickMarkType === 4);
-              },
-            }
-          : {}),
+        minBarSpacing,
+        ...(tickFmt ? { tickMarkFormatter: tickFmt } : {}),
       },
       localization: {
         priceFormatter: tvPriceFormatter,
@@ -3283,7 +3349,7 @@
     }
   }
 
-  function appendUwinTapeRows(baseRows, { issuers = null, tenors = null, exactDate = null } = {}) {
+  function appendUwinTapeRows(baseRows, { issuers = null, tenors = null, exactDate = null, skipRangeFilter = false } = {}) {
     const uRows = state.uwinTapeRows;
     if (!Array.isArray(uRows) || !uRows.length) return baseRows;
     const issSet = issuers ? new Set(issuers) : null;
@@ -3296,7 +3362,7 @@
       extra.push(r);
     }
     if (!extra.length) return baseRows;
-    if (exactDate !== null) return baseRows.concat(extra);
+    if (skipRangeFilter || exactDate !== null) return baseRows.concat(extra);
     if (state.tv.range === "1D") {
       let baseLatest = "";
       for (const b of baseRows) {
@@ -3308,7 +3374,193 @@
     return baseRows.concat(filterRowsByTvRange(extra));
   }
 
-  function renderTvTape(tapeRows, { multiTenor = false, activeTenors = [] } = {}) {
+  function pinMainAndTapeCharts({
+    mainChart,
+    tapeChart,
+    slotsPerDay,
+    isIntraday,
+    mainRefSeries,
+    fallbackMainVal,
+    tapeRefSeries,
+    mainValByKey,
+    onMainHoverKey,
+    onMainLeave,
+    slotTimeToDate,
+    dateCenterSlotTime,
+    dateToRepMeta,
+    activeMetaByTime,
+    mutedMetaByTime,
+    defaultTapeMeta,
+    renderTapeLegend,
+  }) {
+    if (!mainChart || !tapeChart) return;
+    let disposed = false;
+    let syncingRange = false;
+    let syncingCrosshair = false;
+
+    // Hide duplicate x-axis on upper pane so one shared date/time axis anchors both sections
+    mainChart.timeScale().applyOptions({ visible: false });
+
+    const mainToTape = (r) =>
+      isIntraday
+        ? { from: r.from, to: r.to }
+        : {
+            from: (r.from + 0.5) * slotsPerDay - 0.5,
+            to: (r.to + 0.5) * slotsPerDay - 0.5,
+          };
+    const tapeToMain = (r) =>
+      isIntraday
+        ? { from: r.from, to: r.to }
+        : {
+            from: (r.from + 0.5) / slotsPerDay - 0.5,
+            to: (r.to + 0.5) / slotsPerDay - 0.5,
+          };
+
+    const syncWidths = () => {
+      if (disposed || !mainChart || !tapeChart) return;
+      const wm = mainChart.priceScale("right").width() || 0;
+      const wt = tapeChart.priceScale("right").width() || 0;
+      const targetW = Math.max(78, Math.ceil(wm), Math.ceil(wt));
+      mainChart.priceScale("right").applyOptions({ minimumWidth: targetW });
+      tapeChart.priceScale("right").applyOptions({ minimumWidth: targetW });
+    };
+
+    const pushMainToTapeRange = (r) => {
+      if (disposed || !r || syncingRange) return;
+      syncingRange = true;
+      try {
+        tapeChart.timeScale().setVisibleLogicalRange(mainToTape(r));
+      } catch (_e) {}
+      syncingRange = false;
+    };
+
+    const pushTapeToMainRange = (r) => {
+      if (disposed || !r || syncingRange) return;
+      syncingRange = true;
+      try {
+        mainChart.timeScale().setVisibleLogicalRange(tapeToMain(r));
+      } catch (_e) {}
+      syncingRange = false;
+    };
+
+    syncWidths();
+    pushMainToTapeRange(mainChart.timeScale().getVisibleLogicalRange());
+    const rafId = requestAnimationFrame(() => {
+      if (disposed) return;
+      syncWidths();
+      pushMainToTapeRange(mainChart.timeScale().getVisibleLogicalRange());
+    });
+
+    mainChart.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+      pushMainToTapeRange(r);
+      syncWidths();
+    });
+    tapeChart.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+      pushTapeToMainRange(r);
+      syncWidths();
+    });
+
+    // Bidirectional crosshair & legend synchronization
+    mainChart.subscribeCrosshairMove((param) => {
+      if (disposed || syncingCrosshair) return;
+      syncingCrosshair = true;
+      try {
+        mainChart.applyOptions({ crosshair: { horzLine: { visible: true, labelVisible: true } } });
+        if (!param || param.time === undefined || param.time === null || !param.point) {
+          try {
+            tapeChart.clearCrosshairPosition();
+          } catch (_e) {}
+          tapeChart.applyOptions({ crosshair: { horzLine: { visible: true, labelVisible: true } } });
+          renderTapeLegend(defaultTapeMeta);
+          return;
+        }
+        let rep = null;
+        let targetTime = undefined;
+        if (isIntraday) {
+          targetTime = param.time;
+          rep = activeMetaByTime.get(targetTime) || mutedMetaByTime.get(targetTime) || null;
+        } else {
+          const dIso = String(param.time);
+          rep = dateToRepMeta.get(dIso) || null;
+          targetTime = rep ? rep._tapeTime : dateCenterSlotTime.get(dIso);
+        }
+        if (tapeRefSeries && targetTime !== undefined) {
+          const showH = Boolean(rep && Number.isFinite(rep.plotVal));
+          tapeChart.applyOptions({ crosshair: { horzLine: { visible: showH, labelVisible: showH } } });
+          try {
+            tapeChart.setCrosshairPosition(
+              showH ? rep.plotVal : defaultTapeMeta.plotVal,
+              targetTime,
+              tapeRefSeries
+            );
+          } catch (_e) {}
+        }
+        renderTapeLegend(rep || defaultTapeMeta);
+      } finally {
+        syncingCrosshair = false;
+      }
+    });
+
+    tapeChart.subscribeCrosshairMove((param) => {
+      if (disposed || syncingCrosshair) return;
+      syncingCrosshair = true;
+      try {
+        tapeChart.applyOptions({ crosshair: { horzLine: { visible: true, labelVisible: true } } });
+        if (!param || param.time === undefined || param.time === null || !param.point) {
+          try {
+            mainChart.clearCrosshairPosition();
+          } catch (_e) {}
+          mainChart.applyOptions({ crosshair: { horzLine: { visible: true, labelVisible: true } } });
+          if (typeof onMainLeave === "function") onMainLeave();
+          return;
+        }
+        const mainKey = isIntraday ? param.time : slotTimeToDate.get(param.time);
+        if (mainKey !== undefined) {
+          const mVal = mainValByKey ? mainValByKey.get(mainKey) : undefined;
+          const showH = Number.isFinite(mVal);
+          mainChart.applyOptions({ crosshair: { horzLine: { visible: showH, labelVisible: showH } } });
+          if (mainRefSeries) {
+            try {
+              mainChart.setCrosshairPosition(
+                showH ? mVal : Number.isFinite(fallbackMainVal) ? fallbackMainVal : 0,
+                mainKey,
+                mainRefSeries
+              );
+            } catch (_e) {}
+          }
+          if (typeof onMainHoverKey === "function") onMainHoverKey(mainKey);
+        }
+      } finally {
+        syncingCrosshair = false;
+      }
+    });
+
+    let ro = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(() => {
+        if (!disposed) syncWidths();
+      });
+      const mc = el("tvMainCanvas");
+      if (mc) ro.observe(mc);
+    }
+
+    tvSyncCleanup = () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
+    };
+  }
+
+  function renderTvTape(
+    tapeRows,
+    {
+      multiTenor = false,
+      activeTenors = [],
+      syncCalendarDates = null,
+      syncIntradayTimes = null,
+      syncContext = null,
+    } = {}
+  ) {
     const canvas = el("tvTapeCanvas");
     const emptyEl = el("tvTapeEmpty");
     const legendEl = el("tvTapeLegend");
@@ -3330,45 +3582,207 @@
       })
       .join("");
 
-    if (!tapeRows.length) {
+    const showEmpty = (msg) => {
       canvas.classList.add("hidden");
       legendEl.innerHTML = "";
-      emptyEl.textContent = state.tv.range !== "ALL"
-        ? `No ${tenorLbl} execution prints in the selected timeframe (${state.tv.range}).`
-        : `No ${tenorLbl} execution prints match the current filters and timeframe.`;
+      emptyEl.textContent = msg;
       emptyEl.classList.remove("hidden");
+      if (tvMainChart) {
+        try {
+          tvMainChart.timeScale().applyOptions({ visible: true });
+        } catch (_e) {}
+      }
+    };
+
+    if (!tapeRows.length) {
+      showEmpty(
+        state.tv.range !== "ALL"
+          ? `No ${tenorLbl} execution prints in the selected timeframe (${state.tv.range}).`
+          : `No ${tenorLbl} execution prints match the current filters and timeframe.`
+      );
       return;
     }
 
-    // Assign unique monotonic integer timestamps across ALL tapeRows so disabling any source
-    // keeps x-axis spacing, histogram bar widths, and y-axis bps scale 100% locked.
-    const sortedAll = [...tapeRows].sort((a, b) => a.ts - b.ts);
-    let prevTapeT = -Infinity;
-    const timedRows = [];
-    for (const r of sortedAll) {
-      const themeInfo = classifyIssuerTheme(r.issuer);
-      const tenorUse = r.tenor || state.tv.tenor;
-      const plotVal = tvMetricVal(r.spread, tenorUse, themeInfo.recovery, r.effRec);
-      if (plotVal === null || !Number.isFinite(plotVal)) continue;
-      let t = Math.floor(r.ts);
-      if (t <= prevTapeT) t = prevTapeT + 1;
-      prevTapeT = t;
-      timedRows.push({
-        ...r,
-        themeInfo,
-        plotVal,
-        _tapeTime: t,
-        _isMuted: state.tv.hiddenSources.has(r.source),
+    const useDailySync = Array.isArray(syncCalendarDates) && syncCalendarDates.length > 0;
+    const useIntradaySync = !useDailySync && Array.isArray(syncIntradayTimes) && syncIntradayTimes.length > 0;
+
+    let timedRows = [];
+    let slotsPerDay = 1;
+    let allCarrierPoints = null;
+    const slotTimeToDate = new Map();
+    const dateCenterSlotTime = new Map();
+    const dateToRepMeta = new Map();
+
+    if (useDailySync) {
+      const dateIdxMap = new Map();
+      for (let i = 0; i < syncCalendarDates.length; i++) dateIdxMap.set(syncCalendarDates[i], i);
+
+      const rowsByDate = new Map();
+      let maxPerDay = 0;
+      for (const r of tapeRows) {
+        if (!dateIdxMap.has(r.date)) continue;
+        const themeInfo = classifyIssuerTheme(r.issuer);
+        const tenorUse = r.tenor || state.tv.tenor;
+        const plotVal = tvMetricVal(r.spread, tenorUse, themeInfo.recovery, r.effRec);
+        if (plotVal === null || !Number.isFinite(plotVal)) continue;
+        const enriched = {
+          ...r,
+          themeInfo,
+          plotVal,
+          _isMuted: state.tv.hiddenSources.has(r.source),
+        };
+        let list = rowsByDate.get(r.date);
+        if (!list) {
+          list = [];
+          rowsByDate.set(r.date, list);
+        }
+        list.push(enriched);
+        if (list.length > maxPerDay) maxPerDay = list.length;
+      }
+
+      if (!rowsByDate.size) {
+        showEmpty(`No ${tenorLbl} execution prints match the current filters and timeframe.`);
+        return;
+      }
+
+      const maxAllowedS = Math.max(4, Math.floor(24000 / Math.max(1, syncCalendarDates.length)));
+      slotsPerDay = Math.max(4, Math.min(24, maxAllowedS, maxPerDay));
+      allCarrierPoints = [];
+
+      for (let dayIdx = 0; dayIdx < syncCalendarDates.length; dayIdx++) {
+        const dIso = syncCalendarDates[dayIdx];
+        const dayBase = Math.floor(Date.parse(`${dIso}T00:00:00Z`) / 1000);
+        const slotTimes = new Array(slotsPerDay);
+        for (let s = 0; s < slotsPerDay; s++) {
+          const st = dayBase + (s + 1) * 60;
+          slotTimes[s] = st;
+          allCarrierPoints.push({ time: st });
+          slotTimeToDate.set(st, dIso);
+        }
+
+        const dayList = rowsByDate.get(dIso);
+        if (!dayList || !dayList.length) {
+          dateCenterSlotTime.set(dIso, slotTimes[Math.floor(slotsPerDay / 2)]);
+          continue;
+        }
+        dayList.sort((a, b) => a.ts - b.ts);
+
+        const dayPlaced = [];
+        if (dayList.length === 1) {
+          dayPlaced.push({ ...dayList[0], _tapeTime: slotTimes[Math.floor(slotsPerDay / 2)] });
+        } else if (dayList.length <= slotsPerDay) {
+          let prevS = -1;
+          for (let j = 0; j < dayList.length; j++) {
+            let s = Math.round(((j + 0.5) * slotsPerDay) / dayList.length - 0.5);
+            if (s <= prevS) s = prevS + 1;
+            if (s >= slotsPerDay) s = slotsPerDay - 1;
+            prevS = s;
+            dayPlaced.push({ ...dayList[j], _tapeTime: slotTimes[s] });
+          }
+        } else {
+          const buckets = Array.from({ length: slotsPerDay }, () => []);
+          for (let j = 0; j < dayList.length; j++) {
+            const b = Math.min(slotsPerDay - 1, Math.floor((j * slotsPerDay) / dayList.length));
+            buckets[b].push(dayList[j]);
+          }
+          for (let b = 0; b < slotsPerDay; b++) {
+            const grp = buckets[b];
+            if (!grp.length) continue;
+            let rep = grp[grp.length - 1];
+            const activeUwin = grp.find((x) => !x._isMuted && x.isUwin);
+            if (activeUwin) {
+              rep = activeUwin;
+            } else {
+              for (let g = grp.length - 1; g >= 0; g--) {
+                if (!grp[g]._isMuted) {
+                  rep = grp[g];
+                  break;
+                }
+              }
+            }
+            let volSum = 0;
+            for (const x of grp) {
+              if (x.notionalM > 0) volSum += x.notionalM;
+            }
+            dayPlaced.push({
+              ...rep,
+              notionalM: volSum > 0 ? volSum : rep.notionalM,
+              _tapeTime: slotTimes[b],
+            });
+          }
+        }
+
+        let repDay = dayPlaced[dayPlaced.length - 1];
+        for (let j = dayPlaced.length - 1; j >= 0; j--) {
+          if (!dayPlaced[j]._isMuted && dayPlaced[j].isUwin) {
+            repDay = dayPlaced[j];
+            break;
+          }
+        }
+        if (repDay._isMuted) {
+          for (let j = dayPlaced.length - 1; j >= 0; j--) {
+            if (!dayPlaced[j]._isMuted) {
+              repDay = dayPlaced[j];
+              break;
+            }
+          }
+        }
+        dateToRepMeta.set(dIso, repDay);
+        dateCenterSlotTime.set(dIso, repDay._tapeTime);
+        for (const row of dayPlaced) timedRows.push(row);
+      }
+    } else if (useIntradaySync) {
+      const sortedAll = [...tapeRows].sort((a, b) => {
+        const ta = Number.isFinite(a._sharedTime) ? a._sharedTime : a.ts;
+        const tb = Number.isFinite(b._sharedTime) ? b._sharedTime : b.ts;
+        return ta - tb;
       });
+      let prevTapeT = -Infinity;
+      for (const r of sortedAll) {
+        const themeInfo = classifyIssuerTheme(r.issuer);
+        const tenorUse = r.tenor || state.tv.tenor;
+        const plotVal = tvMetricVal(r.spread, tenorUse, themeInfo.recovery, r.effRec);
+        if (plotVal === null || !Number.isFinite(plotVal)) continue;
+        let t = Number.isFinite(r._sharedTime) ? r._sharedTime : Math.floor(r.ts);
+        if (t <= prevTapeT) t = prevTapeT + 1;
+        prevTapeT = t;
+        timedRows.push({
+          ...r,
+          themeInfo,
+          plotVal,
+          _tapeTime: t,
+          _isMuted: state.tv.hiddenSources.has(r.source),
+        });
+      }
+      allCarrierPoints = syncIntradayTimes.map((t) => ({ time: t }));
+    } else {
+      // Fallback standalone mode
+      const sortedAll = [...tapeRows].sort((a, b) => a.ts - b.ts);
+      let prevTapeT = -Infinity;
+      for (const r of sortedAll) {
+        const themeInfo = classifyIssuerTheme(r.issuer);
+        const tenorUse = r.tenor || state.tv.tenor;
+        const plotVal = tvMetricVal(r.spread, tenorUse, themeInfo.recovery, r.effRec);
+        if (plotVal === null || !Number.isFinite(plotVal)) continue;
+        let t = Math.floor(r.ts);
+        if (t <= prevTapeT) t = prevTapeT + 1;
+        prevTapeT = t;
+        timedRows.push({
+          ...r,
+          themeInfo,
+          plotVal,
+          _tapeTime: t,
+          _isMuted: state.tv.hiddenSources.has(r.source),
+        });
+      }
     }
 
     if (!timedRows.length) {
-      canvas.classList.add("hidden");
-      legendEl.innerHTML = "";
-      emptyEl.textContent = state.tv.range !== "ALL"
-        ? `No ${tenorLbl} execution prints in the selected timeframe (${state.tv.range}).`
-        : `No ${tenorLbl} execution prints match the current filters and timeframe.`;
-      emptyEl.classList.remove("hidden");
+      showEmpty(
+        state.tv.range !== "ALL"
+          ? `No ${tenorLbl} execution prints in the selected timeframe (${state.tv.range}).`
+          : `No ${tenorLbl} execution prints match the current filters and timeframe.`
+      );
       return;
     }
 
@@ -3378,10 +3792,23 @@
     const isDark = state.theme === "dark";
     const mobile = isMobileViewport();
     const activeScale = state.tv.mode === "single" ? state.tv.singleScale : state.tv.compareScale;
+    const dailyTickFmt = useDailySync
+      ? (time, tickMarkType) => {
+          const dIso = slotTimeToDate.get(time);
+          if (!dIso) return "";
+          if (tickMarkType === 0) return dIso.slice(0, 4);
+          const mo = MONTH_NAMES[Number(dIso.slice(5, 7)) - 1] || "";
+          if (tickMarkType === 1) return mo;
+          return `${mo} ${Number(dIso.slice(8, 10))}`;
+        }
+      : null;
+
     tvTapeChart = createTvChartInstance(canvas, {
-      isIntraday: true,
+      isIntraday: useIntradaySync || !useDailySync,
       scaleMode: activeScale === "pct" ? "normal" : activeScale,
       showVol: true,
+      minBarSpacing: useDailySync ? 0.005 : 0.5,
+      customTickFormatter: dailyTickFmt,
     });
 
     const ghostDotColor = isDark ? "rgba(148, 163, 184, 0.20)" : "rgba(100, 116, 139, 0.22)";
@@ -3396,7 +3823,23 @@
     for (const r of mutedRows) mutedMetaByTime.set(r._tapeTime, r);
     for (const r of enabledRows) activeMetaByTime.set(r._tapeTime, r);
 
+    if (useDailySync) {
+      tvTapeChart.applyOptions({
+        localization: {
+          priceFormatter: tvPriceFormatter,
+          timeFormatter: (time) => {
+            const hit = activeMetaByTime.get(time) || mutedMetaByTime.get(time);
+            if (hit) return fmtLocalDateTime(hit.ts, { withYear: false });
+            const dIso = slotTimeToDate.get(time);
+            return dIso ? fmtBusinessDate(dIso) : "";
+          },
+        },
+      });
+    }
+
+    const tapeCarrierSeries = allCarrierPoints ? addInvisibleTimelineSeries(tvTapeChart, allCarrierPoints) : null;
     const toPts = (list) => list.map((r) => ({ time: r._tapeTime, value: Number(r.plotVal.toFixed(4)) }));
+    let tapeRefSeries = tapeCarrierSeries;
 
     // Layer 1 (bottom z-layer): disabled print types rendered as faded gray background points
     const mutedNormal = mutedRows.filter((r) => !r.isUwin);
@@ -3411,6 +3854,7 @@
         crosshairMarkerVisible: false,
       });
       s.setData(toPts(mutedNormal));
+      if (!tapeRefSeries) tapeRefSeries = s;
     }
     const mutedUwin = mutedRows.filter((r) => r.isUwin);
     if (mutedUwin.length) {
@@ -3435,6 +3879,7 @@
         crosshairMarkerVisible: false,
       });
       inner.setData(uPts);
+      if (!tapeRefSeries) tapeRefSeries = inner;
     }
 
     // Layer 2 (middle z-layer): enabled normal print types
@@ -3451,6 +3896,7 @@
         crosshairMarkerVisible: true,
       });
       s.setData(toPts(rowsSubset));
+      if (!tapeRefSeries) tapeRefSeries = s;
     };
 
     if (multiTenor) {
@@ -3508,6 +3954,7 @@
         crosshairMarkerVisible: true,
       });
       core.setData(uPts);
+      if (!tapeRefSeries) tapeRefSeries = core;
     }
 
     // Locked-width notional histogram across ALL timedRows
@@ -3541,8 +3988,6 @@
       tvTapeChart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
       vSer.setData(volPts);
     }
-
-    tvTapeChart.timeScale().fitContent();
 
     const defaultMeta = enabledRows.length
       ? enabledRows[enabledRows.length - 1]
@@ -3627,6 +4072,30 @@
       const mutedHit = mutedMetaByTime.get(param.time);
       renderTapeLegend(mutedHit || defaultMeta);
     });
+
+    if ((useDailySync || useIntradaySync) && tvMainChart && syncContext) {
+      pinMainAndTapeCharts({
+        mainChart: tvMainChart,
+        tapeChart: tvTapeChart,
+        slotsPerDay,
+        isIntraday: useIntradaySync,
+        mainRefSeries: syncContext.mainRefSeries,
+        fallbackMainVal: syncContext.fallbackMainVal,
+        tapeRefSeries,
+        mainValByKey: syncContext.mainValByKey,
+        onMainHoverKey: syncContext.onMainHoverKey,
+        onMainLeave: syncContext.onMainLeave,
+        slotTimeToDate,
+        dateCenterSlotTime,
+        dateToRepMeta,
+        activeMetaByTime,
+        mutedMetaByTime,
+        defaultTapeMeta: defaultMeta,
+        renderTapeLegend,
+      });
+    } else {
+      tvTapeChart.timeScale().fitContent();
+    }
   }
 
   function renderTvSingle(cleanRows) {
@@ -3686,15 +4155,27 @@
 
     // Branch 1: 1D Intraday latest trading day
     if (tv.range === "1D") {
-      const dayRows = filterRowsByTvRange(selectedRows);
-      const daySorted = [...dayRows].sort((a, b) => a.ts - b.ts);
-      const latestDate = daySorted[0]?.date || "";
+      const dayRowsRaw = filterRowsByTvRange(selectedRows);
+      const daySortedRaw = [...dayRowsRaw].sort((a, b) => a.ts - b.ts);
+      const latestDate = daySortedRaw[0]?.date || "";
+      const tapeRows1DRaw = appendUwinTapeRows(dayRowsRaw, {
+        issuers: [issuer],
+        tenors: activeTenors,
+        exactDate: latestDate,
+      });
+      const { mainRowsTimed: dayRows, tapeRowsTimed: tapeRows1D, allTimes } = buildSharedIntradayTimeline(
+        dayRowsRaw,
+        tapeRows1DRaw
+      );
+      const daySorted = [...dayRows].sort((a, b) => a._sharedTime - b._sharedTime);
 
       tvMainChart = createTvChartInstance(canvas, {
         isIntraday: true,
         scaleMode: tv.singleScale,
         showVol: tv.showVol,
       });
+      const mainCarrier1D = addInvisibleTimelineSeries(tvMainChart, allTimes);
+      const mainValByKey1D = new Map();
 
       const tenorEntries = [];
       const seriesMetaList = [];
@@ -3729,6 +4210,9 @@
           });
         }
         ser.setData(points);
+        for (const p of points) {
+          if (!mainValByKey1D.has(p.time)) mainValByKey1D.set(p.time, p.value);
+        }
         const lastMeta = metaByTime.get(points[points.length - 1].time);
         tenorEntries.push({ tenor: t, color: col, series: ser, metaByTime, lastMeta, count: points.length });
         seriesMetaList.push({ series: ser, metaByTime, tenor: t, color: col });
@@ -3736,16 +4220,12 @@
 
       if (tv.showVol && daySorted.length) {
         const volPts = [];
-        let prevVolT = -Infinity;
         for (const r of daySorted) {
           if (!r.notionalM || r.notionalM <= 0) continue;
-          let t = Math.floor(r.ts);
-          if (t <= prevVolT) t = prevVolT + 1;
-          prevVolT = t;
           const col = isMultiTenor
             ? TV_TENOR_COLORS[r.tenor] || "#94a3b8"
             : SOURCE_COLORS[r.source] || "#3b82f6";
-          volPts.push({ time: t, value: Number(r.notionalM.toFixed(3)), color: `${col}80` });
+          volPts.push({ time: r._sharedTime, value: Number(r.notionalM.toFixed(3)), color: `${col}80` });
         }
         if (volPts.length) {
           const vSer = tvMainChart.addHistogramSeries({
@@ -3804,24 +4284,34 @@
       };
 
       renderIntradayLegend(null);
+      const findMainHit1D = (tKey) => {
+        for (const item of seriesMetaList) {
+          const hit = item.metaByTime.get(tKey);
+          if (hit) return hit;
+        }
+        return null;
+      };
       tvMainChart.subscribeCrosshairMove((param) => {
-        if (!param || param.time === undefined || !param.seriesData) {
+        if (!param || param.time === undefined) {
           renderIntradayLegend(null);
           return;
         }
-        for (const item of seriesMetaList) {
-          if (param.seriesData.has(item.series)) {
-            const hit = item.metaByTime.get(param.time);
-            if (hit) {
-              renderIntradayLegend(hit);
-              return;
-            }
-          }
-        }
-        renderIntradayLegend(null);
+        renderIntradayLegend(findMainHit1D(param.time));
       });
 
-      renderTvTape(appendUwinTapeRows(dayRows, { issuers: [issuer], tenors: activeTenors, exactDate: latestDate }), { multiTenor: isMultiTenor, activeTenors });
+      const lastMainVal1D = tenorEntries[0]?.lastMeta?.plotVal ?? 0;
+      renderTvTape(tapeRows1D, {
+        multiTenor: isMultiTenor,
+        activeTenors,
+        syncIntradayTimes: allTimes,
+        syncContext: {
+          mainRefSeries: mainCarrier1D || tenorEntries[0]?.series || null,
+          fallbackMainVal: lastMainVal1D,
+          mainValByKey: mainValByKey1D,
+          onMainHoverKey: (k) => renderIntradayLegend(findMainHit1D(k)),
+          onMainLeave: () => renderIntradayLegend(null),
+        },
+      });
       return;
     }
 
@@ -3863,8 +4353,18 @@
         });
       }
 
+      const multiTapeRows = appendUwinTapeRows(selectedRows, {
+        issuers: [issuer],
+        tenors: activeTenors,
+        skipRangeFilter: true,
+      });
+      for (const r of multiTapeRows) {
+        if (r.isUwin && (!earliestDate || r.date >= earliestDate)) dateSet.add(r.date);
+      }
       const calendarDates = buildTradingCalendar(earliestDate, getMarketEndDate(), [...dateSet]);
       const tenorEntries = [];
+      let mainRefSerMulti = null;
+      const mainValByKeyMulti = new Map();
 
       for (const item of tenorBarsList) {
         const { tenor: t, color: col, tBars, barByTime } = item;
@@ -3898,6 +4398,10 @@
             barByTime.has(d) ? { time: d, value: barByTime.get(d).med } : { time: d }
           )
         );
+        if (!mainRefSerMulti) mainRefSerMulti = ser;
+        for (const [dk, bv] of barByTime.entries()) {
+          if (!mainValByKeyMulti.has(dk)) mainValByKeyMulti.set(dk, bv.med);
+        }
         tenorEntries.push({ tenor: t, color: col, barByTime, latestBar: item.latestBar });
       }
 
@@ -3960,7 +4464,18 @@
         renderMultiLegend(String(param.time));
       });
 
-      renderTvTape(appendUwinTapeRows(filterRowsByTvRange(selectedRows), { issuers: [issuer], tenors: activeTenors }), { multiTenor: true, activeTenors });
+      renderTvTape(multiTapeRows, {
+        multiTenor: true,
+        activeTenors,
+        syncCalendarDates: calendarDates,
+        syncContext: {
+          mainRefSeries: mainRefSerMulti,
+          fallbackMainVal: tenorEntries[0]?.latestBar?.med ?? 0,
+          mainValByKey: mainValByKeyMulti,
+          onMainHoverKey: (k) => renderMultiLegend(String(k)),
+          onMainLeave: () => renderMultiLegend(null),
+        },
+      });
       return;
     }
 
@@ -3979,7 +4494,16 @@
     }
 
     const barByTime = new Map(bars.map((b, i) => [b.time, { ...b, prev: i > 0 ? bars[i - 1] : null }]));
-    const calendarDates = buildTradingCalendar(bars[0].time, getMarketEndDate(), bars.map((b) => b.time));
+    const singleTapeRows = appendUwinTapeRows(issuerTenorRows, {
+      issuers: [issuer],
+      tenors: [primaryTenor],
+      skipRangeFilter: true,
+    });
+    const extraSingleDates = bars.map((b) => b.time);
+    for (const r of singleTapeRows) {
+      if (r.isUwin && r.date >= bars[0].time) extraSingleDates.push(r.date);
+    }
+    const calendarDates = buildTradingCalendar(bars[0].time, getMarketEndDate(), extraSingleDates);
     const hasGaps = bars.length < calendarDates.length;
     tvLastBarCount = calendarDates.length;
 
@@ -3989,6 +4513,7 @@
       showVol: tv.showVol,
     });
 
+    let singleMainSeries = null;
     if (tv.style === "candles") {
       const mainSeries = tvMainChart.addCandlestickSeries({
         upColor: "#f43f5e",
@@ -4007,6 +4532,7 @@
             : { time: d };
         })
       );
+      singleMainSeries = mainSeries;
     } else if (tv.style === "bars") {
       const mainSeries = tvMainChart.addBarSeries({
         upColor: "#f43f5e",
@@ -4022,6 +4548,7 @@
             : { time: d };
         })
       );
+      singleMainSeries = mainSeries;
     } else if (tv.style === "area") {
       const mainSeries = tvMainChart.addAreaSeries({
         lineColor: TV_TENOR_COLORS[primaryTenor] || "#3b82f6",
@@ -4038,6 +4565,7 @@
           return b ? { time: d, value: b.med } : { time: d };
         })
       );
+      singleMainSeries = mainSeries;
     } else {
       const mainSeries = tvMainChart.addLineSeries({
         color: TV_TENOR_COLORS[primaryTenor] || "#3b82f6",
@@ -4052,6 +4580,7 @@
           return b ? { time: d, value: b.med } : { time: d };
         })
       );
+      singleMainSeries = mainSeries;
     }
 
     const ma5Map = new Map();
@@ -4159,7 +4688,26 @@
       else renderSingleLegend(null, dStr);
     });
 
-    renderTvTape(appendUwinTapeRows(filterRowsByTvRange(issuerTenorRows), { issuers: [issuer], tenors: [primaryTenor] }), { multiTenor: false, activeTenors: [primaryTenor] });
+    const singleValByKey = new Map();
+    const isOhlcSingle = tv.style === "candles" || tv.style === "bars";
+    for (const b of bars) singleValByKey.set(b.time, isOhlcSingle ? b.close : b.med);
+    renderTvTape(singleTapeRows, {
+      multiTenor: false,
+      activeTenors: [primaryTenor],
+      syncCalendarDates: calendarDates,
+      syncContext: {
+        mainRefSeries: singleMainSeries,
+        fallbackMainVal: isOhlcSingle ? lastBar.close : lastBar.med,
+        mainValByKey: singleValByKey,
+        onMainHoverKey: (k) => {
+          const dStr = String(k);
+          const hit = barByTime.get(dStr);
+          if (hit) renderSingleLegend(hit, null);
+          else renderSingleLegend(null, dStr);
+        },
+        onMainLeave: () => renderSingleLegend(lastBar, null),
+      },
+    });
   }
 
   function renderTvCompare(filteredRows) {
@@ -4191,7 +4739,27 @@
     emptyEl.classList.add("hidden");
 
     const isIntraday1D = tv.range === "1D";
-    const plotRows = isIntraday1D ? filterRowsByTvRange(tenorRows) : tenorRows;
+    let plotRows = isIntraday1D ? filterRowsByTvRange(tenorRows) : tenorRows;
+    let cmpTapeRows = null;
+    let cmpIntradayTimes = null;
+    let cmpCalendarDates = null;
+
+    if (isIntraday1D) {
+      const cmpTapeRaw = appendUwinTapeRows(plotRows, {
+        issuers: [...state.selectedIssuers],
+        tenors: [tv.tenor],
+      });
+      const sharedCmp = buildSharedIntradayTimeline(plotRows, cmpTapeRaw);
+      plotRows = sharedCmp.mainRowsTimed;
+      cmpTapeRows = sharedCmp.tapeRowsTimed;
+      cmpIntradayTimes = sharedCmp.allTimes;
+    } else {
+      cmpTapeRows = appendUwinTapeRows(tenorRows, {
+        issuers: [...state.selectedIssuers],
+        tenors: [tv.tenor],
+        skipRangeFilter: true,
+      });
+    }
 
     const byIssuer = new Map();
     for (const r of plotRows) {
@@ -4205,6 +4773,8 @@
       scaleMode: tv.compareScale,
       showVol: tv.showVol,
     });
+    let cmpMainRefSeries = isIntraday1D ? addInvisibleTimelineSeries(tvMainChart, cmpIntradayTimes) : null;
+    const cmpMainValByKey = new Map();
 
     const chipEntries = [];
     const volAgg = new Map();
@@ -4220,6 +4790,7 @@
         const latestVal = points[points.length - 1].value;
         for (const p of points) {
           valByTime.set(p.time, p.value);
+          if (!muted && !cmpMainValByKey.has(p.time)) cmpMainValByKey.set(p.time, p.value);
           const m = metaByTime.get(p.time);
           if (!muted && m && m.notionalM > 0) {
             volAgg.set(p.time, (volAgg.get(p.time) || 0) + m.notionalM);
@@ -4235,6 +4806,7 @@
             lastValueVisible: false,
           });
           ser.setData(points);
+          if (!cmpMainRefSeries) cmpMainRefSeries = ser;
         }
         chipEntries.push({ issuer, col, muted, latestVal, valByTime });
       });
@@ -4266,7 +4838,10 @@
         for (const b of bars) {
           valByTime.set(b.time, b.med);
           dateSet.add(b.time);
-          if (!muted) volAgg.set(b.time, (volAgg.get(b.time) || 0) + b.volM);
+          if (!muted) {
+            volAgg.set(b.time, (volAgg.get(b.time) || 0) + b.volM);
+            if (!cmpMainValByKey.has(b.time)) cmpMainValByKey.set(b.time, b.med);
+          }
         }
         prepared.push({
           issuer,
@@ -4278,7 +4853,11 @@
         });
       });
 
+      for (const r of cmpTapeRows) {
+        if (r.isUwin && (!earliestDate || r.date >= earliestDate)) dateSet.add(r.date);
+      }
       const calendarDates = buildTradingCalendar(earliestDate, getMarketEndDate(), [...dateSet]);
+      cmpCalendarDates = calendarDates;
       for (const item of prepared) {
         if (!item.muted) {
           const hasGaps = item.bars.length < calendarDates.length;
@@ -4295,6 +4874,7 @@
               item.valByTime.has(d) ? { time: d, value: item.valByTime.get(d) } : { time: d }
             )
           );
+          if (!cmpMainRefSeries) cmpMainRefSeries = ser;
         }
         chipEntries.push({
           issuer: item.issuer,
@@ -4340,6 +4920,14 @@
         .join("")}</div>`;
     };
 
+    const updateChipsForKey = (tk) => {
+      legendEl.querySelectorAll(".tv-chip").forEach((chipEl, i) => {
+        const entry = chipEntries[i];
+        const valEl = chipEl.querySelector(".tv-chip-val");
+        if (entry && valEl) valEl.textContent = tvFormatVal(entry.valByTime.get(tk));
+      });
+    };
+
     renderChips(null);
 
     tvMainChart.subscribeCrosshairMove((param) => {
@@ -4348,14 +4936,23 @@
         return;
       }
       const tk = isIntraday1D ? param.time : String(param.time);
-      legendEl.querySelectorAll(".tv-chip").forEach((chipEl, i) => {
-        const entry = chipEntries[i];
-        const valEl = chipEl.querySelector(".tv-chip-val");
-        if (entry && valEl) valEl.textContent = tvFormatVal(entry.valByTime.get(tk));
-      });
+      updateChipsForKey(tk);
     });
 
-    renderTvTape(appendUwinTapeRows(filterRowsByTvRange(tenorRows), { issuers: [...state.selectedIssuers], tenors: [tv.tenor] }), { multiTenor: false, activeTenors: [tv.tenor] });
+    const fallbackCmpVal = chipEntries.find((c) => !c.muted)?.latestVal ?? 0;
+    renderTvTape(cmpTapeRows, {
+      multiTenor: false,
+      activeTenors: [tv.tenor],
+      syncCalendarDates: cmpCalendarDates,
+      syncIntradayTimes: cmpIntradayTimes,
+      syncContext: {
+        mainRefSeries: cmpMainRefSeries,
+        fallbackMainVal: fallbackCmpVal,
+        mainValByKey: cmpMainValByKey,
+        onMainHoverKey: (k) => updateChipsForKey(isIntraday1D ? k : String(k)),
+        onMainLeave: () => renderChips(null),
+      },
+    });
   }
 
   function renderTrends(filteredRows) {
@@ -7318,12 +7915,35 @@
     el("tvShotBtn").addEventListener("click", () => {
       if (!tvMainChart) return;
       try {
-        const snap = tvMainChart.takeScreenshot();
+        const mainSnap = tvMainChart.takeScreenshot();
+        let outDataUrl = mainSnap.toDataURL("image/png");
+        const tapeCanvasEl = el("tvTapeCanvas");
+        if (tvTapeChart && tapeCanvasEl && !tapeCanvasEl.classList.contains("hidden")) {
+          const tapeSnap = tvTapeChart.takeScreenshot();
+          const dpr = mainSnap.width / Math.max(1, el("tvMainCanvas").clientWidth || mainSnap.width);
+          const dividerH = Math.round(28 * dpr);
+          const comp = document.createElement("canvas");
+          comp.width = Math.max(mainSnap.width, tapeSnap.width);
+          comp.height = mainSnap.height + dividerH + tapeSnap.height;
+          const ctx = comp.getContext("2d");
+          const isDark = state.theme === "dark";
+          ctx.fillStyle = isDark ? "#0f1722" : "#f1f5f9";
+          ctx.fillRect(0, 0, comp.width, comp.height);
+          ctx.drawImage(mainSnap, 0, 0);
+          ctx.fillStyle = isDark ? "#172130" : "#e2e8f0";
+          ctx.fillRect(0, mainSnap.height, comp.width, dividerH);
+          ctx.fillStyle = isDark ? "#e2e8f0" : "#0f172a";
+          ctx.font = `600 ${Math.round(12 * dpr)}px Inter, system-ui, sans-serif`;
+          ctx.textBaseline = "middle";
+          ctx.fillText(el("tvTapeTitle")?.textContent || "Execution Print Tape", Math.round(12 * dpr), mainSnap.height + dividerH / 2);
+          ctx.drawImage(tapeSnap, 0, mainSnap.height + dividerH);
+          outDataUrl = comp.toDataURL("image/png");
+        }
         const a = document.createElement("a");
         const nm = state.tv.mode === "single" ? state.tv.focusIssuer.replace(/[^a-z0-9]+/gi, "_") : "watchlist";
         const tPart = state.tv.mode === "single" ? getActiveSingleTenors().join("-") : state.tv.tenor;
         a.download = `dtcc_cds_${nm}_${tPart}.png`;
-        a.href = snap.toDataURL("image/png");
+        a.href = outDataUrl;
         a.click();
       } catch (err) {
         const banner = el("errorBanner");
@@ -7355,9 +7975,15 @@
       const pill = ev.target.closest("button[data-tape-src]");
       if (!pill) return;
       const srcName = pill.dataset.tapeSrc;
+      const prevRange = tvMainChart ? tvMainChart.timeScale().getVisibleLogicalRange() : null;
       if (state.tv.hiddenSources.has(srcName)) state.tv.hiddenSources.delete(srcName);
       else state.tv.hiddenSources.add(srcName);
       renderActiveView();
+      if (prevRange && tvMainChart) {
+        try {
+          tvMainChart.timeScale().setVisibleLogicalRange(prevRange);
+        } catch (_e) {}
+      }
     });
 
     // One-click "Open in Chart" jump buttons across cards & tables

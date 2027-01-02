@@ -2132,11 +2132,15 @@ html[data-issuer-fresh="1"] .wl-table td.wl-issuer-col {
 
 .tv-canvas {
   width: 100%;
-  height: 470px;
+  height: 430px;
 }
 
 .tv-canvas-sm {
-  height: 280px;
+  height: 260px;
+}
+
+.tv-tape-section {
+  border-top: 2px solid var(--border);
 }
 
 .tv-stage .empty-state {
@@ -2326,7 +2330,7 @@ html[data-issuer-fresh="1"] .wl-table td.wl-issuer-col {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.55rem 0.75rem;
+  padding: 0.42rem 0.75rem;
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
 }

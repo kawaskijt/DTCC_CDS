@@ -611,6 +611,9 @@
     bilateral_action: "#a855f7",
     lifecycle_unpriced: "#64748b",
     chum_bucket: "#ec4899",
+    uwin_widened: "#ff4757",
+    uwin_tactical: "#10b981",
+    uwin_imm_roll: "#94a3b8",
     uwin_unwind: "#ff4757",
   };
   const SOURCE_LABELS = {
@@ -629,8 +632,70 @@
     bilateral_action: "Bilateral Action",
     lifecycle_unpriced: "Lifecycle (Unpriced)",
     chum_bucket: "Chum Bucket",
+    uwin_widened: "UWIN (Widened)",
+    uwin_tactical: "UWIN (Tightened / Tactical)",
+    uwin_imm_roll: "UWIN (IMM Roll)",
     uwin_unwind: "Unwind (UWIN)",
   };
+  const TAPE_UWIN_ORDER = {
+    uwin_widened: 1,
+    uwin_tactical: 2,
+    uwin_imm_roll: 3,
+    uwin_unwind: 4,
+  };
+  function uwinDotClass(src) {
+    if (src === "uwin_tactical") return "tv-dot is-uwin-dot is-uwin-tactical";
+    if (src === "uwin_imm_roll") return "tv-dot is-uwin-dot is-uwin-imm";
+    if (src === "uwin_widened" || src === "uwin_unwind") return "tv-dot is-uwin-dot is-uwin-widened";
+    return "tv-dot";
+  }
+  function rollSemiAnnualImmIso(year, month) {
+    const d = new Date(Date.UTC(year, month - 1, 20));
+    const dow = d.getUTCDay();
+    if (dow === 6) d.setUTCDate(22);
+    else if (dow === 0) d.setUTCDate(21);
+    return d.toISOString().slice(0, 10);
+  }
+  function nearestSemiAnnualImm(isoDate) {
+    if (!isoDate || isoDate.length < 10) return { immIso: "", signedDays: 999 };
+    const ms = Date.parse(`${isoDate.slice(0, 10)}T00:00:00Z`);
+    if (!Number.isFinite(ms)) return { immIso: "", signedDays: 999 };
+    const y = Number(isoDate.slice(0, 4));
+    const cands = [
+      rollSemiAnnualImmIso(y - 1, 9),
+      rollSemiAnnualImmIso(y, 3),
+      rollSemiAnnualImmIso(y, 9),
+      rollSemiAnnualImmIso(y + 1, 3),
+    ];
+    let bestIso = cands[0];
+    let bestDiff = Infinity;
+    let bestSigned = 999;
+    for (const c of cands) {
+      const cMs = Date.parse(`${c}T00:00:00Z`);
+      const signed = Math.round((ms - cMs) / 86400000);
+      const absD = Math.abs(signed);
+      if (absD < bestDiff) {
+        bestDiff = absD;
+        bestIso = c;
+        bestSigned = signed;
+      }
+    }
+    return { immIso: bestIso, signedDays: bestSigned };
+  }
+  function collectSemiAnnualImmDatesInRange(startIso, endIso) {
+    if (!startIso || !endIso || endIso < startIso) return [];
+    const yStart = Number(startIso.slice(0, 4));
+    const yEnd = Number(endIso.slice(0, 4));
+    if (!Number.isFinite(yStart) || !Number.isFinite(yEnd)) return [];
+    const out = [];
+    for (let y = yStart; y <= yEnd; y++) {
+      for (const m of [3, 9]) {
+        const iso = rollSemiAnnualImmIso(y, m);
+        if (iso >= startIso && iso <= endIso) out.push(iso);
+      }
+    }
+    return out;
+  }
   const UNVERIFIED_CAPPED_UFRO_SOURCES = new Set([
     "low_confidence_capped",
     "ufro_capped_block_outlier",
@@ -1581,6 +1646,7 @@
   let tvTapeChart = null;
   let tvLastBarCount = 0;
   let tvSyncCleanup = null;
+  let tvActiveImmSnapshot = null;
 
   const el = (id) => document.getElementById(id);
 
@@ -1930,7 +1996,7 @@
     updateFilterSettingsIndicator(f);
 
     const cleanRows = [];
-    const uwinTapeRows = [];
+    const rawUwinRows = [];
     for (const r of state.rows) {
       if (r.isUwin) {
         if (
@@ -1942,15 +2008,7 @@
           r.spread >= 0.5 &&
           r.spread <= f.outlierCap
         ) {
-          uwinTapeRows.push({
-            ...r,
-            ts: r.uwinTs,
-            date: r.uwinDate || r.date,
-            source: "uwin_unwind",
-            origExecDate: r.date,
-            origExecTs: r.ts,
-            isUwin: true,
-          });
+          rawUwinRows.push(r);
         }
         continue;
       }
@@ -1960,6 +2018,102 @@
       if (f.hideAmbiguous && r.source === "ufro_ambiguous") continue;
       if (f.hideCappedUfro && isFlaggedCappedUfro(r.source, r.isCapped)) continue;
       cleanRows.push(r);
+    }
+
+    const uwinTapeRows = [];
+    if (rawUwinRows.length) {
+      const cleanByIssTenor = new Map();
+      for (const cr of cleanRows) {
+        if (!Number.isFinite(cr.ts) || !Number.isFinite(cr.spread)) continue;
+        const key = `${cr.issuer}\x00${cr.tenor || "5Y"}`;
+        let list = cleanByIssTenor.get(key);
+        if (!list) {
+          list = [];
+          cleanByIssTenor.set(key, list);
+        }
+        list.push({ ts: cr.ts, spread: cr.spread });
+      }
+      for (const list of cleanByIssTenor.values()) {
+        list.sort((a, b) => a.ts - b.ts);
+      }
+
+      const medianSpreadInWindow = (sortedArr, centerTs, halfWindowSec) => {
+        if (!sortedArr || !sortedArr.length || !Number.isFinite(centerTs)) return null;
+        const loTs = centerTs - halfWindowSec;
+        const hiTs = centerTs + halfWindowSec;
+        let lo = 0;
+        let hi = sortedArr.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (sortedArr[mid].ts < loTs) lo = mid + 1;
+          else hi = mid;
+        }
+        const vals = [];
+        for (let i = lo; i < sortedArr.length; i++) {
+          const item = sortedArr[i];
+          if (item.ts > hiTs) break;
+          vals.push(item.spread);
+        }
+        return vals.length ? median(vals) : null;
+      };
+
+      const lookupUwinOpenSpread = (issuer, tenor, openTs) => {
+        const key = `${issuer}\x00${tenor}`;
+        const arr = cleanByIssTenor.get(key);
+        let med = medianSpreadInWindow(arr, openTs, 14 * 86400);
+        if (med !== null && Number.isFinite(med)) return med;
+        med = medianSpreadInWindow(arr, openTs, 35 * 86400);
+        if (med !== null && Number.isFinite(med)) return med;
+        if ((TENOR_YEARS[tenor] || 5) >= 1.5 && tenor !== "5Y") {
+          med = medianSpreadInWindow(cleanByIssTenor.get(`${issuer}\x005Y`), openTs, 14 * 86400);
+          if (med !== null && Number.isFinite(med)) return med;
+        }
+        return null;
+      };
+
+      for (const r of rawUwinRows) {
+        const closeDate = r.uwinDate || r.date;
+        const closeTs = r.uwinTs;
+        const origExecDate = r.date;
+        const origExecTs = r.ts;
+        const holdDays = Number.isFinite(origExecTs) && closeTs >= origExecTs ? (closeTs - origExecTs) / 86400 : 0;
+        const { immIso, signedDays } = closeDate ? nearestSemiAnnualImm(closeDate) : { immIso: "", signedDays: 999 };
+        const openSpread = Number.isFinite(origExecTs)
+          ? lookupUwinOpenSpread(r.issuer, r.tenor || "5Y", origExecTs)
+          : null;
+        const deltaBps = openSpread !== null && Number.isFinite(openSpread) ? r.spread - openSpread : null;
+        const isImmRoll = Boolean(
+          immIso &&
+            origExecDate &&
+            origExecDate < immIso &&
+            holdDays >= 20.0 &&
+            signedDays >= -7 &&
+            signedDays <= 18
+        );
+        let uwinSource = "uwin_tactical";
+        let uwinBucket = "tactical";
+        if (isImmRoll) {
+          uwinSource = "uwin_imm_roll";
+          uwinBucket = "imm_roll";
+        } else if (deltaBps !== null && openSpread !== null && deltaBps >= Math.max(20.0, 0.12 * openSpread)) {
+          uwinSource = "uwin_widened";
+          uwinBucket = "widened";
+        }
+        uwinTapeRows.push({
+          ...r,
+          ts: closeTs,
+          date: closeDate,
+          source: uwinSource,
+          uwinBucket,
+          origExecDate,
+          origExecTs,
+          holdDays,
+          openSpread,
+          deltaBps,
+          immIso,
+          isUwin: true,
+        });
+      }
     }
     state.uwinTapeRows = uwinTapeRows;
 
@@ -2909,6 +3063,17 @@
     return window.matchMedia("(max-width: 960px)").matches;
   }
 
+  function clearImmOverlays() {
+    tvActiveImmSnapshot = null;
+    for (const id of ["tvMainImmOverlay", "tvTapeImmOverlay"]) {
+      const node = el(id);
+      if (!node) continue;
+      node.innerHTML = "";
+      node.style.width = "0px";
+      node.style.height = "0px";
+    }
+  }
+
   function destroyTvCharts() {
     if (typeof tvSyncCleanup === "function") {
       try {
@@ -2916,6 +3081,7 @@
       } catch (_e) {}
       tvSyncCleanup = null;
     }
+    clearImmOverlays();
     if (tvMainChart) {
       tvMainChart.remove();
       tvMainChart = null;
@@ -3379,6 +3545,7 @@
     tapeChart,
     slotsPerDay,
     isIntraday,
+    syncCalendarDates,
     mainRefSeries,
     fallbackMainVal,
     tapeRefSeries,
@@ -3400,6 +3567,123 @@
 
     // Hide duplicate x-axis on upper pane so one shared date/time axis anchors both sections
     mainChart.timeScale().applyOptions({ visible: false });
+
+    const mainOverlayEl = el("tvMainImmOverlay");
+    const tapeOverlayEl = el("tvTapeImmOverlay");
+    const mainCanvasEl = el("tvMainCanvas");
+    const tapeCanvasEl = el("tvTapeCanvas");
+    const immEntries = [];
+    if (!isIntraday && Array.isArray(syncCalendarDates) && syncCalendarDates.length > 1) {
+      const dateIdxMap = new Map();
+      for (let i = 0; i < syncCalendarDates.length; i++) dateIdxMap.set(syncCalendarDates[i], i);
+      const immIsos = collectSemiAnnualImmDatesInRange(
+        syncCalendarDates[0],
+        syncCalendarDates[syncCalendarDates.length - 1]
+      );
+      for (const immIso of immIsos) {
+        const dayIdx = dateIdxMap.get(immIso);
+        if (dayIdx === undefined) continue;
+        immEntries.push({ immIso, dayIdx, shortTag: "IMM" });
+      }
+    }
+
+    const immDom = [];
+    if (mainOverlayEl) mainOverlayEl.innerHTML = "";
+    if (tapeOverlayEl) tapeOverlayEl.innerHTML = "";
+    if (immEntries.length && mainOverlayEl && tapeOverlayEl) {
+      for (const entry of immEntries) {
+        const mLine = document.createElement("div");
+        mLine.className = "tv-imm-line";
+        mainOverlayEl.appendChild(mLine);
+
+        const tLine = document.createElement("div");
+        tLine.className = "tv-imm-line";
+        tapeOverlayEl.appendChild(tLine);
+
+        const tTag = document.createElement("span");
+        tTag.className = "tv-imm-tag";
+        tTag.textContent = entry.shortTag;
+        tTag.title = `Semi-Annual IMM Roll (${entry.immIso})`;
+        tapeOverlayEl.appendChild(tTag);
+
+        immDom.push({ entry, mLine, tLine, tTag });
+      }
+    } else {
+      clearImmOverlays();
+    }
+
+    const syncImmOverlays = () => {
+      if (disposed || !immDom.length || !mainOverlayEl || !tapeOverlayEl || !mainCanvasEl || !tapeCanvasEl) {
+        return;
+      }
+      const mainTs = mainChart.timeScale();
+      const tapeTs = tapeChart.timeScale();
+      const mainPlotW = Math.max(0, mainTs.width() || Math.max(0, mainCanvasEl.clientWidth - 78));
+      const mainTsH = typeof mainTs.height === "function" ? mainTs.height() || 0 : 0;
+      const mainPlotH = Math.max(0, mainCanvasEl.clientHeight - mainTsH);
+      const tapePlotW = Math.max(0, tapeTs.width() || Math.max(0, tapeCanvasEl.clientWidth - 78));
+      const tapeTsH = typeof tapeTs.height === "function" ? tapeTs.height() || 26 : 26;
+      const tapePlotH = Math.max(0, tapeCanvasEl.clientHeight - tapeTsH);
+
+      mainOverlayEl.style.top = `${mainCanvasEl.offsetTop}px`;
+      mainOverlayEl.style.left = "0px";
+      mainOverlayEl.style.width = `${mainPlotW}px`;
+      mainOverlayEl.style.height = `${mainPlotH}px`;
+
+      tapeOverlayEl.style.top = `${tapeCanvasEl.offsetTop}px`;
+      tapeOverlayEl.style.left = "0px";
+      tapeOverlayEl.style.width = `${tapePlotW}px`;
+      tapeOverlayEl.style.height = `${tapePlotH}px`;
+
+      const visibleLines = [];
+      let lastTagX = -Infinity;
+      for (const item of immDom) {
+        const { entry, mLine, tLine, tTag } = item;
+        const xMain = mainTs.timeToCoordinate(entry.immIso);
+        const tapeLogical = entry.dayIdx * slotsPerDay + (slotsPerDay - 1) / 2;
+        const xTape =
+          typeof tapeTs.logicalToCoordinate === "function" ? tapeTs.logicalToCoordinate(tapeLogical) : xMain;
+
+        const showMain = Number.isFinite(xMain) && xMain >= 1 && xMain <= mainPlotW - 2;
+        const showTape = Number.isFinite(xTape) && xTape >= 1 && xTape <= tapePlotW - 2;
+        if (showMain) {
+          mLine.style.display = "block";
+          mLine.style.left = `${xMain.toFixed(1)}px`;
+        } else {
+          mLine.style.display = "none";
+        }
+        if (showTape) {
+          tLine.style.display = "block";
+          tLine.style.left = `${xTape.toFixed(1)}px`;
+        } else {
+          tLine.style.display = "none";
+        }
+        const showTag = showTape && xTape >= 18 && xTape <= tapePlotW - 18 && xTape - lastTagX >= 40;
+        if (showTag) {
+          tTag.style.display = "block";
+          tTag.style.left = `${xTape.toFixed(1)}px`;
+          lastTagX = xTape;
+        } else {
+          tTag.style.display = "none";
+        }
+        if (showMain || showTape) {
+          visibleLines.push({
+            immIso: entry.immIso,
+            shortTag: entry.shortTag,
+            xMain: showMain ? xMain : null,
+            xTape: showTape ? xTape : null,
+            showTag,
+          });
+        }
+      }
+      tvActiveImmSnapshot = {
+        mainPlotW,
+        mainPlotH,
+        tapePlotW,
+        tapePlotH,
+        lines: visibleLines,
+      };
+    };
 
     const mainToTape = (r) =>
       isIntraday
@@ -3445,19 +3729,23 @@
 
     syncWidths();
     pushMainToTapeRange(mainChart.timeScale().getVisibleLogicalRange());
+    syncImmOverlays();
     const rafId = requestAnimationFrame(() => {
       if (disposed) return;
       syncWidths();
       pushMainToTapeRange(mainChart.timeScale().getVisibleLogicalRange());
+      syncImmOverlays();
     });
 
     mainChart.timeScale().subscribeVisibleLogicalRangeChange((r) => {
       pushMainToTapeRange(r);
       syncWidths();
+      syncImmOverlays();
     });
     tapeChart.timeScale().subscribeVisibleLogicalRangeChange((r) => {
       pushTapeToMainRange(r);
       syncWidths();
+      syncImmOverlays();
     });
 
     // Bidirectional crosshair & legend synchronization
@@ -3538,16 +3826,20 @@
     let ro = null;
     if (typeof ResizeObserver === "function") {
       ro = new ResizeObserver(() => {
-        if (!disposed) syncWidths();
+        if (!disposed) {
+          syncWidths();
+          syncImmOverlays();
+        }
       });
-      const mc = el("tvMainCanvas");
-      if (mc) ro.observe(mc);
+      if (mainCanvasEl) ro.observe(mainCanvasEl);
+      if (tapeCanvasEl) ro.observe(tapeCanvasEl);
     }
 
     tvSyncCleanup = () => {
       disposed = true;
       cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
+      clearImmOverlays();
     };
   }
 
@@ -3572,17 +3864,23 @@
     const rangeLbl = state.tv.range !== "ALL" ? ` · ${state.tv.range}` : "";
     titleEl.textContent = `Execution Print Tape — ${modeLbl}${rangeLbl} Timestamped DTCC Trades & Notional ($M)`;
 
-    const presentSources = [...new Set(tapeRows.map((r) => r.source))].sort();
+    const presentSources = [...new Set(tapeRows.map((r) => r.source))].sort((a, b) => {
+      const oa = TAPE_UWIN_ORDER[a] || 0;
+      const ob = TAPE_UWIN_ORDER[b] || 0;
+      if (oa !== ob) return oa - ob;
+      return a.localeCompare(b);
+    });
     srcWrap.innerHTML = presentSources
       .map((s) => {
         const muted = state.tv.hiddenSources.has(s);
         const col = SOURCE_COLORS[s] || "#94a3b8";
-        const dotCls = s === "uwin_unwind" ? "tv-dot is-uwin-dot" : "tv-dot";
+        const dotCls = uwinDotClass(s);
         return `<button type="button" class="tv-source-pill ${muted ? "muted" : ""}" data-tape-src="${escapeHtml(s)}" title="Toggle ${escapeHtml(sourceLabel(s))}"><span class="${dotCls}" style="background:${col}"></span>${escapeHtml(sourceLabel(s))}</button>`;
       })
       .join("");
 
     const showEmpty = (msg) => {
+      clearImmOverlays();
       canvas.classList.add("hidden");
       legendEl.innerHTML = "";
       emptyEl.textContent = msg;
@@ -3689,9 +3987,10 @@
             const grp = buckets[b];
             if (!grp.length) continue;
             let rep = grp[grp.length - 1];
-            const activeUwin = grp.find((x) => !x._isMuted && x.isUwin);
-            if (activeUwin) {
-              rep = activeUwin;
+            const activeUwinList = grp.filter((x) => !x._isMuted && x.isUwin);
+            if (activeUwinList.length) {
+              activeUwinList.sort((a, b) => (TAPE_UWIN_ORDER[a.source] || 99) - (TAPE_UWIN_ORDER[b.source] || 99));
+              rep = activeUwinList[0];
             } else {
               for (let g = grp.length - 1; g >= 0; g--) {
                 if (!grp[g]._isMuted) {
@@ -3713,13 +4012,11 @@
         }
 
         let repDay = dayPlaced[dayPlaced.length - 1];
-        for (let j = dayPlaced.length - 1; j >= 0; j--) {
-          if (!dayPlaced[j]._isMuted && dayPlaced[j].isUwin) {
-            repDay = dayPlaced[j];
-            break;
-          }
-        }
-        if (repDay._isMuted) {
+        const dayActiveUwin = dayPlaced.filter((x) => !x._isMuted && x.isUwin);
+        if (dayActiveUwin.length) {
+          dayActiveUwin.sort((a, b) => (TAPE_UWIN_ORDER[a.source] || 99) - (TAPE_UWIN_ORDER[b.source] || 99));
+          repDay = dayActiveUwin[0];
+        } else if (repDay._isMuted) {
           for (let j = dayPlaced.length - 1; j >= 0; j--) {
             if (!dayPlaced[j]._isMuted) {
               repDay = dayPlaced[j];
@@ -3837,9 +4134,9 @@
       });
     }
 
-    const tapeCarrierSeries = allCarrierPoints ? addInvisibleTimelineSeries(tvTapeChart, allCarrierPoints) : null;
+    if (allCarrierPoints) addInvisibleTimelineSeries(tvTapeChart, allCarrierPoints);
     const toPts = (list) => list.map((r) => ({ time: r._tapeTime, value: Number(r.plotVal.toFixed(4)) }));
-    let tapeRefSeries = tapeCarrierSeries;
+    let tapeRefSeries = null;
 
     // Layer 1 (bottom z-layer): disabled print types rendered as faded gray background points
     const mutedNormal = mutedRows.filter((r) => !r.isUwin);
@@ -3920,10 +4217,74 @@
       }
     }
 
-    // Layer 3 (top z-layer): high-contrast 3-layer UWIN bullseye beacons
-    const enabledUwin = enabledRows.filter((r) => r.isUwin);
-    if (enabledUwin.length) {
-      const uPts = toPts(enabledUwin);
+    // Layer 3 (top z-layer): 3-bucket UWIN rings ordered by visual urgency (IMM Roll -> Tactical -> Widened)
+    const enabledUwinImm = enabledRows.filter((r) => r.source === "uwin_imm_roll");
+    if (enabledUwinImm.length) {
+      const uPts = toPts(enabledUwinImm);
+      const ring = tvTapeChart.addLineSeries({
+        color: isDark ? "#94a3b8" : "#64748b",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 4.6 : 5.4,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      });
+      ring.setData(uPts);
+      const core = tvTapeChart.addLineSeries({
+        color: isDark ? "#131b26" : "#ffffff",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 2.4 : 2.9,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: true,
+      });
+      core.setData(uPts);
+      if (!tapeRefSeries) tapeRefSeries = core;
+    }
+
+    const enabledUwinTactical = enabledRows.filter((r) => r.source === "uwin_tactical");
+    if (enabledUwinTactical.length) {
+      const uPts = toPts(enabledUwinTactical);
+      const halo = tvTapeChart.addLineSeries({
+        color: isDark ? "rgba(16, 185, 129, 0.20)" : "rgba(5, 150, 105, 0.16)",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 6.8 : 8.0,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      });
+      halo.setData(uPts);
+      const ring = tvTapeChart.addLineSeries({
+        color: isDark ? "#10b981" : "#059669",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 5.3 : 6.3,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      });
+      ring.setData(uPts);
+      const core = tvTapeChart.addLineSeries({
+        color: isDark ? "#131b26" : "#ffffff",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 2.5 : 3.0,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: true,
+      });
+      core.setData(uPts);
+      if (!tapeRefSeries) tapeRefSeries = core;
+    }
+
+    const enabledUwinWidened = enabledRows.filter(
+      (r) => r.source === "uwin_widened" || r.source === "uwin_unwind"
+    );
+    if (enabledUwinWidened.length) {
+      const uPts = toPts(enabledUwinWidened);
       const halo = tvTapeChart.addLineSeries({
         color: isDark ? "rgba(255, 71, 87, 0.30)" : "rgba(220, 38, 38, 0.24)",
         lineVisible: false,
@@ -3964,6 +4325,10 @@
       let vColor;
       if (r._isMuted) {
         vColor = ghostVolColor;
+      } else if (r.source === "uwin_imm_roll") {
+        vColor = isDark ? "rgba(148, 163, 184, 0.36)" : "rgba(100, 116, 139, 0.34)";
+      } else if (r.source === "uwin_tactical") {
+        vColor = isDark ? "rgba(16, 185, 129, 0.62)" : "rgba(5, 150, 105, 0.54)";
       } else if (r.isUwin) {
         vColor = isDark ? "rgba(255, 71, 87, 0.72)" : "rgba(220, 38, 38, 0.62)";
       } else {
@@ -4009,10 +4374,32 @@
       const tenorBadge = multiTenor
         ? `<span class="tv-tape-tenor" style="background:${col}">${escapeHtml(metaTenor)}</span>`
         : "";
-      const dotCls = meta.isUwin && !meta._isMuted ? "tv-dot is-uwin-dot" : "tv-dot";
-      const srcTxt = meta.isUwin
-        ? `Unwind (UWIN${meta.origExecDate ? ` · Opened ${meta.origExecDate}` : ""})`
-        : sourceLabel(meta.source);
+      const dotCls = meta.isUwin && !meta._isMuted ? uwinDotClass(meta.source) : "tv-dot";
+      let srcTxt;
+      if (meta.isUwin) {
+        const holdTxt =
+          Number.isFinite(meta.holdDays) && meta.holdDays >= 0.5 ? ` · ${Math.round(meta.holdDays)}d hold` : "";
+        const openSpTxt =
+          meta.openSpread !== null && Number.isFinite(meta.openSpread)
+            ? ` @ ${fmtNum(meta.openSpread, 0)} bps`
+            : "";
+        const openTxt = meta.origExecDate ? ` · Opened ${meta.origExecDate}${openSpTxt}` : "";
+        const deltaTxt =
+          meta.deltaBps !== null && Number.isFinite(meta.deltaBps)
+            ? ` ${meta.deltaBps >= 0 ? "+" : ""}${fmtNum(meta.deltaBps, 0)} bps`
+            : "";
+        if (meta.uwinBucket === "imm_roll" || meta.source === "uwin_imm_roll") {
+          srcTxt = `Unwind (IMM Roll${meta.origExecDate ? ` · Opened ${meta.origExecDate}` : ""}${holdTxt})`;
+        } else if (meta.uwinBucket === "widened" || meta.source === "uwin_widened") {
+          srcTxt = `Unwind (Widened${deltaTxt}${openTxt}${holdTxt})`;
+        } else if (meta.uwinBucket === "tactical" || meta.source === "uwin_tactical") {
+          srcTxt = `Unwind (Tactical${deltaTxt}${openTxt}${holdTxt})`;
+        } else {
+          srcTxt = `Unwind (UWIN${openTxt}${holdTxt})`;
+        }
+      } else {
+        srcTxt = sourceLabel(meta.source);
+      }
       const mutedNote = meta._isMuted ? `<span class="tv-metric-note">Muted</span>` : "";
       legendEl.innerHTML = `<div class="tv-ohlc-row">
         <span class="${dotCls}" style="background:${col}"></span>
@@ -4079,6 +4466,7 @@
         tapeChart: tvTapeChart,
         slotsPerDay,
         isIntraday: useIntradaySync,
+        syncCalendarDates: useDailySync ? syncCalendarDates : null,
         mainRefSeries: syncContext.mainRefSeries,
         fallbackMainVal: syncContext.fallbackMainVal,
         tapeRefSeries,
@@ -4094,6 +4482,7 @@
         renderTapeLegend,
       });
     } else {
+      clearImmOverlays();
       tvTapeChart.timeScale().fitContent();
     }
   }
@@ -4305,7 +4694,7 @@
         activeTenors,
         syncIntradayTimes: allTimes,
         syncContext: {
-          mainRefSeries: mainCarrier1D || tenorEntries[0]?.series || null,
+          mainRefSeries: tenorEntries[0]?.series || mainCarrier1D || null,
           fallbackMainVal: lastMainVal1D,
           mainValByKey: mainValByKey1D,
           onMainHoverKey: (k) => renderIntradayLegend(findMainHit1D(k)),
@@ -4773,7 +5162,8 @@
       scaleMode: tv.compareScale,
       showVol: tv.showVol,
     });
-    let cmpMainRefSeries = isIntraday1D ? addInvisibleTimelineSeries(tvMainChart, cmpIntradayTimes) : null;
+    if (isIntraday1D) addInvisibleTimelineSeries(tvMainChart, cmpIntradayTimes);
+    let cmpMainRefSeries = null;
     const cmpMainValByKey = new Map();
 
     const chipEntries = [];
@@ -7937,6 +8327,53 @@
           ctx.textBaseline = "middle";
           ctx.fillText(el("tvTapeTitle")?.textContent || "Execution Print Tape", Math.round(12 * dpr), mainSnap.height + dividerH / 2);
           ctx.drawImage(tapeSnap, 0, mainSnap.height + dividerH);
+          if (tvActiveImmSnapshot && Array.isArray(tvActiveImmSnapshot.lines) && tvActiveImmSnapshot.lines.length) {
+            ctx.save();
+            const lineCol = isDark ? "rgba(148, 163, 184, 0.28)" : "rgba(100, 116, 139, 0.30)";
+            const tagBg = isDark ? "rgba(19, 27, 38, 0.85)" : "rgba(255, 255, 255, 0.90)";
+            const tagFg = isDark ? "rgba(148, 163, 184, 0.88)" : "rgba(71, 85, 105, 0.90)";
+            ctx.strokeStyle = lineCol;
+            ctx.lineWidth = Math.max(1, dpr);
+            ctx.setLineDash([4 * dpr, 4 * dpr]);
+            const mH = Math.round(tvActiveImmSnapshot.mainPlotH * dpr);
+            const tTop = mainSnap.height + dividerH;
+            const tH = Math.round(tvActiveImmSnapshot.tapePlotH * dpr);
+            for (const ln of tvActiveImmSnapshot.lines) {
+              if (ln.xMain !== null && Number.isFinite(ln.xMain)) {
+                const xm = Math.round(ln.xMain * dpr) + 0.5;
+                ctx.beginPath();
+                ctx.moveTo(xm, 0);
+                ctx.lineTo(xm, mH);
+                ctx.stroke();
+              }
+              if (ln.xTape !== null && Number.isFinite(ln.xTape)) {
+                const xt = Math.round(ln.xTape * dpr) + 0.5;
+                ctx.beginPath();
+                ctx.moveTo(xt, tTop);
+                ctx.lineTo(xt, tTop + tH);
+                ctx.stroke();
+                if (ln.showTag) {
+                  ctx.save();
+                  ctx.setLineDash([]);
+                  ctx.font = `600 ${Math.round(9 * dpr)}px "JetBrains Mono", ui-monospace, monospace`;
+                  const tw = ctx.measureText(ln.shortTag).width + 8 * dpr;
+                  const th = 13 * dpr;
+                  const tx = xt - tw / 2;
+                  const ty = tTop + 4 * dpr;
+                  ctx.fillStyle = tagBg;
+                  ctx.fillRect(tx, ty, tw, th);
+                  ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.25)" : "rgba(100, 116, 139, 0.28)";
+                  ctx.strokeRect(tx, ty, tw, th);
+                  ctx.fillStyle = tagFg;
+                  ctx.textAlign = "center";
+                  ctx.textBaseline = "middle";
+                  ctx.fillText(ln.shortTag, xt, ty + th / 2);
+                  ctx.restore();
+                }
+              }
+            }
+            ctx.restore();
+          }
           outDataUrl = comp.toDataURL("image/png");
         }
         const a = document.createElement("a");

@@ -30,9 +30,11 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 from build_ice_reference_map import load_ice_reference_map  # noqa: E402
 from issuer_taxonomy import (  # noqa: E402
+    DEBT_STACK_OVERRIDES,
     build_issuer_taxonomy_payload,
     build_taxonomy_metadata,
     get_quoting_recovery,
+    resolve_entity_key,
 )
 
 API_FMT = (
@@ -226,17 +228,30 @@ SOURCE_ORDER = [
 ]
 FLAGGED_NULL_SPREAD_SOURCES = {"bilateral_action", "lifecycle_unpriced", "chum_bucket"}
 FLAG_SUBFLAG_ORDER: tuple[tuple[str, str], ...] = (
-    # Unpriced Prints (lifecycle_unpriced) — 5 benign scenarios (multi-match allowed)
+    # Unpriced Prints (lifecycle_unpriced) — benign / non-price-forming scenarios (multi-match allowed)
     ("unpriced:nova", "Unpriced Novation"),
+    ("unpriced:clrg", "Unpriced Clearing Leg (CLRG)"),
     ("unpriced:tiny_notional", "Tiny / Dummy Notional"),
     ("unpriced:zero_fee", "Explicit Zero Fee & No Quote"),
     ("unpriced:expired", "Already Expired"),
     ("unpriced:blank_std_cpn", "Blank-Fee Std Coupon"),
+    ("unpriced:blank_quote", "Blank-Quote / Non-IMM"),
+    ("unpriced:portfolio_burst", "Portfolio Burst Allocation"),
     # Bilateral Action Type (bilateral_action)
     ("bilateral:modi", "Modification (MODI)"),
     ("bilateral:term", "Termination (TERM)"),
     ("bilateral:exer", "Exercise (EXER)"),
     ("bilateral:revi", "Revival (REVI)"),
+    ("bilateral:uwin", "Unwind (UWIN)"),
+    ("bilateral:nova_split", "Novation / Split-Lot Stub"),
+    # Chum Bucket diagnostics (chum_bucket)
+    ("chum:comp", "Compression (COMP/ETRM)"),
+    ("chum:small_notional", "Sub-$50k Notional"),
+    ("chum:non_ufro_fee", "Non-UFRO Fee Type"),
+    ("chum:ultra_short", "Ultra-Short (<18d)"),
+    ("chum:monetary_spread", "Monetary Spread Unit"),
+    ("chum:blank_cpn_ufro", "Blank-Coupon UFRO"),
+    ("chum:infeasible", "Infeasible / Unresolved Quote"),
 )
 FLAG_SUBFLAG_LABELS: dict[str, str] = dict(FLAG_SUBFLAG_ORDER)
 DEFAULT_ICE_DIR = Path("data/ice_settlements")
@@ -1562,19 +1577,50 @@ def bucket_tenor(tenor_yrs: pd.Series) -> pd.Series:
     return pd.Series(np.select(conds, labels, default="Other"), index=tenor_yrs.index, dtype="object")
 
 
+_NORM_TOKEN_EXPAND: dict[str, str] = {
+    "BD": "BOND",
+    "ENT": "ENTERTAINMENT",
+    "ENTPERS": "ENTERPRISES",
+    "TR": "TRUST",
+    "BK": "BANK",
+    "BCO": "BANCO",
+    "HLDG": "HOLDINGS",
+    "BKG": "BANKING",
+}
+_NORM_STOPWORDS = frozenset({"OF", "AND", "THE", "HOLDINGS", "HOLDING", "GROUP", "COMPANY", "CO"})
+_NORM_ENTITY_KEY_CACHE: dict[str, str] = {}
+
+
 def _norm_entity_key(name: str) -> str:
     """Normalize issuer/entity name for cross-source matching (DTCC <-> ICE EOD)."""
-    base = re.sub(r"\s*\(Sub\)\s*$", "", str(name or ""), flags=re.I)
+    raw = str(name or "")
+    cached = _NORM_ENTITY_KEY_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    base = re.sub(r"\s*\(Sub\)\s*$", "", raw, flags=re.I).strip()
     wl = _match_watchlist(base)
     if wl is not None:
-        return wl[0].upper()
-    s = re.sub(r"[^A-Z0-9]+", " ", base.upper()).strip()
-    s = re.sub(
-        r"\b(?:INC|INCORPORATED|CORP|CORPORATION|COP|CO|COMPANY|LTD|LIMITED|PLC|LLC|LP|NV|SA|SE|AG|BV|SPA|AB|ASA|GROUP|HOLDINGS|HLDGS|INTL|INTERNATIONAL|THE)\b",
-        "",
-        s,
-    )
-    return re.sub(r"\s+", " ", s).strip()
+        res = wl[0].upper()
+        _NORM_ENTITY_KEY_CACHE[raw] = res
+        return res
+    s = re.sub(r"\bP\.?\s*L\.?\s*C\.?\b", "PLC", base, flags=re.I)
+    s = re.sub(r"\s*/[A-Z]+\s*$", "", s, flags=re.I)
+    s = re.sub(r"^\s*(?:AB|AKTIEBOLAGET)\s+", "", s, flags=re.I)
+    s = re.sub(r"^\s*ST\.?\s+(QATAR|ISRAEL|KUWAIT|BAHRAIN|LIBYA)\b", r"STATE \1", s, flags=re.I)
+    key = resolve_entity_key(s)
+    if not key or key == "UNKNOWN":
+        key = re.sub(r"[^A-Z0-9]+", " ", s.upper()).strip()
+    key = re.sub(r"^(?:AB|AKTIEBOLAGET)\s+", "", key)
+    key = re.sub(r"^ST\.?\s+(QATAR|ISRAEL|KUWAIT|BAHRAIN|LIBYA)\b", r"STATE \1", key)
+    tokens: list[str] = []
+    for tok in key.split():
+        exp = _NORM_TOKEN_EXPAND.get(tok, tok)
+        if exp in _NORM_STOPWORDS:
+            continue
+        tokens.append(exp)
+    res = " ".join(tokens).strip() if tokens else (re.sub(r"\s+", " ", key).strip() or key)
+    _NORM_ENTITY_KEY_CACHE[raw] = res
+    return res
 
 
 def _load_raw_ice_eod_frame(
@@ -2246,6 +2292,61 @@ def _unify_issuer_case(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def _detect_portfolio_burst_mask(df: pd.DataFrame) -> np.ndarray:
+    """Non-destructively identify multi-issuer CDX skew / basket package allocations.
+
+    Returns a boolean array aligned with ``df`` without mutating ``other_pmt`` or ``spread_raw``.
+    """
+    n = len(df)
+    out = np.zeros(n, dtype=bool)
+    if n == 0:
+        return out
+
+    # 1. Equal-penny UFRO bursts: >= 3 distinct issuers sharing (trade_date, notional, other_pmt)
+    ufro_mask = (
+        df["other_pmt"].notna()
+        & (df["other_pmt"] > 0)
+        & df["notional"].notna()
+        & (df["notional"] > 0)
+        & df["trade_date"].notna()
+    ).to_numpy(dtype=bool)
+    if ufro_mask.any():
+        pos = np.flatnonzero(ufro_mask)
+        ufro_df = pd.DataFrame(
+            {
+                "issuer": df["issuer"].values[pos],
+                "trade_date": df["trade_date"].values[pos],
+                "_not": np.round(df["notional"].to_numpy(dtype=float)[pos], 0),
+                "_pmt": np.round(df["other_pmt"].to_numpy(dtype=float)[pos], 2),
+            }
+        )
+        issuer_cnt = ufro_df.groupby(["trade_date", "_not", "_pmt"])["issuer"].transform("nunique").to_numpy()
+        out[pos[issuer_cnt >= 3]] = True
+
+    # 2. Simultaneous direct-spread bursts: >= 4 distinct issuers sharing (5min bucket, notional, spread)
+    spr_mask = (
+        df["spread_raw"].notna()
+        & (df["spread_raw"] > 0)
+        & df["notional"].notna()
+        & (df["notional"] > 0)
+        & df["exec_ts"].notna()
+    ).to_numpy(dtype=bool)
+    if spr_mask.any():
+        pos = np.flatnonzero(spr_mask)
+        spr_df = pd.DataFrame(
+            {
+                "issuer": df["issuer"].values[pos],
+                "_bucket": df["exec_ts"].iloc[pos].dt.floor("5min").values,
+                "_not": np.round(df["notional"].to_numpy(dtype=float)[pos], 0),
+                "_spr": np.round(df["spread_raw"].to_numpy(dtype=float)[pos], 5),
+            }
+        )
+        issuer_cnt = spr_df.groupby(["_bucket", "_not", "_spr"])["issuer"].transform("nunique").to_numpy()
+        out[pos[issuer_cnt >= 4]] = True
+
+    return out
+
+
 def _filter_portfolio_bursts(df: pd.DataFrame) -> pd.DataFrame:
     """Neutralize multi-issuer CDX skew / basket package allocations from single-name pricing."""
     if df.empty:
@@ -2475,14 +2576,33 @@ def _resolve_ufro_spreads(
     row_recovery: np.ndarray | None = None,
     clean_puf_pct: np.ndarray | None = None,
     eff_recovery: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    in_nova_event_block: np.ndarray | None = None,
+    is_corr_of_nova: np.ndarray | None = None,
+    is_backdated_stub: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Resolve UFRO prints in two passes: uncapped first, then tiered capped-notional verification.
 
-    Returns (exact_5m_fingerprint, capped_notional_basis) arrays aligned to df.
+    Returns (exact_5m_fingerprint, capped_notional_basis, is_nova_split_post) arrays aligned to df.
     """
     n_rows = len(df)
     exact_5m_fp = np.zeros(n_rows, dtype=bool)
     cap_basis = np.full(n_rows, "", dtype=object)
+    is_nova_split_post = np.zeros(n_rows, dtype=bool)
+    nova_blk_arr = (
+        np.asarray(in_nova_event_block, dtype=bool)
+        if in_nova_event_block is not None
+        else np.zeros(n_rows, dtype=bool)
+    )
+    corr_nova_arr = (
+        np.asarray(is_corr_of_nova, dtype=bool)
+        if is_corr_of_nova is not None
+        else np.zeros(n_rows, dtype=bool)
+    )
+    backdated_arr = (
+        np.asarray(is_backdated_stub, dtype=bool)
+        if is_backdated_stub is not None
+        else np.zeros(n_rows, dtype=bool)
+    )
 
     if clean_puf_pct is None:
         clean_puf_pct = np.full(n_rows, np.nan, dtype=float)
@@ -2559,7 +2679,7 @@ def _resolve_ufro_spreads(
         & ccy_ok
     )
     if not m_ufro.any():
-        return exact_5m_fp, cap_basis
+        return exact_5m_fp, cap_basis, is_nova_split_post
 
     coupon_arr = (
         df["effective_coupon_bps"].values
@@ -2651,6 +2771,9 @@ def _resolve_ufro_spreads(
                 )
         return by_iss_ten, by_iss_long
 
+    window_3d = 3.0 * 86_400.0
+    window_10d = 10.0 * 86_400.0
+    window_21d = 21.0 * 86_400.0
     window_30d = 30.0 * 86_400.0
     window_45d = 45.0 * 86_400.0
     window_60d = 60.0 * 86_400.0
@@ -2663,14 +2786,11 @@ def _resolve_ufro_spreads(
         if entry is None:
             return None
         t_arr, s_arr, ten_arr = entry
-        lo = int(np.searchsorted(t_arr, t_i - window_45d, side="left"))
-        hi = int(np.searchsorted(t_arr, t_i + window_45d, side="right"))
-        if hi > lo:
-            return float(np.median(s_arr[lo:hi])), float(np.median(ten_arr[lo:hi]))
-        lo60 = int(np.searchsorted(t_arr, t_i - window_60d, side="left"))
-        hi60 = int(np.searchsorted(t_arr, t_i + window_60d, side="right"))
-        if hi60 > lo60:
-            return float(np.median(s_arr[lo60:hi60])), float(np.median(ten_arr[lo60:hi60]))
+        for win in (window_3d, window_10d, window_21d, window_45d, window_60d):
+            lo = int(np.searchsorted(t_arr, t_i - win, side="left"))
+            hi = int(np.searchsorted(t_arr, t_i + win, side="right"))
+            if hi > lo:
+                return float(np.median(s_arr[lo:hi])), float(np.median(ten_arr[lo:hi]))
         lo90 = int(np.searchsorted(t_arr, t_i - window_90d, side="left"))
         hi90 = int(np.searchsorted(t_arr, t_i + window_90d, side="right"))
         if (hi90 - lo90) >= 2:
@@ -2682,15 +2802,15 @@ def _resolve_ufro_spreads(
         return None
 
     def _window_anchor_corroborated(
-        entry: tuple[np.ndarray, np.ndarray, np.ndarray] | None, t_i: float
+        entry: tuple[np.ndarray, np.ndarray, np.ndarray] | None, t_i: float, min_k: int = 2
     ) -> tuple[float, float] | None:
         if entry is None:
             return None
         t_arr, s_arr, ten_arr = entry
-        for win in (window_45d, window_60d, window_90d):
+        for win in (window_10d, window_21d, window_45d, window_60d, window_90d):
             lo = int(np.searchsorted(t_arr, t_i - win, side="left"))
             hi = int(np.searchsorted(t_arr, t_i + win, side="right"))
-            if (hi - lo) >= 2:
+            if (hi - lo) >= min_k:
                 sub_t = t_arr[lo:hi]
                 sub_s = s_arr[lo:hi]
                 sub_ten = ten_arr[lo:hi]
@@ -2727,9 +2847,10 @@ def _resolve_ufro_spreads(
         return interp_s, interp_ten
 
     def _scale_for_tenor(anc_s: float, anc_t: float, target_t: float, same_bucket: bool) -> float:
-        if anc_s < 350.0 and np.isfinite(target_t) and target_t > 0 and np.isfinite(anc_t) and anc_t > 0:
+        if anc_s < 700.0 and np.isfinite(target_t) and target_t > 0 and np.isfinite(anc_t) and anc_t > 0:
             if (same_bucket and target_t < anc_t * 0.85) or ((not same_bucket) and target_t < anc_t):
-                return anc_s * max(0.25, (target_t / anc_t) ** 0.75)
+                alpha = 0.75 if anc_s <= 350.0 else 0.75 * (700.0 - anc_s) / 350.0
+                return anc_s * max(0.25, (target_t / anc_t) ** alpha)
         return anc_s
 
     # =========================================================================
@@ -2780,10 +2901,18 @@ def _resolve_ufro_spreads(
 
             fin_plus = np.isfinite(s_plus)
             fin_minus = np.isfinite(s_minus)
+            # Physical risk-free upper bound on coupon value: upfront above this cannot be negative-spread
             pos_cpn = coupon_arr[pos_i]
-            high_cpn_uncertain = np.isfinite(pos_cpn) & (pos_cpn >= 300.0) & (u_pos <= 0.28)
+            rpv_rf = np.where(
+                tenor_arr[pos_i] > 0,
+                (1.0 - np.exp(-risk_free_rate * tenor_arr[pos_i])) / risk_free_rate,
+                0.0,
+            )
+            u_max_tight = (pos_cpn / 10_000.0) * rpv_rf + acc_pct[pos_i] + 0.005
+            high_cpn_uncertain = np.isfinite(pos_cpn) & (pos_cpn >= 300.0) & (u_pos <= u_max_tight)
+            is_nova_like_pos = (event_arr[pos_i] == "NOVA") | corr_nova_arr[pos_i]
 
-            only_plus = fin_plus & (~fin_minus) & (~high_cpn_uncertain)
+            only_plus = fin_plus & (~fin_minus) & (~high_cpn_uncertain) & (~is_nova_like_pos)
             if only_plus.any():
                 hit_i = pos_i[only_plus]
                 par_bps[hit_i] = s_plus[only_plus]
@@ -2791,7 +2920,7 @@ def _resolve_ufro_spreads(
                 clean_puf_pct[hit_i] = cu_plus[only_plus] * 100.0
                 eff_recovery[hit_i] = row_recovery[hit_i]
 
-            only_minus = (~fin_plus) & fin_minus
+            only_minus = (~fin_plus) & fin_minus & (~is_nova_like_pos)
             if only_minus.any():
                 hit_i = pos_i[only_minus]
                 par_bps[hit_i] = s_minus[only_minus]
@@ -2799,13 +2928,14 @@ def _resolve_ufro_spreads(
                 clean_puf_pct[hit_i] = cu_minus[only_minus] * 100.0
                 eff_recovery[hit_i] = row_recovery[hit_i]
 
-            both_ok = (fin_plus & fin_minus) | (fin_plus & (~fin_minus) & high_cpn_uncertain)
+            both_ok = (fin_plus | fin_minus) & (~only_plus) & (~only_minus)
             if both_ok.any():
                 anchor_sources = {"direct_bps", "direct_spread", "clean_price", "ufro_signed"}
                 base_ok = (
                     (notional > 0.0)
                     & (notional_usd >= 50_000.0)
                     & (event_arr != "NOVA")
+                    & (~corr_nova_arr)
                     & valid_ts
                     & np.isfinite(tenor_arr)
                     & (tenor_arr >= 0.05)
@@ -2846,14 +2976,22 @@ def _resolve_ufro_spreads(
                         return _scale_for_tenor(cross_b[0], cross_b[1], tenor_yrs, same_bucket=False)
                     return None
 
-                # Downgrade corrupted ufro_unambiguous outliers contradicting Tier-1A anchors
+                # Downgrade corrupted ufro_unambiguous outliers contradicting Tier-1 anchors
                 newt_unamb_by_issuer: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-                if tier1b_mask.any():
+                trad_unamb_mask = (
+                    (src == "ufro_unambiguous")
+                    & (~is_capped)
+                    & (action_arr == "NEWT")
+                    & (event_arr == "TRAD")
+                    & (~backdated_arr)
+                    & base_ok
+                )
+                if trad_unamb_mask.any():
                     u_df = pd.DataFrame(
                         {
-                            "issuer": df["issuer"].values[tier1b_mask],
-                            "ts": ts_sec[tier1b_mask],
-                            "s": par_bps[tier1b_mask],
+                            "issuer": df["issuer"].values[trad_unamb_mask],
+                            "ts": ts_sec[trad_unamb_mask],
+                            "s": par_bps[trad_unamb_mask],
                         }
                     ).sort_values("ts")
                     for iss, grp in u_df.groupby("issuer", sort=False):
@@ -2865,6 +3003,7 @@ def _resolve_ufro_spreads(
                 unamb_indices = np.where(
                     (src == "ufro_unambiguous") & (~is_capped) & valid_ts & np.isfinite(par_bps) & (par_bps > 0)
                 )[0]
+                window_15d = 15.0 * 86_400.0
                 for u_idx in unamb_indices:
                     p = float(par_bps[u_idx])
                     issuer = str(df["issuer"].iloc[u_idx])
@@ -2872,26 +3011,35 @@ def _resolve_ufro_spreads(
                     tb = str(tenor_buckets_arr[u_idx])
                     t_y = float(tenor_arr[u_idx])
                     act = action_arr[u_idx]
-                    if act != "NEWT":
-                        ref_anc = _lookup_tier1_anchor(issuer, t_i, tb, t_y)
-                        if ref_anc is not None and ref_anc > 0 and max(p, ref_anc) / min(p, ref_anc) >= 2.5:
+                    ref_t1 = _lookup_tier1_anchor(issuer, t_i, tb, t_y)
+                    corrob = 0
+                    entry_u = newt_unamb_by_issuer.get(issuer)
+                    if entry_u is not None:
+                        ut_arr, us_arr = entry_u
+                        lo = int(np.searchsorted(ut_arr, t_i - window_15d, side="left"))
+                        hi = int(np.searchsorted(ut_arr, t_i + window_15d, side="right"))
+                        for s_other in us_arr[lo:hi]:
+                            if s_other > 0 and max(p, float(s_other)) / min(p, float(s_other)) <= 1.5:
+                                corrob += 1
+                                if corrob >= 2:
+                                    break
+                    is_bad_unamb = False
+                    if act != "NEWT" and ref_t1 is not None and ref_t1 > 0 and max(p, ref_t1) / min(p, ref_t1) >= 2.5:
+                        is_bad_unamb = True
+                    elif ref_t1 is not None and ref_t1 > 0 and max(p, ref_t1) / min(p, ref_t1) >= 2.2 and abs(p - ref_t1) > 150.0 and corrob < 2:
+                        is_bad_unamb = True
+                    if is_bad_unamb:
+                        if backdated_arr[u_idx] or nova_blk_arr[u_idx] or corr_nova_arr[u_idx]:
+                            src[u_idx] = "bilateral_action"
+                            par_bps[u_idx] = np.nan
+                            clean_puf_pct[u_idx] = np.nan
+                            is_nova_split_post[u_idx] = True
+                        else:
                             src[u_idx] = "ufro_ambiguous"
-                    else:
-                        ref_1a = _lookup_tier1a_anchor(issuer, t_i, tb, t_y)
-                        if ref_1a is not None and ref_1a > 0 and max(p, ref_1a) / min(p, ref_1a) >= 3.0:
-                            corrob = 0
-                            entry_u = newt_unamb_by_issuer.get(issuer)
-                            if entry_u is not None:
-                                ut_arr, us_arr = entry_u
-                                lo = int(np.searchsorted(ut_arr, t_i - window_30d, side="left"))
-                                hi = int(np.searchsorted(ut_arr, t_i + window_30d, side="right"))
-                                for s_other in us_arr[lo:hi]:
-                                    if s_other > 0 and max(p, float(s_other)) / min(p, float(s_other)) <= 1.6:
-                                        corrob += 1
-                                        if corrob >= 2:
-                                            break
-                            if corrob < 2:
-                                src[u_idx] = "ufro_ambiguous"
+
+                # Rebuild Tier-1B anchor maps after pruning downgraded rows
+                tier1b_mask = (src == "ufro_unambiguous") & (~is_capped) & (action_arr == "NEWT") & base_ok
+                t1b_by_issuer_tenor, t1b_by_issuer_long = _build_anchor_maps(tier1b_mask)
 
                 # Tier 2 cross-coupon data per issuer (uncapped non-NOVA prints only)
                 dual_i = pos_i[both_ok]
@@ -2916,6 +3064,7 @@ def _resolve_ufro_spreads(
                     dual_df["cpn"].notna()
                     & dual_df["trade_date"].notna()
                     & (dual_df["event_type"] != "NOVA")
+                    & (~corr_nova_arr[dual_i])
                     & np.isfinite(dual_df["ten"])
                     & (dual_df["ten"] >= 1.5)
                     & np.isfinite(dual_df["s_minus"])
@@ -3016,61 +3165,168 @@ def _resolve_ufro_spreads(
                         return _scale_for_tenor(res_all[0], res_all[1], tenor_yrs, same_bucket=False)
                     return None
 
-                for row_idx, sp, sm, cup, cum in zip(dual_i, dual_plus, dual_minus, dual_cup, dual_cum):
-                    issuer = str(df["issuer"].iloc[row_idx])
-                    t_i = float(ts_sec[row_idx])
-                    t_y = float(tenor_arr[row_idx])
-                    tb = str(tenor_buckets_arr[row_idx])
-                    anc = _lookup_tier1_anchor(issuer, t_i, tb, t_y)
-                    if anc is None:
-                        anc = _lookup_tier2_anchor(issuer, t_i, t_y)
-                    if anc is None:
-                        ice_p = _lookup_ice_prior(issuer, bool(is_sub_arr[row_idx]), t_i)
-                        if ice_p is not None:
-                            anc = _scale_for_tenor(ice_p[0], ice_p[1], t_y, same_bucket=(tb == "5Y"))
+                # Unified 4-hop anchor resolution + guarded local propagation + NOVA/backdated outlier guards
+                prop_by_iss_ten: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+                prop_by_iss_long: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+                for hop in range(4):
+                    chg = 0
+                    for row_idx, sp, sm, cup, cum in zip(dual_i, dual_plus, dual_minus, dual_cup, dual_cum):
+                        if hop > 0 and src[row_idx] != "ufro_ambiguous":
+                            continue
+                        issuer = str(df["issuer"].iloc[row_idx])
+                        t_i = float(ts_sec[row_idx])
+                        t_y = float(tenor_arr[row_idx])
+                        tb = str(tenor_buckets_arr[row_idx])
+                        nlike = (event_arr[row_idx] == "NOVA") or bool(corr_nova_arr[row_idx])
+                        anc = _lookup_tier1_anchor(issuer, t_i, tb, t_y)
+                        if anc is None:
+                            anc = _lookup_tier2_anchor(issuer, t_i, t_y)
+                        if anc is None:
+                            ice_p = _lookup_ice_prior(issuer, bool(is_sub_arr[row_idx]), t_i)
+                            if ice_p is not None:
+                                anc = _scale_for_tenor(ice_p[0], ice_p[1], t_y, same_bucket=(tb == "5Y"))
+                        if (
+                            anc is None
+                            and hop > 0
+                            and np.isfinite(sp)
+                            and sp > 0
+                            and np.isfinite(sm)
+                            and sm > 0
+                            and max(sp, sm) / min(sp, sm) >= 1.5
+                        ):
+                            rp_s = _window_anchor_corroborated(prop_by_iss_ten.get((issuer, tb)), t_i, min_k=3)
+                            if rp_s is not None:
+                                anc = _scale_for_tenor(rp_s[0], rp_s[1], t_y, same_bucket=True)
+                            else:
+                                rp_l = _window_anchor_corroborated(prop_by_iss_long.get(issuer), t_i, min_k=3)
+                                if rp_l is not None:
+                                    anc = _scale_for_tenor(rp_l[0], rp_l[1], t_y, same_bucket=False)
 
-                    chosen_cu = cup
-                    if anc is not None and np.isfinite(sp) and sp > 0 and np.isfinite(sm) and sm > 0:
-                        if abs(np.log(sm / anc)) <= abs(np.log(sp / anc)):
-                            par_bps[row_idx] = sm
-                            chosen_cu = cum
-                        else:
-                            par_bps[row_idx] = sp
-                            chosen_cu = cup
-                        src[row_idx] = "ufro_anchored"
-                    elif anc is not None and np.isfinite(sp) and sp > 0 and not np.isfinite(sm):
-                        if anc >= 300.0:
-                            par_bps[row_idx] = sp
-                            src[row_idx] = "ufro_anchored"
-                        else:
-                            par_bps[row_idx] = sp
-                            src[row_idx] = "ufro_ambiguous"
-                    elif bool(is_core_arr[row_idx]):
-                        if bool(wide_arr[row_idx]) or not np.isfinite(sm):
-                            par_bps[row_idx] = sp
-                            chosen_cu = cup
-                        else:
-                            par_bps[row_idx] = sm
-                            chosen_cu = cum
-                        src[row_idx] = "ufro_prior"
-                    else:
-                        cpn = coupon_arr[row_idx]
-                        if np.isfinite(cpn) and cpn >= 300.0 and np.isfinite(sm):
-                            par_bps[row_idx] = sm
-                            chosen_cu = cum
-                        else:
-                            par_bps[row_idx] = sp
-                            chosen_cu = cup
-                        src[row_idx] = "ufro_ambiguous"
-                    clean_puf_pct[row_idx] = float(chosen_cu) * 100.0
-                    eff_recovery[row_idx] = float(row_recovery[row_idx])
+                        if anc is not None and np.isfinite(sp) and sp > 0 and np.isfinite(sm) and sm > 0:
+                            if abs(np.log(sm / anc)) <= abs(np.log(sp / anc)):
+                                chosen, chosen_cu = float(sm), float(cum)
+                            else:
+                                chosen, chosen_cu = float(sp), float(cup)
+                            if nlike and (nova_blk_arr[row_idx] or abs(chosen - anc) > max(0.35 * anc, 50.0)):
+                                par_bps[row_idx] = np.nan
+                                clean_puf_pct[row_idx] = np.nan
+                                src[row_idx] = "bilateral_action"
+                                is_nova_split_post[row_idx] = True
+                            elif (
+                                max(chosen, anc) / min(chosen, anc) >= 2.2
+                                and abs(chosen - anc) > 150.0
+                                and (nlike or action_arr[row_idx] != "NEWT" or backdated_arr[row_idx])
+                            ):
+                                if nlike or nova_blk_arr[row_idx]:
+                                    par_bps[row_idx] = np.nan
+                                    clean_puf_pct[row_idx] = np.nan
+                                    src[row_idx] = "bilateral_action"
+                                    is_nova_split_post[row_idx] = True
+                                else:
+                                    par_bps[row_idx] = chosen
+                                    clean_puf_pct[row_idx] = chosen_cu * 100.0
+                                    eff_recovery[row_idx] = float(row_recovery[row_idx])
+                                    src[row_idx] = "ufro_ambiguous"
+                            else:
+                                par_bps[row_idx] = chosen
+                                clean_puf_pct[row_idx] = chosen_cu * 100.0
+                                eff_recovery[row_idx] = float(row_recovery[row_idx])
+                                src[row_idx] = "ufro_anchored"
+                                chg += 1
+                        elif anc is not None and np.isfinite(sp) and sp > 0 and not np.isfinite(sm):
+                            if nlike:
+                                if (not nova_blk_arr[row_idx]) and abs(float(sp) - anc) <= max(0.25 * anc, 40.0):
+                                    par_bps[row_idx] = float(sp)
+                                    clean_puf_pct[row_idx] = float(cup) * 100.0
+                                    eff_recovery[row_idx] = float(row_recovery[row_idx])
+                                    src[row_idx] = "ufro_anchored"
+                                else:
+                                    par_bps[row_idx] = np.nan
+                                    clean_puf_pct[row_idx] = np.nan
+                                    src[row_idx] = "bilateral_action"
+                                    is_nova_split_post[row_idx] = True
+                            elif anc >= 250.0 and (max(float(sp), anc) / min(float(sp), anc) <= 2.2 or abs(float(sp) - anc) <= 150.0):
+                                par_bps[row_idx] = float(sp)
+                                clean_puf_pct[row_idx] = float(cup) * 100.0
+                                eff_recovery[row_idx] = float(row_recovery[row_idx])
+                                src[row_idx] = "ufro_anchored"
+                                chg += 1
+                            elif backdated_arr[row_idx] or nova_blk_arr[row_idx]:
+                                par_bps[row_idx] = np.nan
+                                clean_puf_pct[row_idx] = np.nan
+                                src[row_idx] = "bilateral_action"
+                                is_nova_split_post[row_idx] = True
+                            else:
+                                par_bps[row_idx] = float(sp)
+                                clean_puf_pct[row_idx] = float(cup) * 100.0
+                                eff_recovery[row_idx] = float(row_recovery[row_idx])
+                                src[row_idx] = "ufro_ambiguous"
+                        elif anc is not None and np.isfinite(sm) and sm > 0 and not np.isfinite(sp):
+                            if nlike and (nova_blk_arr[row_idx] or abs(float(sm) - anc) > max(0.35 * anc, 50.0)):
+                                par_bps[row_idx] = np.nan
+                                clean_puf_pct[row_idx] = np.nan
+                                src[row_idx] = "bilateral_action"
+                                is_nova_split_post[row_idx] = True
+                            else:
+                                par_bps[row_idx] = float(sm)
+                                clean_puf_pct[row_idx] = float(cum) * 100.0
+                                eff_recovery[row_idx] = float(row_recovery[row_idx])
+                                src[row_idx] = "ufro_anchored"
+                                chg += 1
+                        elif hop == 0 and bool(is_core_arr[row_idx]) and not nlike:
+                            if bool(wide_arr[row_idx]) or not np.isfinite(sm):
+                                par_bps[row_idx] = float(sp)
+                                clean_puf_pct[row_idx] = float(cup) * 100.0
+                            else:
+                                par_bps[row_idx] = float(sm)
+                                clean_puf_pct[row_idx] = float(cum) * 100.0
+                            eff_recovery[row_idx] = float(row_recovery[row_idx])
+                            src[row_idx] = "ufro_prior"
+                        elif hop == 0:
+                            if nlike and (not np.isfinite(sm)) and (nova_blk_arr[row_idx] or (np.isfinite(sp) and float(sp) >= 1000.0)):
+                                par_bps[row_idx] = np.nan
+                                clean_puf_pct[row_idx] = np.nan
+                                src[row_idx] = "bilateral_action"
+                                is_nova_split_post[row_idx] = True
+                            else:
+                                cpn = coupon_arr[row_idx]
+                                if np.isfinite(cpn) and cpn >= 300.0 and np.isfinite(sm):
+                                    par_bps[row_idx] = float(sm)
+                                    clean_puf_pct[row_idx] = float(cum) * 100.0
+                                elif np.isfinite(sp):
+                                    par_bps[row_idx] = float(sp)
+                                    clean_puf_pct[row_idx] = float(cup) * 100.0
+                                else:
+                                    par_bps[row_idx] = float(sm)
+                                    clean_puf_pct[row_idx] = float(cum) * 100.0
+                                eff_recovery[row_idx] = float(row_recovery[row_idx])
+                                src[row_idx] = "ufro_ambiguous"
+                    if chg == 0:
+                        break
+                    prop_mask = (
+                        (src == "ufro_anchored")
+                        & (~is_capped)
+                        & (action_arr == "NEWT")
+                        & (event_arr == "TRAD")
+                        & (notional > 0.0)
+                        & (notional_usd >= 50_000.0)
+                        & (event_arr != "NOVA")
+                        & (~corr_nova_arr)
+                        & valid_ts
+                        & np.isfinite(tenor_arr)
+                        & (tenor_arr >= 0.05)
+                        & np.isfinite(par_bps)
+                        & (par_bps >= 0.5)
+                        & (par_bps <= 50_000.0)
+                    )
+                    prop_by_iss_ten, prop_by_iss_long = _build_anchor_maps(prop_mask)
 
     # =========================================================================
     # PASS 2: Tiered Capped-Notional UFRO Resolution (never blanket-dropped)
     # =========================================================================
     cap_ufro_idx = np.where(m_ufro & is_capped)[0]
     if len(cap_ufro_idx) == 0:
-        return exact_5m_fp, cap_basis
+        return exact_5m_fp, cap_basis, is_nova_split_post
 
     exact_sources = {"direct_bps", "direct_spread", "clean_price", "ufro_signed"}
     uncap_trusted_sources = {"ufro_unambiguous", "ufro_anchored", "ufro_prior"}
@@ -3082,6 +3338,7 @@ def _resolve_ufro_spreads(
         & (notional > 0.0)
         & (notional_usd >= 50_000.0)
         & (event_arr != "NOVA")
+        & (~corr_nova_arr)
         & valid_ts
         & np.isfinite(tenor_arr)
         & (tenor_arr >= 0.05)
@@ -3090,6 +3347,25 @@ def _resolve_ufro_spreads(
         & (par_bps <= 50_000.0)
     )
     cap_by_iss_ten, cap_by_iss_long = _build_anchor_maps(cap_anchor_mask)
+
+    # Uncapped same-day, same-tenor upfront rate map for short-tenor rate-locked verification
+    ur_map: dict[tuple[str, object, str, float], list[float]] = defaultdict(list)
+    for _ui in uncap_ufro_idx:
+        if (
+            event_arr[_ui] != "NOVA"
+            and (not corr_nova_arr[_ui])
+            and notional[_ui] > 0.0
+            and np.isfinite(pmt_conv[_ui])
+            and np.isfinite(coupon_arr[_ui])
+        ):
+            ur_map[
+                (
+                    str(df["issuer"].iloc[_ui]),
+                    df["trade_date"].iloc[_ui],
+                    str(tenor_buckets_arr[_ui]),
+                    float(np.round(coupon_arr[_ui])),
+                )
+            ].append(abs(float(pmt_conv[_ui])) / float(notional[_ui]))
 
     def _lookup_capped_anchor(
         issuer: str, is_sub: bool, t_i: float, tb: str, t_y: float
@@ -3113,24 +3389,55 @@ def _resolve_ufro_spreads(
             return _scale_for_tenor(ice_p[0], ice_p[1], t_y, same_bucket=False), False
         return None
 
-    def _solve_scalar(upf_frac: float, cpn_val: float, ten_val: float, rec_val: float) -> float:
-        res = solve_par_spread_vec(
-            np.array([upf_frac], dtype=float),
-            np.array([cpn_val], dtype=float),
-            np.array([ten_val], dtype=float),
-            r=risk_free_rate,
-            recovery=rec_val,
-        )
-        return float(res[0])
+    # Vectorized batch solver for all capped UFRO rows (eliminates ~180k scalar solver calls)
+    cap_pmt = pmt_conv[cap_ufro_idx]
+    cap_not = notional[cap_ufro_idx]
+    cap_cpn = coupon_arr[cap_ufro_idx]
+    cap_ten = tenor_arr[cap_ufro_idx]
+    cap_acc = acc_pct[cap_ufro_idx]
+    cap_rec = row_recovery[cap_ufro_idx]
+    cap_ccy = [str(notional_ccy[i]) for i in cap_ufro_idx]
+    clip_n_arr = np.array(
+        [STANDARD_INST_CLIP_BY_CCY.get(c, (cap_not[k], ""))[0] for k, c in enumerate(cap_ccy)],
+        dtype=float,
+    )
+    clip_b_arr = [STANDARD_INST_CLIP_BY_CCY.get(c, (cap_not[k], ""))[1] for k, c in enumerate(cap_ccy)]
+    ur_rep = cap_pmt / cap_not
+    ur_clp = cap_pmt / clip_n_arr
 
-    for idx in cap_ufro_idx:
-        pmt = float(pmt_conv[idx])
-        cap_n = float(notional[idx])
-        cpn = float(coupon_arr[idx])
-        ten = float(tenor_arr[idx])
-        acc = float(acc_pct[idx])
-        rec_i = float(row_recovery[idx])
-        ccy = str(notional_ccy[idx])
+    cu_pr = np.abs(ur_rep) + cap_acc
+    cu_mr = -np.abs(ur_rep) + cap_acc
+    cu_nr = ur_rep + cap_acc
+    spr_all = solve_par_spread_vec(cu_pr, cap_cpn, cap_ten, r=risk_free_rate, recovery=cap_rec)
+    smr_all = solve_par_spread_vec(cu_mr, cap_cpn, cap_ten, r=risk_free_rate, recovery=cap_rec)
+    snr_all = solve_par_spread_vec(cu_nr, cap_cpn, cap_ten, r=risk_free_rate, recovery=cap_rec)
+
+    need_clip = np.array(
+        [(cap_ccy[k] != "USD") and (cap_not[k] < clip_n_arr[k]) and (clip_b_arr[k] != "") for k in range(len(cap_ufro_idx))],
+        dtype=bool,
+    )
+    spc_all = np.full(len(cap_ufro_idx), np.nan, dtype=float)
+    smc_all = np.full(len(cap_ufro_idx), np.nan, dtype=float)
+    snc_all = np.full(len(cap_ufro_idx), np.nan, dtype=float)
+    cu_pc = np.abs(ur_clp) + cap_acc
+    cu_mc = -np.abs(ur_clp) + cap_acc
+    cu_nc = ur_clp + cap_acc
+    if need_clip.any():
+        spc_all[need_clip] = solve_par_spread_vec(
+            cu_pc[need_clip], cap_cpn[need_clip], cap_ten[need_clip], r=risk_free_rate, recovery=cap_rec[need_clip]
+        )
+        smc_all[need_clip] = solve_par_spread_vec(
+            cu_mc[need_clip], cap_cpn[need_clip], cap_ten[need_clip], r=risk_free_rate, recovery=cap_rec[need_clip]
+        )
+        snc_all[need_clip] = solve_par_spread_vec(
+            cu_nc[need_clip], cap_cpn[need_clip], cap_ten[need_clip], r=risk_free_rate, recovery=cap_rec[need_clip]
+        )
+
+    for k, idx in enumerate(cap_ufro_idx):
+        cpn = float(cap_cpn[k])
+        ten = float(cap_ten[k])
+        acc = float(cap_acc[k])
+        rec_i = float(cap_rec[k])
         issuer = str(df["issuer"].iloc[idx])
         tb = str(tenor_buckets_arr[idx])
         t_i = float(ts_sec[idx])
@@ -3139,73 +3446,74 @@ def _resolve_ufro_spreads(
         if not np.isfinite(cpn) or not np.isfinite(ten) or ten < 0.05:
             continue
 
-        # Exact-lot 1/8-point upfront quote fingerprint on standard institutional clip ($5M / €5M / ¥1B)
-        clip_info = STANDARD_INST_CLIP_BY_CCY.get(ccy)
-        fp_notional = clip_info[0] if clip_info is not None else cap_n
-        u_fp = abs(pmt) / fp_notional
+        u_fp = abs(float(ur_clp[k]))
         exact_5m_fp[idx] = _near_eighth_upfront(u_fp + acc) or _near_eighth_upfront(u_fp - acc)
 
-        # Short-tenor near-coupon guardrail (< 1.5Y and < 1% upfront ratio)
-        if ten < 1.5 and abs(pmt) / cap_n < 0.01:
-            raw_u = pmt / cap_n
-            if raw_u < 0:
-                cu_sel = raw_u + acc
-                s_cand = _solve_scalar(cu_sel, cpn, ten, rec_i)
+        candidates: list[tuple[float, str, float]] = []
+        default_reported = float("nan")
+        default_reported_cu = float("nan")
+        if ur_rep[k] < 0:
+            s_val = float(snr_all[k])
+            if np.isfinite(s_val) and s_val > 0:
+                candidates.append((s_val, "reported_cap", float(cu_nr[k])))
+                default_reported = s_val
+                default_reported_cu = float(cu_nr[k])
+        else:
+            sp_v = float(spr_all[k])
+            sm_v = float(smr_all[k])
+            if np.isfinite(sp_v) and sp_v > 0:
+                candidates.append((sp_v, "reported_cap", float(cu_pr[k])))
+            if np.isfinite(sm_v) and sm_v > 0:
+                candidates.append((sm_v, "reported_cap", float(cu_mr[k])))
+            prefer_minus = (cpn >= 300.0 and not (bool(is_core_arr[idx]) and bool(wide_arr[idx])))
+            if prefer_minus and np.isfinite(sm_v) and sm_v > 0:
+                default_reported, default_reported_cu = sm_v, float(cu_mr[k])
+            elif np.isfinite(sp_v) and sp_v > 0:
+                default_reported, default_reported_cu = sp_v, float(cu_pr[k])
+            elif np.isfinite(sm_v) and sm_v > 0:
+                default_reported, default_reported_cu = sm_v, float(cu_mr[k])
+
+        if need_clip[k]:
+            basis_c = clip_b_arr[k]
+            if ur_clp[k] < 0:
+                sv_c = float(snc_all[k])
+                if np.isfinite(sv_c) and sv_c > 0:
+                    candidates.append((sv_c, basis_c, float(cu_nc[k])))
             else:
-                cu_p = raw_u + acc
-                cu_m = -raw_u + acc
-                sp = _solve_scalar(cu_p, cpn, ten, rec_i)
-                sm = _solve_scalar(cu_m, cpn, ten, rec_i)
-                if np.isfinite(sp):
-                    s_cand, cu_sel = sp, cu_p
-                else:
-                    s_cand, cu_sel = sm, cu_m
+                spc_v = float(spc_all[k])
+                smc_v = float(smc_all[k])
+                if np.isfinite(spc_v) and spc_v > 0:
+                    candidates.append((spc_v, basis_c, float(cu_pc[k])))
+                if np.isfinite(smc_v) and smc_v > 0:
+                    candidates.append((smc_v, basis_c, float(cu_mc[k])))
+
+        # Short-tenor near-coupon guardrail (< 1.5Y and < 1% upfront ratio)
+        if ten < 1.5 and abs(float(ur_rep[k])) < 0.01:
+            if ur_rep[k] < 0:
+                s_cand, cu_sel = float(snr_all[k]), float(cu_nr[k])
+            elif np.isfinite(spr_all[k]):
+                s_cand, cu_sel = float(spr_all[k]), float(cu_pr[k])
+            else:
+                s_cand, cu_sel = float(smr_all[k]), float(cu_mr[k])
             if np.isfinite(s_cand) and s_cand > 0:
                 par_bps[idx] = s_cand
                 src[idx] = "low_confidence_capped"
                 cap_basis[idx] = "reported_cap"
                 clean_puf_pct[idx] = cu_sel * 100.0
                 eff_recovery[idx] = rec_i
+                anc_res_st = _lookup_capped_anchor(issuer, is_sub, t_i, tb, ten) if valid_ts[idx] else None
+                if anc_res_st is not None and candidates:
+                    anc_st, same_ten_st = anc_res_st
+                    ur_list = ur_map.get((issuer, df["trade_date"].iloc[idx], tb, float(np.round(cpn))), ())
+                    rate_locked = any(abs(u_fp - u_r) <= 0.0010 for u_r in ur_list)
+                    if same_ten_st and (exact_5m_fp[idx] or rate_locked):
+                        best_s, best_basis, best_cu = min(candidates, key=lambda triple: abs(triple[0] - anc_st))
+                        if abs(best_s - anc_st) <= max(0.15 * anc_st, 20.0):
+                            par_bps[idx] = best_s
+                            cap_basis[idx] = best_basis
+                            clean_puf_pct[idx] = best_cu * 100.0
+                            src[idx] = "ufro_capped_verified"
             continue
-
-        # Candidate notionals: always reported cap; for FX-converted non-USD caps below standard clip, also test clip
-        notional_cands: list[tuple[float, str]] = [(cap_n, "reported_cap")]
-        if clip_info is not None and ccy != "USD" and cap_n < clip_info[0]:
-            notional_cands.append((clip_info[0], clip_info[1]))
-
-        candidates: list[tuple[float, str, float]] = []
-        default_reported: float = float("nan")
-        default_reported_cu: float = float("nan")
-        for cand_n, basis in notional_cands:
-            raw_u = pmt / cand_n
-            if raw_u < 0:
-                cu_val = raw_u + acc
-                s_val = _solve_scalar(cu_val, cpn, ten, rec_i)
-                if np.isfinite(s_val) and s_val > 0:
-                    candidates.append((s_val, basis, cu_val))
-                    if basis == "reported_cap":
-                        default_reported = s_val
-                        default_reported_cu = cu_val
-            else:
-                cu_p = raw_u + acc
-                cu_m = -raw_u + acc
-                sp = _solve_scalar(cu_p, cpn, ten, rec_i)
-                sm = _solve_scalar(cu_m, cpn, ten, rec_i)
-                if np.isfinite(sp) and sp > 0:
-                    candidates.append((sp, basis, cu_p))
-                if np.isfinite(sm) and sm > 0:
-                    candidates.append((sm, basis, cu_m))
-                if basis == "reported_cap":
-                    prefer_minus = (cpn >= 300.0 and not (bool(is_core_arr[idx]) and bool(wide_arr[idx])))
-                    if prefer_minus and np.isfinite(sm) and sm > 0:
-                        default_reported = sm
-                        default_reported_cu = cu_m
-                    elif np.isfinite(sp) and sp > 0:
-                        default_reported = sp
-                        default_reported_cu = cu_p
-                    elif np.isfinite(sm) and sm > 0:
-                        default_reported = sm
-                        default_reported_cu = cu_m
 
         if not candidates:
             continue
@@ -3219,7 +3527,12 @@ def _resolve_ufro_spreads(
             cap_basis[idx] = best_basis
             clean_puf_pct[idx] = best_cu * 100.0
             eff_recovery[idx] = rec_i
-            if abs(best_s - anc) <= tol:
+            nova_blk_reject = (
+                (event_arr[idx] == "NOVA" or bool(corr_nova_arr[idx]))
+                and bool(nova_blk_arr[idx])
+                and abs(best_s - anc) > max(0.12 * anc, 20.0)
+            )
+            if abs(best_s - anc) <= tol and not nova_blk_reject:
                 src[idx] = "ufro_capped_verified"
             else:
                 src[idx] = "ufro_capped_block_outlier"
@@ -3238,7 +3551,283 @@ def _resolve_ufro_spreads(
                 eff_recovery[idx] = rec_i
                 src[idx] = "ufro_capped_unanchored"
 
-    return exact_5m_fp, cap_basis
+    return exact_5m_fp, cap_basis, is_nova_split_post
+
+
+def _solve_uwin_audit_spreads(
+    df: pd.DataFrame,
+    par_bps: np.ndarray,
+    src: np.ndarray,
+    has_uwin: np.ndarray,
+    eff_cpn: np.ndarray,
+    row_recovery: np.ndarray,
+    clean_puf_pct: np.ndarray,
+    eff_recovery: np.ndarray,
+    risk_free_rate: float,
+    ice_priors: dict[tuple[str, bool], tuple] | None = None,
+    fx_rates_to_usd: dict[str, float] | None = None,
+) -> None:
+    """Solve isolated audit-only par spreads for UWIN unwind rows at close-out (event_ts).
+
+    Strictly never modifies ``src`` (keeps ``bilateral_action``) and never feeds any anchor pool.
+    """
+    uwin_idx = np.flatnonzero(has_uwin)
+    if len(uwin_idx) == 0:
+        return
+
+    notional = df["notional"].fillna(0.0).to_numpy(dtype=float)
+    other_pmt = pd.to_numeric(df["other_pmt"], errors="coerce").to_numpy(dtype=float)
+    notional_ccy = df["notional_ccy"].fillna("").astype(str).str.strip().str.upper().to_numpy(dtype=object)
+    other_pmt_ccy = df["other_pmt_ccy"].fillna("").astype(str).str.strip().str.upper().to_numpy(dtype=object)
+    is_sub_arr = df["is_sub"].fillna(False).astype(bool).to_numpy(dtype=bool)
+    is_capped = df["is_capped"].fillna(False).astype(bool).to_numpy(dtype=bool)
+
+    fx_map: dict[str, float] = dict(DEFAULT_FX_TO_USD)
+    if fx_rates_to_usd:
+        for k, v in fx_rates_to_usd.items():
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv) and fv > 0:
+                fx_map[str(k).upper()] = fv
+    attr_fx = df.attrs.get("fx_rates_to_usd")
+    if isinstance(attr_fx, dict):
+        for k, v in attr_fx.items():
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fv) and fv > 0:
+                fx_map[str(k).upper()] = fv
+    fx_map["USD"] = 1.0
+
+    # Build finalized Clean anchor pool keyed by issuer (and issuer, tenor_bucket)
+    clean_sources = {
+        "direct_bps",
+        "direct_spread",
+        "clean_price",
+        "ufro_signed",
+        "ufro_unambiguous",
+        "ufro_anchored",
+        "ufro_prior",
+    }
+    anc_mask = (
+        np.isin(src, list(clean_sources))
+        & (~has_uwin)
+        & np.isfinite(par_bps)
+        & (par_bps >= 0.5)
+        & (par_bps <= 50_000.0)
+        & df["exec_ts"].notna().to_numpy(dtype=bool)
+    )
+    ts_exec_sec = (
+        (df["exec_ts"] - pd.Timestamp("1970-01-01", tz="UTC")).dt.total_seconds().fillna(0.0).to_numpy(dtype=float)
+    )
+    ts_event_sec = (
+        (df["event_ts"].fillna(df["exec_ts"]) - pd.Timestamp("1970-01-01", tz="UTC"))
+        .dt.total_seconds()
+        .fillna(0.0)
+        .to_numpy(dtype=float)
+    )
+    ev_dt = df["event_ts"].fillna(df["exec_ts"])
+    ev_dates = ev_dt.dt.date
+    ev_tenor_yrs = ((df["exp_dt"] - ev_dt).dt.days / 365.25).to_numpy(dtype=float)
+    ev_tenor_valid = np.where((ev_tenor_yrs >= 0.05) & (ev_tenor_yrs <= 30.0), ev_tenor_yrs, np.nan)
+    ev_buckets = bucket_tenor(pd.Series(ev_tenor_valid, index=df.index)).to_numpy(dtype=object)
+    eff_series = df["eff_dt"] if "eff_dt" in df.columns else None
+    ev_acc_pct = compute_isda_accrued_pct(ev_dates, eff_cpn, effective_dates=eff_series)
+
+    by_iss: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    by_iss_tb: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    if anc_mask.any():
+        t_df = pd.DataFrame(
+            {
+                "issuer": df["issuer"].values[anc_mask],
+                "tb": df["tenor_bucket"].values[anc_mask],
+                "ts": ts_exec_sec[anc_mask],
+                "s": par_bps[anc_mask],
+                "ten": df["tenor_yrs"].values[anc_mask],
+            }
+        ).sort_values("ts")
+        for iss, grp in t_df.groupby("issuer", sort=False):
+            by_iss[str(iss)] = (
+                grp["ts"].to_numpy(dtype=float),
+                grp["s"].to_numpy(dtype=float),
+                grp["ten"].to_numpy(dtype=float),
+            )
+        for (iss, tb), grp in t_df.groupby(["issuer", "tb"], sort=False):
+            by_iss_tb[(str(iss), str(tb))] = (
+                grp["ts"].to_numpy(dtype=float),
+                grp["s"].to_numpy(dtype=float),
+                grp["ten"].to_numpy(dtype=float),
+            )
+
+    def _lookup_ev_anchor(issuer: str, is_sub: bool, tb: str, t_ev: float, t_y: float) -> tuple[float, bool] | None:
+        def _win(entry, same_b: bool) -> tuple[float, bool] | None:
+            if entry is None:
+                return None
+            t_arr, s_arr, ten_arr = entry
+            for win_days in (3.0, 10.0, 21.0, 45.0, 60.0, 90.0):
+                w = win_days * 86_400.0
+                lo = int(np.searchsorted(t_arr, t_ev - w, side="left"))
+                hi = int(np.searchsorted(t_arr, t_ev + w, side="right"))
+                if (hi - lo) >= (2 if win_days == 90.0 else 1):
+                    anc_s = float(np.median(s_arr[lo:hi]))
+                    anc_t = float(np.median(ten_arr[lo:hi]))
+                    if anc_s < 700.0 and np.isfinite(t_y) and t_y > 0 and np.isfinite(anc_t) and anc_t > 0:
+                        if (same_b and t_y < anc_t * 0.85) or ((not same_b) and t_y < anc_t):
+                            alpha = 0.75 if anc_s <= 350.0 else 0.75 * (700.0 - anc_s) / 350.0
+                            anc_s = anc_s * max(0.25, (t_y / anc_t) ** alpha)
+                    return anc_s, same_b
+            return None
+
+        def _brk(entry, same_b: bool) -> tuple[float, bool] | None:
+            if entry is None:
+                return None
+            t_arr, s_arr, _ten_arr = entry
+            pos = int(np.searchsorted(t_arr, t_ev, side="right"))
+            if pos <= 0 or pos >= len(t_arr):
+                return None
+            tl, th = float(t_arr[pos - 1]), float(t_arr[pos])
+            if (t_ev - tl) > 210.0 * 86_400.0 or (th - t_ev) > 210.0 * 86_400.0:
+                return None
+            sl, sh = float(s_arr[pos - 1]), float(s_arr[pos])
+            if sl <= 0 or sh <= 0 or max(sl, sh) / min(sl, sh) > 2.2:
+                return None
+            w = (t_ev - tl) / max(th - tl, 1.0)
+            return float(np.exp(np.log(sl) + w * (np.log(sh) - np.log(sl)))), same_b
+
+        for entry, sb in ((by_iss_tb.get((issuer, tb)), True), (by_iss.get(issuer), False)):
+            res = _win(entry, sb) or _brk(entry, sb)
+            if res is not None:
+                return res
+        if ice_priors:
+            ek = _norm_entity_key(issuer)
+            ip = ice_priors.get((ek, is_sub))
+            if ip is not None:
+                if isinstance(ip[0], np.ndarray) and len(ip[0]) > 0:
+                    pos = int(np.searchsorted(ip[0], t_ev))
+                    best_d, best_s = float("inf"), None
+                    for cand in (pos - 1, pos):
+                        if 0 <= cand < len(ip[0]):
+                            d = abs(t_ev - float(ip[0][cand]))
+                            if d < best_d:
+                                best_d = d
+                                best_s = float(ip[1][cand])
+                    if best_s is not None and best_d <= 45.0 * 86_400.0:
+                        return best_s, (tb == "5Y")
+                elif not isinstance(ip[0], np.ndarray) and abs(t_ev - float(ip[2])) <= 45.0 * 86_400.0:
+                    return float(ip[0]), (tb == "5Y")
+        return None
+
+    # Filter eligible UWIN rows and solve in vectorized batches (no per-row scalar calls)
+    cand_idx: list[int] = []
+    cand_pmt_c: list[float] = []
+    cand_clip_n: list[float] = []
+    cand_need_clip: list[bool] = []
+    notional_usd_arr = (
+        df["notional_usd"].fillna(0.0).to_numpy(dtype=float) if "notional_usd" in df.columns else notional
+    )
+    for idx in uwin_idx:
+        if np.isfinite(par_bps[idx]) and par_bps[idx] > 0:
+            continue
+        if not np.isfinite(other_pmt[idx]) or other_pmt[idx] == 0.0:
+            continue
+        if notional[idx] <= 0.0 or notional_usd_arr[idx] < 50_000.0:
+            continue
+        if not np.isfinite(eff_cpn[idx]) or not np.isfinite(ev_tenor_valid[idx]):
+            continue
+        nc = str(notional_ccy[idx] or "")
+        oc = str(other_pmt_ccy[idx] or "")
+        if ";" in nc or ";" in oc:
+            continue
+        pmt_c = float(other_pmt[idx])
+        if nc and oc and nc != oc:
+            fx_n = fx_map.get(nc)
+            fx_o = fx_map.get(oc)
+            if fx_n is None or fx_o is None or fx_n <= 0 or fx_o <= 0:
+                continue
+            pmt_c = pmt_c * (fx_o / fx_n)
+        if (not is_capped[idx]) and abs(pmt_c / notional[idx]) >= 0.98:
+            continue
+        clip_info = STANDARD_INST_CLIP_BY_CCY.get(nc)
+        clip_n = float(clip_info[0]) if clip_info is not None else float(notional[idx])
+        need_c = bool(is_capped[idx] and nc != "USD" and clip_info is not None and notional[idx] < clip_n)
+        cand_idx.append(int(idx))
+        cand_pmt_c.append(pmt_c)
+        cand_clip_n.append(clip_n)
+        cand_need_clip.append(need_c)
+
+    if not cand_idx:
+        return
+
+    ci = np.asarray(cand_idx, dtype=int)
+    pc = np.asarray(cand_pmt_c, dtype=float)
+    cn = np.asarray(cand_clip_n, dtype=float)
+    nc_mask = np.asarray(cand_need_clip, dtype=bool)
+    u_not = notional[ci]
+    u_cpn = eff_cpn[ci]
+    u_ten = ev_tenor_valid[ci]
+    u_acc = ev_acc_pct[ci]
+    u_rec = row_recovery[ci]
+
+    ur = pc / u_not
+    uc_p = np.abs(ur) + u_acc
+    uc_m = -np.abs(ur) + u_acc
+    uc_n = ur + u_acc
+    sp_u = solve_par_spread_vec(uc_p, u_cpn, u_ten, r=risk_free_rate, recovery=u_rec)
+    sm_u = solve_par_spread_vec(uc_m, u_cpn, u_ten, r=risk_free_rate, recovery=u_rec)
+    sn_u = solve_par_spread_vec(uc_n, u_cpn, u_ten, r=risk_free_rate, recovery=u_rec)
+
+    spc_u = np.full(len(ci), np.nan, dtype=float)
+    smc_u = np.full(len(ci), np.nan, dtype=float)
+    snc_u = np.full(len(ci), np.nan, dtype=float)
+    urc = pc / cn
+    ucc_p = np.abs(urc) + u_acc
+    ucc_m = -np.abs(urc) + u_acc
+    ucc_n = urc + u_acc
+    if nc_mask.any():
+        spc_u[nc_mask] = solve_par_spread_vec(ucc_p[nc_mask], u_cpn[nc_mask], u_ten[nc_mask], r=risk_free_rate, recovery=u_rec[nc_mask])
+        smc_u[nc_mask] = solve_par_spread_vec(ucc_m[nc_mask], u_cpn[nc_mask], u_ten[nc_mask], r=risk_free_rate, recovery=u_rec[nc_mask])
+        snc_u[nc_mask] = solve_par_spread_vec(ucc_n[nc_mask], u_cpn[nc_mask], u_ten[nc_mask], r=risk_free_rate, recovery=u_rec[nc_mask])
+
+    for k, idx in enumerate(ci):
+        cands: list[tuple[float, float]] = []
+        if ur[k] < 0:
+            if np.isfinite(sn_u[k]) and sn_u[k] > 0:
+                cands.append((float(sn_u[k]), float(uc_n[k])))
+        else:
+            if np.isfinite(sp_u[k]) and sp_u[k] > 0:
+                cands.append((float(sp_u[k]), float(uc_p[k])))
+            if np.isfinite(sm_u[k]) and sm_u[k] > 0:
+                cands.append((float(sm_u[k]), float(uc_m[k])))
+        if nc_mask[k]:
+            if urc[k] < 0:
+                if np.isfinite(snc_u[k]) and snc_u[k] > 0:
+                    cands.append((float(snc_u[k]), float(ucc_n[k])))
+            else:
+                if np.isfinite(spc_u[k]) and spc_u[k] > 0:
+                    cands.append((float(spc_u[k]), float(ucc_p[k])))
+                if np.isfinite(smc_u[k]) and smc_u[k] > 0:
+                    cands.append((float(smc_u[k]), float(ucc_m[k])))
+        if not cands:
+            continue
+        anc_res = _lookup_ev_anchor(
+            str(df["issuer"].iloc[idx]),
+            bool(is_sub_arr[idx]),
+            str(ev_buckets[idx]),
+            float(ts_event_sec[idx]),
+            float(u_ten[k]),
+        )
+        if anc_res is None:
+            continue
+        anc, _same_t = anc_res
+        tol = max(0.15 * anc, 25.0) if is_capped[idx] else max(0.20 * anc, 35.0)
+        best_s, best_cu = min(cands, key=lambda pair: abs(pair[0] - anc))
+        if abs(best_s - anc) <= tol:
+            par_bps[idx] = best_s
+            clean_puf_pct[idx] = best_cu * 100.0
+            eff_recovery[idx] = float(u_rec[k])
 
 
 def _parse_single_cds_csv(
@@ -3518,18 +4107,6 @@ def process_cds_dataframe(
         return df
     df = df.reset_index(drop=True)
 
-    bilateral_actions = {"MODI", "TERM", "EXER", "REVI"}
-    bilateral_events = {"TERM", "EXER"}
-    chum_events = {"COMP", "ETRM"}
-    is_bilateral = (df["action"].isin(bilateral_actions) | df["event_type"].isin(bilateral_events)).to_numpy(dtype=bool)
-    is_imm_exp = (df["exp_dt"].dt.day.eq(20) & df["exp_dt"].dt.month.isin([3, 6, 9, 12])).fillna(False).to_numpy(dtype=bool)
-    has_nonzero_pmt = (df["other_pmt"].notna() & (df["other_pmt"].fillna(0.0) != 0.0)).to_numpy(dtype=bool)
-    is_unpriced_nova = (~is_bilateral) & (df["event_type"] == "NOVA").to_numpy(dtype=bool) & (~has_nonzero_pmt)
-    is_chum_event = (~is_bilateral) & df["event_type"].isin(chum_events).to_numpy(dtype=bool)
-    is_non_imm_blank_cpn = (~is_bilateral) & (~(is_imm_exp | df["coupon_bps"].notna().to_numpy(dtype=bool)))
-    is_chum_pre = is_chum_event | is_non_imm_blank_cpn
-    eligible_mask = (~is_bilateral) & (~is_chum_pre) & (~is_unpriced_nova)
-
     df["is_capped"] = df["notional_raw"].astype(str).str.contains(r"\+", na=False)
     df["notional"] = pd.to_numeric(
         df["notional_raw"].astype(str).str.replace(r"[,+]", "", regex=True), errors="coerce"
@@ -3542,14 +4119,147 @@ def process_cds_dataframe(
     df["notional_usd"] = notional_usd
     df.attrs["fx_rates_to_usd"] = eff_fx
 
-    # Run portfolio burst neutralization ONLY on eligible prints so bilateral/chum rows cannot trigger false bursts
-    if eligible_mask.any():
-        elig_filtered = _filter_portfolio_bursts(df.loc[eligible_mask].copy())
-        df.loc[eligible_mask, "other_pmt"] = elig_filtered["other_pmt"].values
-        df.loc[eligible_mask, "spread_raw"] = elig_filtered["spread_raw"].values
+    n = len(df)
+    bilateral_actions = {"MODI", "TERM", "EXER", "REVI"}
+    bilateral_events = {"TERM", "EXER"}
+    chum_events = {"COMP", "ETRM"}
+    action_arr_pre = df["action"].to_numpy(dtype=object)
+    event_arr_pre = df["event_type"].to_numpy(dtype=object)
+    is_imm_exp = (df["exp_dt"].dt.day.eq(20) & df["exp_dt"].dt.month.isin([3, 6, 9, 12])).fillna(False).to_numpy(dtype=bool)
+    has_nonzero_pmt = (df["other_pmt"].notna() & (df["other_pmt"].fillna(0.0) != 0.0)).to_numpy(dtype=bool)
+
+    # Policy 1: UWIN unwind prints (after single-UFRO extraction) -> bilateral_action (bilateral:uwin)
+    has_uwin = df["other_pmt_type"].fillna("").astype(str).str.contains(r"\bUWIN\b", case=False, regex=True).to_numpy(dtype=bool)
+
+    # Policy 2: Multi-print block graph (simultaneous <=5s event blocks, CORR-of-NOVA ±60s, Original Dissemination ID chains)
+    ev_raw_sec = (
+        (df["event_ts"] - pd.Timestamp("1970-01-01", tz="UTC")).dt.total_seconds().to_numpy(dtype=float)
+    )
+    ex_sec_arr = (
+        (df["exec_ts"] - pd.Timestamp("1970-01-01", tz="UTC")).dt.total_seconds().to_numpy(dtype=float)
+    )
+    ev_sec_filled = (
+        (df["event_ts"].fillna(df["exec_ts"]) - pd.Timestamp("1970-01-01", tz="UTC"))
+        .dt.total_seconds()
+        .to_numpy(dtype=float)
+    )
+    is_backdated_stub = (
+        np.isfinite(ev_raw_sec) & np.isfinite(ex_sec_arr) & ((ev_raw_sec - ex_sec_arr) > 2.0 * 86_400.0)
+    )
+    clrg_orig_ids = set(df.loc[df["event_type"] == "CLRG", "orig_id"].dropna().astype(str).tolist())
+    nova_orig_ids = set(
+        df.loc[(df["event_type"] == "NOVA") & df["action"].isin(["MODI", "TERM"]), "orig_id"]
+        .dropna()
+        .astype(str)
+        .tolist()
+    )
+    dissem_strs = df["dissem_id"].fillna("").astype(str)
+    is_clrg_linked = (event_arr_pre == "CLRG") | dissem_strs.isin(clrg_orig_ids).to_numpy(dtype=bool)
+    is_nova_linked = (event_arr_pre == "NOVA") | dissem_strs.isin(nova_orig_ids).to_numpy(dtype=bool)
+
+    in_nova_event_block = np.zeros(n, dtype=bool)
+    ev_valid_pos = np.flatnonzero(np.isfinite(ev_sec_filled))
+    if len(ev_valid_pos) > 1:
+        iss_arr = df["issuer"].astype(str).to_numpy(dtype=object)
+        ev_df = pd.DataFrame(
+            {
+                "pos": ev_valid_pos,
+                "issuer": iss_arr[ev_valid_pos],
+                "ev_sec": ev_sec_filled[ev_valid_pos],
+                "is_life": np.isin(event_arr_pre[ev_valid_pos], ["NOVA", "MODI", "TERM"])
+                | np.isin(action_arr_pre[ev_valid_pos], ["MODI", "TERM"]),
+            }
+        ).sort_values(["issuer", "ev_sec"], kind="mergesort")
+        pos_s = ev_df["pos"].to_numpy(dtype=int)
+        iss_s = ev_df["issuer"].to_numpy(dtype=object)
+        sec_s = ev_df["ev_sec"].to_numpy(dtype=float)
+        life_s = ev_df["is_life"].to_numpy(dtype=bool)
+        start = 0
+        m_ev = len(pos_s)
+        for j in range(1, m_ev + 1):
+            if j == m_ev or iss_s[j] != iss_s[start] or (sec_s[j] - sec_s[j - 1]) > 5.0:
+                if (j - start) >= 2 and life_s[start:j].any():
+                    in_nova_event_block[pos_s[start:j]] = True
+                start = j
+
+    # CORR rows with blank event_type matching a NOVA (issuer, notional, other_pmt) within ±60s of exec_ts
+    is_corr_of_nova = np.zeros(n, dtype=bool)
+    nova_sig_ts: dict[tuple[str, float, float], list[float]] = defaultdict(list)
+    not_arr_pre = df["notional"].fillna(-1.0).to_numpy(dtype=float)
+    pmt_arr_pre = df["other_pmt"].fillna(-1.0).to_numpy(dtype=float)
+    iss_arr_all = df["issuer"].astype(str).to_numpy(dtype=object)
+    for i in range(n):
+        if event_arr_pre[i] == "NOVA" and np.isfinite(ex_sec_arr[i]) and not_arr_pre[i] > 0 and pmt_arr_pre[i] > 0:
+            nova_sig_ts[(str(iss_arr_all[i]), round(float(not_arr_pre[i]), 0), round(float(pmt_arr_pre[i]), 2))].append(
+                float(ex_sec_arr[i])
+            )
+    if nova_sig_ts:
+        for i in range(n):
+            if (
+                action_arr_pre[i] == "CORR"
+                and event_arr_pre[i] == ""
+                and np.isfinite(ex_sec_arr[i])
+                and not_arr_pre[i] > 0
+                and pmt_arr_pre[i] > 0
+            ):
+                key = (str(iss_arr_all[i]), round(float(not_arr_pre[i]), 0), round(float(pmt_arr_pre[i]), 2))
+                ts_list = nova_sig_ts.get(key)
+                if ts_list and any(abs(float(ex_sec_arr[i]) - t0) <= 60.0 for t0 in ts_list):
+                    is_corr_of_nova[i] = True
+
+    is_split_lot_98 = (
+        (~df["is_capped"].to_numpy(dtype=bool))
+        & (df["notional"].fillna(0.0).to_numpy(dtype=float) > 0.0)
+        & df["other_pmt"].notna().to_numpy(dtype=bool)
+        & (
+            (np.abs(df["other_pmt"].fillna(0.0).to_numpy(dtype=float)) / np.maximum(df["notional"].fillna(0.0).to_numpy(dtype=float), 1.0))
+            >= 0.98
+        )
+    )
+    is_bilateral_base = (df["action"].isin(bilateral_actions) | df["event_type"].isin(bilateral_events)).to_numpy(dtype=bool)
+    is_nova_split_pre = (
+        (~is_bilateral_base)
+        & (~has_uwin)
+        & is_split_lot_98
+        & (is_nova_linked | in_nova_event_block | is_corr_of_nova | is_backdated_stub)
+    )
+    is_bilateral = is_bilateral_base | has_uwin | is_nova_split_pre
+
+    is_all_quotes_blank = (
+        df["other_pmt"].isna().to_numpy(dtype=bool)
+        & df["spread_raw"].isna().to_numpy(dtype=bool)
+        & df["price"].isna().to_numpy(dtype=bool)
+    )
+    is_unpriced_nova = (~is_bilateral) & (event_arr_pre == "NOVA") & (~has_nonzero_pmt)
+    is_chum_event = (~is_bilateral) & df["event_type"].isin(chum_events).to_numpy(dtype=bool)
+    is_legacy_archive_burst = (
+        (~is_bilateral)
+        & (~is_chum_event)
+        & is_all_quotes_blank
+        & df["other_pmt_type"].isin(["UFRO", "UPFR"]).to_numpy(dtype=bool)
+    )
+    burst_cand_mask = (~is_bilateral) & (~is_chum_event) & (~is_unpriced_nova) & (~is_legacy_archive_burst)
+    is_portfolio_burst = is_legacy_archive_burst.copy()
+    if burst_cand_mask.any():
+        fresh_burst = _detect_portfolio_burst_mask(df.loc[burst_cand_mask])
+        if fresh_burst.any():
+            is_portfolio_burst[np.flatnonzero(burst_cand_mask)[fresh_burst]] = True
+
+    is_non_imm_blank_cpn_priced = (
+        (~is_bilateral)
+        & (~(is_imm_exp | df["coupon_bps"].notna().to_numpy(dtype=bool)))
+        & (~is_all_quotes_blank)
+        & (~is_portfolio_burst)
+    )
+    eligible_mask = (
+        (~is_bilateral)
+        & (~is_chum_event)
+        & (~is_unpriced_nova)
+        & (~is_portfolio_burst)
+        & (~is_non_imm_blank_cpn_priced)
+    )
 
     # Vectorized spread resolution + traceability arrays (native coupon_bps is NEVER overwritten)
-    n = len(df)
     par_bps = np.full(n, np.nan, dtype=float)
     src = np.full(n, "missing", dtype=object)
     eff_cpn = df["coupon_bps"].to_numpy(dtype=float).copy()
@@ -3585,8 +4295,8 @@ def process_cds_dataframe(
         for ck, cv in ice_cpn_map.items():
             unanimous_cpn_map.setdefault(ck, cv)
 
-    # Allow audit-only direct quotes on bilateral rows, while strictly isolating them from anchors/UFRO pricing
-    direct_scope = eligible_mask | is_bilateral
+    # Allow audit-only direct quotes on bilateral rows (excluding UWIN), strictly isolated from anchors/UFRO pricing
+    direct_scope = eligible_mask | (is_bilateral_base & (~has_uwin))
     price_vals = df["price"].values
     price_unit = df["price_unit"]
     m_bps = (
@@ -3631,6 +4341,40 @@ def process_cds_dataframe(
                 np.where(is_pct_unit, sr * 100.0, np.where(sr < 1.0, sr * 10_000.0, sr)),
             ),
         )
+        # Notation-3 percentage typo fix: integer/small percentage (1.0..25.0) matching >=2 decimal spreads within ±14d and 15%
+        dec_refs_by_iss: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        if np.any(is_dec_unit & np.isfinite(resolved_spr) & (resolved_spr >= 150.0)):
+            ts_spr_all = (
+                (df["exec_ts"].iloc[spr_idx] - pd.Timestamp("1970-01-01", tz="UTC"))
+                .dt.total_seconds()
+                .fillna(0.0)
+                .to_numpy(dtype=float)
+            )
+            for _lk in range(len(spr_idx)):
+                if is_dec_unit[_lk] and np.isfinite(resolved_spr[_lk]) and resolved_spr[_lk] >= 150.0:
+                    dec_refs_by_iss[str(df["issuer"].iloc[int(spr_idx[_lk])])].append(
+                        (float(ts_spr_all[_lk]), float(resolved_spr[_lk]))
+                    )
+            for _lk in range(len(spr_idx)):
+                if (
+                    is_pct_unit[_lk]
+                    and np.isfinite(sr[_lk])
+                    and 1.0 <= sr[_lk] <= 25.0
+                    and (not is_bps_unit[_lk])
+                    and (not is_dec_unit[_lk])
+                ):
+                    iss_nm = str(df["issuer"].iloc[int(spr_idx[_lk])])
+                    refs = dec_refs_by_iss.get(iss_nm)
+                    if not refs:
+                        continue
+                    t0 = float(ts_spr_all[_lk])
+                    cand_bps = float(sr[_lk]) * 100.0
+                    near = [sv for tv, sv in refs if abs(tv - t0) <= 14.0 * 86_400.0]
+                    if len(near) >= 2:
+                        med = float(np.median(near))
+                        if med >= 150.0 and abs(cand_bps - med) / med <= 0.15:
+                            resolved_spr[_lk] = cand_bps
+
         # Guard against points-upfront/100 misreported in Spread-Leg 1 when coupon is blank
         upf_ratio = df["other_pmt"].fillna(0.0).values[spr_idx] / np.maximum(
             df["notional"].fillna(0.0).values[spr_idx], 1.0
@@ -3656,6 +4400,82 @@ def process_cds_dataframe(
             & (resolved_spr <= 100.0)
             & (min_err <= 0.0020)
         )
+        # Pitfall-guarded ISDA self-consistency rescue for blank-coupon direct_spread + UFRO
+        # Excludes DEBT_STACK_OVERRIDES (e.g. HERTZ) and requires corroborated non-distressed issuer
+        cpn_pop_med_by_iss: dict[str, float] = {}
+        iss_has_cpn: set[tuple[str, float]] = set()
+        for _iss, _grp in df.loc[eligible_mask & df["coupon_bps"].isin([100.0, 500.0])].groupby("issuer", sort=False):
+            for _cv in _grp["coupon_bps"].dropna().unique():
+                iss_has_cpn.add((str(_iss), float(_cv)))
+        for _iss, _grp in df.loc[df["coupon_bps"].notna() & df["spread_raw"].notna()].groupby("issuer", sort=False):
+            _vals = pd.to_numeric(_grp["spread_raw"], errors="coerce").dropna().to_numpy(dtype=float)
+            _units = _grp["spread_unit"].fillna("").astype(str).to_numpy(dtype=object)
+            _conv = [
+                (v * 10_000.0 if (not BPS_UNIT_RE.search(str(u)) and v < 1.0) else v)
+                for v, u in zip(_vals, _units)
+                if np.isfinite(v) and v > 0
+            ]
+            if _conv:
+                cpn_pop_med_by_iss[str(_iss)] = float(np.median(_conv))
+        isda_self_consistent = np.zeros(len(spr_idx), dtype=bool)
+        _rec_q_cache: dict[tuple[str, bool], float] = {}
+        for _lk in np.flatnonzero(high_upf_guard & (~exact_pts_upf) & has_ufro_pmt):
+            if not (np.isfinite(resolved_spr[_lk]) and resolved_spr[_lk] > 0):
+                continue
+            row_i = int(spr_idx[_lk])
+            if not eligible_mask[row_i]:
+                continue
+            iss_nm = str(df["issuer"].iloc[row_i])
+            ek_i = entity_keys[row_i]
+            if ek_i in DEBT_STACK_OVERRIDES:
+                continue
+            ten_i = float(ten_s[_lk]) if np.isfinite(ten_s[_lk]) else np.nan
+            if not (np.isfinite(ten_i) and ten_i >= 0.05):
+                continue
+            u_obs = abs(float(upf_ratio[_lk]))
+            if abs(float(resolved_spr[_lk]) / 100.0 - u_obs) <= 0.02:
+                continue
+            cpn_med = cpn_pop_med_by_iss.get(iss_nm)
+            if cpn_med is not None and cpn_med > max(float(resolved_spr[_lk]) * 2.0, 100.0):
+                continue
+            sb_i = bool(is_sub_arr[row_i])
+            rk = (iss_nm, sb_i)
+            r_q = _rec_q_cache.get(rk)
+            if r_q is None:
+                r_q = get_quoting_recovery(iss_nm, is_sub=sb_i, default_recovery=float(recovery))
+                _rec_q_cache[rk] = r_q
+            r_spr = float(resolved_spr[_lk]) / 10_000.0
+            k_q = risk_free_rate + r_spr / max(1.0 - r_q, 0.05)
+            rpv_q = (1.0 - np.exp(-k_q * ten_i)) / k_q
+            theo100 = abs((r_spr - 0.01) * rpv_q - float(acc100[_lk]))
+            theo500 = abs((r_spr - 0.05) * rpv_q - float(acc500[_lk]))
+            e100 = abs(u_obs - theo100)
+            e500 = abs(u_obs - theo500)
+            best_cpn, best_e = (100.0, e100) if e100 <= e500 else (500.0, e500)
+            if best_e > 0.0020:
+                continue
+            # Require issuer corroboration: core, matching coupon-populated row, or ICE prior < 350 bps
+            corrob_ok = (
+                bool(df["is_core"].iloc[row_i])
+                or (iss_nm, best_cpn) in iss_has_cpn
+                or (iss_nm, 100.0) in iss_has_cpn
+                or (iss_nm, 500.0) in iss_has_cpn
+            )
+            if not corrob_ok and ice_priors:
+                ip_entry = ice_priors.get((ek_i, sb_i))
+                if ip_entry is not None:
+                    ip_s = (
+                        float(np.median(ip_entry[1]))
+                        if isinstance(ip_entry[1], np.ndarray) and len(ip_entry[1]) > 0
+                        else (float(ip_entry[0]) if not isinstance(ip_entry[1], np.ndarray) else np.nan)
+                    )
+                    if np.isfinite(ip_s) and ip_s < 350.0:
+                        corrob_ok = True
+            if not corrob_ok:
+                continue
+            eff_cpn[row_i] = best_cpn
+            cpn_inferred[row_i] = True
+            isda_self_consistent[_lk] = True
         # Path A: Backfill effective_coupon_bps (preserving native coupon_bps as NaN) for exact ISDA matches
         for local_k in np.where(exact_pts_upf)[0]:
             row_i = int(spr_idx[local_k])
@@ -3675,7 +4495,7 @@ def process_cds_dataframe(
                     eff_cpn[row_i] = 100.0
             cpn_inferred[row_i] = True
 
-        looks_like_pts_upfront = high_upf_guard | exact_pts_upf
+        looks_like_pts_upfront = (high_upf_guard & (~isda_self_consistent)) | exact_pts_upf
         valid_spr = spr_idx[~looks_like_pts_upfront]
         par_bps[valid_spr] = resolved_spr[~looks_like_pts_upfront]
         src[valid_spr] = "direct_spread"
@@ -3886,7 +4706,7 @@ def process_cds_dataframe(
         src[is_bilateral] = "bilateral_action"
 
     m_already_priced = np.isfinite(par_bps) | (~eligible_mask)
-    exact_5m_fp, cap_basis = _resolve_ufro_spreads(
+    exact_5m_fp, cap_basis, is_nova_split_post = _resolve_ufro_spreads(
         df=df,
         par_bps=par_bps,
         src=src,
@@ -3898,11 +4718,51 @@ def process_cds_dataframe(
         row_recovery=row_recovery,
         clean_puf_pct=clean_puf_pct,
         eff_recovery=eff_recovery,
+        in_nova_event_block=in_nova_event_block,
+        is_corr_of_nova=is_corr_of_nova,
+        is_backdated_stub=is_backdated_stub,
     )
+
+    # Post-solve isolated audit pricing for UWIN unwinds at close-out (event_ts)
+    _solve_uwin_audit_spreads(
+        df=df,
+        par_bps=par_bps,
+        src=src,
+        has_uwin=has_uwin,
+        eff_cpn=eff_cpn,
+        row_recovery=row_recovery,
+        clean_puf_pct=clean_puf_pct,
+        eff_recovery=eff_recovery,
+        risk_free_rate=risk_free_rate,
+        ice_priors=ice_priors,
+        fx_rates_to_usd=fx_rates_to_usd,
+    )
+
+    # Promote post-solve NOVA/block/backdated outlier stubs & high-ratio (0.55..0.98) unpriced stubs to bilateral:nova_split
+    upf_abs_ratio = np.abs(df["other_pmt"].fillna(0.0).to_numpy(dtype=float)) / np.maximum(
+        df["notional"].fillna(0.0).to_numpy(dtype=float), 1.0
+    )
+    is_nova_split_high_ratio = (
+        (~is_bilateral)
+        & (~has_uwin)
+        & ((src == "missing") | (~np.isfinite(par_bps)) | (par_bps <= 0))
+        & (upf_abs_ratio >= 0.55)
+        & (upf_abs_ratio < 0.98)
+        & (is_nova_linked | in_nova_event_block | is_corr_of_nova | is_backdated_stub)
+    )
+    is_nova_split_all = is_nova_split_pre | is_nova_split_post | is_nova_split_high_ratio
+    if is_nova_split_all.any():
+        is_bilateral = is_bilateral | is_nova_split_all
+        src[is_nova_split_all] = "bilateral_action"
+        par_bps[is_nova_split_post] = np.nan
 
     # Separate benign unpriced lifecycle rows from true solver/data failures (chum_bucket)
     unpriced_non_bilat = (~is_bilateral) & (
-        is_chum_pre | is_unpriced_nova | (eligible_mask & ((src == "missing") | (~np.isfinite(par_bps)) | (par_bps <= 0)))
+        is_portfolio_burst
+        | is_chum_event
+        | is_non_imm_blank_cpn_priced
+        | is_unpriced_nova
+        | (eligible_mask & ((src == "missing") | (~np.isfinite(par_bps)) | (par_bps <= 0)))
     )
     ref_ts = df["event_ts"].fillna(df["exec_ts"])
     is_tiny_notional = df["notional"].notna().to_numpy(dtype=bool) & (df["notional"].fillna(np.inf).to_numpy(dtype=float) <= 10.0)
@@ -3925,12 +4785,29 @@ def process_cds_dataframe(
         & (df["other_pmt_type"] == "").to_numpy(dtype=bool)
         & df["spread_raw"].isna().to_numpy(dtype=bool)
         & df["price"].isna().to_numpy(dtype=bool)
-        & df["coupon_bps"].isin([0.0, 100.0, 500.0]).to_numpy(dtype=bool)
+        & df["coupon_bps"].isin([0.0, 25.0, 100.0, 500.0]).to_numpy(dtype=bool)
+    )
+    is_clrg_unpriced = is_clrg_linked & (~has_nonzero_pmt) & df["spread_raw"].isna().to_numpy(dtype=bool) & df["price"].isna().to_numpy(dtype=bool)
+    is_blank_quote = (
+        (~is_chum_event)
+        & (~has_nonzero_pmt)
+        & (df["other_pmt_type"] == "").to_numpy(dtype=bool)
+        & df["spread_raw"].isna().to_numpy(dtype=bool)
+        & df["price"].isna().to_numpy(dtype=bool)
     )
     is_lifecycle_unpriced = (
         unpriced_non_bilat
         & (~is_chum_event)
-        & (is_unpriced_nova | is_tiny_notional | is_zero_pmt_no_quote | is_expired_no_quote | is_blank_fee_std_cpn)
+        & (
+            is_unpriced_nova
+            | is_clrg_unpriced
+            | is_tiny_notional
+            | is_zero_pmt_no_quote
+            | is_expired_no_quote
+            | is_blank_fee_std_cpn
+            | is_portfolio_burst
+            | is_blank_quote
+        )
     )
     is_chum_final = unpriced_non_bilat & (~is_lifecycle_unpriced)
 
@@ -3944,21 +4821,53 @@ def process_cds_dataframe(
     # Build extensible semicolon-delimited flag sub-flag keys in canonical FLAG_SUBFLAG_ORDER
     action_arr = df["action"].to_numpy(dtype=object)
     event_arr = df["event_type"].to_numpy(dtype=object)
-    is_bilat_modi = is_bilateral & (action_arr == "MODI")
-    is_bilat_term = is_bilateral & ((action_arr == "TERM") | (event_arr == "TERM"))
-    is_bilat_exer = is_bilateral & ((action_arr == "EXER") | (event_arr == "EXER"))
-    is_bilat_revi = is_bilateral & (action_arr == "REVI")
+    is_bilat_modi = is_bilateral_base & (action_arr == "MODI")
+    is_bilat_term = is_bilateral_base & ((action_arr == "TERM") | (event_arr == "TERM"))
+    is_bilat_exer = is_bilateral_base & ((action_arr == "EXER") | (event_arr == "EXER"))
+    is_bilat_revi = is_bilateral_base & (action_arr == "REVI")
+
+    # Complete chum:* diagnostic sub-flags so 100% of remaining chum_bucket rows are labeled
+    not_usd_arr = df["notional_usd"].fillna(0.0).to_numpy(dtype=float)
+    ten_arr_diag = df["tenor_yrs"].to_numpy(dtype=float)
+    pmt_type_arr = df["other_pmt_type"].fillna("").astype(str).str.upper().to_numpy(dtype=object)
+    is_chum_small_not = is_chum_final & (not_usd_arr > 0.0) & (not_usd_arr < 50_000.0)
+    is_chum_non_ufro = is_chum_final & has_nonzero_pmt & (~np.isin(pmt_type_arr, ["", "UFRO", "UPFR"]))
+    is_chum_ultra_short = is_chum_final & np.isfinite(ten_arr_diag) & (ten_arr_diag < 0.05)
+    is_chum_mon_spr = is_chum_final & is_monetary_spread
+    is_chum_blank_cpn = is_chum_final & np.isnan(eff_cpn) & has_nonzero_pmt
+    is_chum_infeasible = is_chum_final & (
+        ~(
+            is_chum_event
+            | is_chum_small_not
+            | is_chum_non_ufro
+            | is_chum_ultra_short
+            | is_chum_mon_spr
+            | is_chum_blank_cpn
+        )
+    )
 
     subflag_masks: list[tuple[str, np.ndarray]] = [
         ("unpriced:nova", is_lifecycle_unpriced & is_unpriced_nova),
+        ("unpriced:clrg", is_lifecycle_unpriced & is_clrg_unpriced),
         ("unpriced:tiny_notional", is_lifecycle_unpriced & is_tiny_notional),
         ("unpriced:zero_fee", is_lifecycle_unpriced & is_zero_pmt_no_quote),
         ("unpriced:expired", is_lifecycle_unpriced & is_expired_no_quote),
         ("unpriced:blank_std_cpn", is_lifecycle_unpriced & is_blank_fee_std_cpn),
+        ("unpriced:blank_quote", is_lifecycle_unpriced & is_blank_quote & (~is_unpriced_nova) & (~is_clrg_unpriced) & (~is_tiny_notional) & (~is_zero_pmt_no_quote) & (~is_expired_no_quote) & (~is_blank_fee_std_cpn) & (~is_portfolio_burst)),
+        ("unpriced:portfolio_burst", is_lifecycle_unpriced & is_portfolio_burst),
         ("bilateral:modi", is_bilat_modi),
         ("bilateral:term", is_bilat_term),
         ("bilateral:exer", is_bilat_exer),
         ("bilateral:revi", is_bilat_revi),
+        ("bilateral:uwin", has_uwin),
+        ("bilateral:nova_split", is_nova_split_all),
+        ("chum:comp", is_chum_final & is_chum_event),
+        ("chum:small_notional", is_chum_small_not),
+        ("chum:non_ufro_fee", is_chum_non_ufro),
+        ("chum:ultra_short", is_chum_ultra_short),
+        ("chum:monetary_spread", is_chum_mon_spr),
+        ("chum:blank_cpn_ufro", is_chum_blank_cpn),
+        ("chum:infeasible", is_chum_infeasible),
     ]
     subflag_lists: list[list[str]] = [[] for _ in range(n)]
     for sf_key, sf_mask in subflag_masks:
@@ -4235,6 +5144,13 @@ def export_dashboard_json(
         if len(r_dates_norm) / len(valid) >= 0.90:
             report_min_date = min(r_dates_norm)
 
+    uwin_ets: dict[str, int] = {}
+    if "event_ts" in valid.columns:
+        ev_ts_series = pd.to_datetime(valid["event_ts"], utc=True, errors="coerce")
+        for row_k, (sf_s, ev_val) in enumerate(zip(sf_strs, ev_ts_series.tolist())):
+            if "bilateral:uwin" in sf_s and pd.notna(ev_val):
+                uwin_ets[str(row_k)] = int(ev_val.value // 1_000_000_000)
+
     payload = {
         "meta": {
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -4292,6 +5208,7 @@ def export_dashboard_json(
             "sf": [sf_idx_map[x] for x in sf_strs],
             "cap": [1 if bool(x) else 0 for x in valid["is_capped"].tolist()],
         },
+        "uwin_ets": uwin_ets,
     }
 
     out_json.parent.mkdir(parents=True, exist_ok=True)

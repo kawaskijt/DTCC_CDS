@@ -2280,6 +2280,13 @@ html[data-issuer-fresh="1"] .wl-table td.wl-issuer-col {
   display: inline-block;
 }
 
+.tv-dot.is-uwin-dot {
+  width: 10px;
+  height: 10px;
+  border: 2px solid #ef4444;
+  box-sizing: border-box;
+}
+
 .tv-footer {
   display: flex;
   flex-wrap: wrap;
@@ -3080,12 +3087,21 @@ tbody tr:hover {
   color: #c084fc;
 }
 
+.raw-subflag-pill.is-chum {
+  background: rgba(236, 72, 153, 0.14);
+  color: #f472b6;
+}
+
 [data-theme="light"] .raw-subflag-pill.is-unpriced {
   color: #0369a1;
 }
 
 [data-theme="light"] .raw-subflag-pill.is-bilateral {
   color: #7e22ce;
+}
+
+[data-theme="light"] .raw-subflag-pill.is-chum {
+  color: #be185d;
 }
 
 .raw-src-pill.is-chum {
@@ -3133,12 +3149,21 @@ tbody tr:hover {
   color: #c084fc;
 }
 
+.raw-subflag-pill.is-chum {
+  background: rgba(236, 72, 153, 0.14);
+  color: #f472b6;
+}
+
 [data-theme="light"] .raw-subflag-pill.is-unpriced {
   color: #0369a1;
 }
 
 [data-theme="light"] .raw-subflag-pill.is-bilateral {
   color: #7e22ce;
+}
+
+[data-theme="light"] .raw-subflag-pill.is-chum {
+  color: #be185d;
 }
 
 .raw-src-pill.is-chum {

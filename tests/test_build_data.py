@@ -2890,7 +2890,7 @@ def test_flag_subflags_and_json_export(tmp_path: Path):
     assert by_id.loc["BIL_EXER", "flag_subflags"] == "bilateral:exer"
     assert by_id.loc["BIL_REVI", "flag_subflags"] == "bilateral:revi"
     assert by_id.loc["CHUM_COMP", "pricing_source"] == "chum_bucket"
-    assert by_id.loc["CHUM_COMP", "flag_subflags"] == ""
+    assert by_id.loc["CHUM_COMP", "flag_subflags"] == "chum:comp"
 
     dash_path = tmp_path / "cds_data.json"
     raw_path = tmp_path / "raw_prints.json"
@@ -2916,7 +2916,7 @@ def test_flag_subflags_and_json_export(tmp_path: Path):
     assert raw_by_id["UNP_MULTI"] == "unpriced:tiny_notional;unpriced:zero_fee"
     assert raw_by_id["BIL_EXER"] == "bilateral:exer"
     assert raw_by_id["CLEAN_1"] == ""
-    assert raw_by_id["CHUM_COMP"] == ""
+    assert raw_by_id["CHUM_COMP"] == "chum:comp"
 
 
 def test_ice_timeseries_priors_parquet_merge_and_regime_shift(tmp_path: Path):
@@ -3857,5 +3857,219 @@ def test_fast_active_issuer_slice_overlay_equivalence(tmp_path: Path):
     assert (f_idx["issuer"] == o_idx["issuer"]).all()
     assert (f_idx["pricing_source"] == o_idx["pricing_source"]).all()
     assert np.allclose(f_idx["par_spread_bps"].to_numpy(dtype=float), o_idx["par_spread_bps"].to_numpy(dtype=float))
+
+
+def test_uwin_reclassification_and_audit_spread_export(tmp_path: Path):
+    """Policy 1: UWIN rows move out of chum_bucket into bilateral:uwin with isolated audit spread & uwin_ets export."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        # Clean direct anchor at close-out date (2026-12-01) around ~250 bps
+        {
+            "Dissemination Identifier": "ANC_250",
+            "Underlying Asset Name": "Stellantis N.V.",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-01T14:00:00Z",
+            "Event timestamp": "2026-12-01T14:00:00Z",
+            "Expiration Date": "2031-12-20",
+            "Notional amount-Leg 1": "5000000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Spread-Leg 1": "0.0250",
+            "Spread notation-Leg 1": "3",
+        },
+        # UWIN opened 90 days earlier, unwound at 2026-12-01 with UFRO;UWIN payment
+        {
+            "Dissemination Identifier": "UWIN_1",
+            "Underlying Asset Name": "Stellantis N.V.",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-09-02T14:00:00Z",
+            "Event timestamp": "2026-12-01T15:30:00Z",
+            "Expiration Date": "2031-12-20",
+            "Notional amount-Leg 1": "5000000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "280000",
+            "Other payment type": "UWIN",
+            "Other payment currency": "USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+    assert by_id.loc["UWIN_1", "pricing_source"] == "bilateral_action"
+    assert "bilateral:uwin" in str(by_id.loc["UWIN_1", "flag_subflags"])
+    assert np.isfinite(float(by_id.loc["UWIN_1", "par_spread_bps"]))
+    assert float(by_id.loc["UWIN_1", "par_spread_bps"]) > 0
+
+    out_json = tmp_path / "cds_data.json"
+    payload = export_dashboard_json(df, out_json, days_back=30, files_processed=1)
+    assert "uwin_ets" in payload
+    assert len(payload["uwin_ets"]) == 1
+    ev_ts_expected = int(pd.Timestamp("2026-12-01T15:30:00Z").value // 1_000_000_000)
+    assert list(payload["uwin_ets"].values())[0] == ev_ts_expected
+
+
+def test_partial_novation_block_and_running_ledger_guard(tmp_path: Path):
+    """Policy 2: Split-lot >=98% payment tied to a NOVA event routes to bilateral:nova_split, not chum_bucket or Clean."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        {
+            "Dissemination Identifier": "NOVA_PARENT",
+            "Underlying Asset Name": "Acme Corp",
+            "Action type": "NEWT",
+            "Event type": "NOVA",
+            "Execution Timestamp": "2026-12-01T14:00:00Z",
+            "Event timestamp": "2026-12-01T14:00:00Z",
+            "Expiration Date": "2031-12-20",
+            "Notional amount-Leg 1": "5000000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "",
+            "Other payment type": "",
+        },
+        {
+            "Dissemination Identifier": "NOVA_STUB",
+            "Original Dissemination Identifier": "NOVA_PARENT",
+            "Underlying Asset Name": "Acme Corp",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-01T14:00:01Z",
+            "Event timestamp": "2026-12-01T14:00:01Z",
+            "Expiration Date": "2031-12-20",
+            "Notional amount-Leg 1": "100000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+            "Other payment amount": "120000",
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+        {
+            "Dissemination Identifier": "CLRG_LEG",
+            "Underlying Asset Name": "Acme Corp",
+            "Action type": "NEWT",
+            "Event type": "CLRG",
+            "Execution Timestamp": "2026-12-01T14:05:00Z",
+            "Event timestamp": "2026-12-01T14:05:00Z",
+            "Expiration Date": "2031-12-20",
+            "Notional amount-Leg 1": "5000000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.01",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+    assert by_id.loc["NOVA_STUB", "pricing_source"] == "bilateral_action"
+    assert "bilateral:nova_split" in str(by_id.loc["NOVA_STUB", "flag_subflags"])
+    assert by_id.loc["CLRG_LEG", "pricing_source"] == "lifecycle_unpriced"
+    assert "unpriced:clrg" in str(by_id.loc["CLRG_LEG", "flag_subflags"])
+
+
+def test_portfolio_burst_preserves_raw_pmt_and_sets_subflag(tmp_path: Path):
+    """Non-destructive burst detection preserves raw other_pmt and tags unpriced:portfolio_burst."""
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = []
+    for k, nm in enumerate(["Alpha Inc", "Beta Inc", "Gamma Inc"], start=1):
+        rows.append(
+            {
+                "Dissemination Identifier": f"BURST_{k}",
+                "Underlying Asset Name": nm,
+                "Action type": "NEWT",
+                "Event type": "TRAD",
+                "Execution Timestamp": "2026-12-01T14:00:00Z",
+                "Event timestamp": "2026-12-01T14:00:00Z",
+                "Expiration Date": "2031-12-20",
+                "Notional amount-Leg 1": "5000000",
+                "Notional currency-Leg 1": "USD",
+                "Fixed rate-Leg 1": "0.01",
+                "Other payment amount": "12345.67",
+                "Other payment type": "UFRO",
+                "Other payment currency": "USD",
+            }
+        )
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    assert (df["pricing_source"] == "lifecycle_unpriced").all()
+    assert df["flag_subflags"].str.contains("unpriced:portfolio_burst").all()
+    assert np.allclose(df["other_pmt"].to_numpy(dtype=float), 12345.67)
+
+
+def test_blank_coupon_direct_spread_ufro_isda_self_consistency(tmp_path: Path):
+    """Corroborated blank-coupon direct_spread + UFRO is rescued via ISDA self-consistency."""
+    from build_data import compute_isda_accrued_pct
+
+    # Compute exact theoretical upfront for 84 bps par spread, 500 bps coupon, ~5Y tenor
+    # (upf_ratio ~ 0.194 > 0.12 and resolved_spr <= 100.0 genuinely triggers high_upf_guard)
+    td = pd.Timestamp("2026-12-01").date()
+    exp = pd.Timestamp("2031-12-20")
+    ten = (exp - pd.Timestamp("2026-12-01")).days / 365.25
+    r, rec = 0.042, 0.40
+    s_frac, c_frac = 0.0084, 0.0500
+    k = r + s_frac / (1.0 - rec)
+    rpv = (1.0 - np.exp(-k * ten)) / k
+    u_clean = (s_frac - c_frac) * rpv
+    acc = float(compute_isda_accrued_pct(pd.Series([td]), np.array([500.0]))[0])
+    u_dirty = abs(u_clean - acc)
+    pmt = round(u_dirty * 5_000_000.0, 2)
+
+    csv_path = tmp_path / "SEC_CUMULATIVE_CREDITS_2026_12_18.csv"
+    rows = [
+        # Corroborating 500 bps coupon-populated row on same issuer
+        {
+            "Dissemination Identifier": "CORROB_1",
+            "Underlying Asset Name": "Vistra Corp",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-01T13:00:00Z",
+            "Event timestamp": "2026-12-01T13:00:00Z",
+            "Expiration Date": "2031-12-20",
+            "Notional amount-Leg 1": "5000000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "0.05",
+            "Spread-Leg 1": "0.0086",
+            "Spread notation-Leg 1": "3",
+        },
+        # Blank-coupon direct_spread + matching UFRO (triggers high_upf_guard without rescue)
+        {
+            "Dissemination Identifier": "RESCUE_1",
+            "Underlying Asset Name": "Vistra Corp",
+            "Action type": "NEWT",
+            "Event type": "TRAD",
+            "Execution Timestamp": "2026-12-01T14:00:00Z",
+            "Event timestamp": "2026-12-01T14:00:00Z",
+            "Expiration Date": "2031-12-20",
+            "Notional amount-Leg 1": "5000000",
+            "Notional currency-Leg 1": "USD",
+            "Fixed rate-Leg 1": "",
+            "Spread-Leg 1": "0.0084",
+            "Spread notation-Leg 1": "3",
+            "Other payment amount": str(pmt),
+            "Other payment type": "UFRO",
+            "Other payment currency": "USD",
+        },
+    ]
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    df = parse_all_cds_csvs([csv_path], ice_priors={})
+    by_id = df.set_index("dissem_id")
+    assert by_id.loc["RESCUE_1", "pricing_source"] == "direct_spread"
+    assert np.isclose(float(by_id.loc["RESCUE_1", "par_spread_bps"]), 84.0, atol=1.0)
+    assert float(by_id.loc["RESCUE_1", "effective_coupon_bps"]) == 500.0
+    assert bool(by_id.loc["RESCUE_1", "coupon_inferred"]) is True
+
+
+def test_local_first_anchor_cascade_and_enhanced_ice_entity_keys():
+    """Enhanced _norm_entity_key unifies DTCC/ICE sovereign, Nordic, PLC, and banking suffixes."""
+    from build_data import _norm_entity_key
+
+    assert _norm_entity_key("ST. QATAR") == _norm_entity_key("State of Qatar")
+    assert _norm_entity_key("AKTIEBOLAGET VOLVO") == _norm_entity_key("AB Volvo")
+    assert _norm_entity_key("Barclays P.L.C.") == _norm_entity_key("Barclays PLC")
+    assert _norm_entity_key("BCO Santander S.A.") == _norm_entity_key("Banco Santander SA")
+    assert _norm_entity_key("ZIGGO BOND COMPANY B.V") == _norm_entity_key("Ziggo Bd Co BV")
+    assert _norm_entity_key("WORLDLINE SA/FRANCE") == _norm_entity_key("WORLDLINE")
+    assert _norm_entity_key("Acme Holdings Group/DE") == _norm_entity_key("Acme")
+
 
 

@@ -611,6 +611,7 @@
     bilateral_action: "#a855f7",
     lifecycle_unpriced: "#64748b",
     chum_bucket: "#ec4899",
+    uwin_unwind: "#a855f7",
   };
   const SOURCE_LABELS = {
     direct_bps: "Direct BPS",
@@ -628,6 +629,7 @@
     bilateral_action: "Bilateral Action",
     lifecycle_unpriced: "Lifecycle (Unpriced)",
     chum_bucket: "Chum Bucket",
+    uwin_unwind: "Unwind (UWIN)",
   };
   const UNVERIFIED_CAPPED_UFRO_SOURCES = new Set([
     "low_confidence_capped",
@@ -673,10 +675,13 @@
       dotCls: "is-unpriced",
       children: [
         { key: "unpriced:nova", label: "Unpriced Novation" },
+        { key: "unpriced:clrg", label: "Unpriced Clearing Leg (CLRG)" },
         { key: "unpriced:tiny_notional", label: "Tiny / Dummy Notional" },
         { key: "unpriced:zero_fee", label: "Explicit Zero Fee & No Quote" },
         { key: "unpriced:expired", label: "Already Expired" },
         { key: "unpriced:blank_std_cpn", label: "Blank-Fee Std Coupon" },
+        { key: "unpriced:blank_quote", label: "Blank-Quote / Non-IMM" },
+        { key: "unpriced:portfolio_burst", label: "Portfolio Burst Allocation" },
       ],
     },
     { key: "ambig", label: "Ambiguous UFRO", dotCls: "is-flag", children: [] },
@@ -690,9 +695,24 @@
         { key: "bilateral:term", label: "Termination (TERM)" },
         { key: "bilateral:exer", label: "Exercise (EXER)" },
         { key: "bilateral:revi", label: "Revival (REVI)" },
+        { key: "bilateral:uwin", label: "Unwind (UWIN)" },
+        { key: "bilateral:nova_split", label: "Novation / Split-Lot Stub" },
       ],
     },
-    { key: "chum", label: "Chum Bucket", dotCls: "is-chum", children: [] },
+    {
+      key: "chum",
+      label: "Chum Bucket",
+      dotCls: "is-chum",
+      children: [
+        { key: "chum:comp", label: "Compression (COMP/ETRM)" },
+        { key: "chum:small_notional", label: "Sub-$50k Notional" },
+        { key: "chum:non_ufro_fee", label: "Non-UFRO Fee Type" },
+        { key: "chum:ultra_short", label: "Ultra-Short (<18d)" },
+        { key: "chum:monetary_spread", label: "Monetary Spread Unit" },
+        { key: "chum:blank_cpn_ufro", label: "Blank-Coupon UFRO" },
+        { key: "chum:infeasible", label: "Infeasible / Unresolved Quote" },
+      ],
+    },
   ];
   const DATA_FLAG_SUBFLAG_LABEL_FALLBACK = {};
   for (const def of DATA_FLAG_DEFS) {
@@ -719,15 +739,20 @@
       .replace(/[_-]+/g, " ")
       .replace(/\b\w/g, (m) => m.toUpperCase());
   }
-  function inferFallbackSubflags(source, action, eventType) {
+  function inferFallbackSubflags(source, action, eventType, otherPmtType) {
+    const evt = String(eventType || "").toUpperCase();
+    if (source === "chum_bucket") {
+      return (evt === "COMP" || evt === "ETRM") ? ["chum:comp"] : [];
+    }
     if (source !== "bilateral_action") return [];
     const act = String(action || "").toUpperCase();
-    const evt = String(eventType || "").toUpperCase();
+    const pmtT = String(otherPmtType || "").toUpperCase();
     const out = [];
     if (act === "MODI") out.push("bilateral:modi");
     if (act === "TERM" || evt === "TERM") out.push("bilateral:term");
     if (act === "EXER" || evt === "EXER") out.push("bilateral:exer");
     if (act === "REVI") out.push("bilateral:revi");
+    if (/\bUWIN\b/.test(pmtT)) out.push("bilateral:uwin");
     return out;
   }
   function getDynamicDataFlagTree() {
@@ -1809,6 +1834,7 @@
     const subflagsDict = Array.isArray(raw.subflags) ? raw.subflags : [];
     const sfCol = Array.isArray(cols.sf) ? cols.sf : null;
     const parsedSfCache = subflagsDict.map((s) => parseSubflagsStr(s));
+    const uwinEtsMap = raw.uwin_ets && typeof raw.uwin_ets === "object" ? raw.uwin_ets : null;
 
     for (let k = 0; k < n; k++) {
       const tIdx = cols.t[k];
@@ -1820,6 +1846,10 @@
       const sfIdx = sfCol ? sfCol[k] : -1;
       const sfStr = sfIdx >= 0 && sfIdx < subflagsDict.length ? subflagsDict[sfIdx] : "";
       const sfArr = sfIdx >= 0 && sfIdx < parsedSfCache.length ? parsedSfCache[sfIdx] : [];
+      const isUwin = sfArr.includes("bilateral:uwin");
+      const rawUwinTs = isUwin && uwinEtsMap ? uwinEtsMap[String(k)] : null;
+      const uwinTs = Number.isFinite(rawUwinTs) && rawUwinTs > 0 ? rawUwinTs : null;
+      const uwinDate = uwinTs !== null ? new Date(uwinTs * 1000).toISOString().slice(0, 10) : null;
       rows[k] = {
         issuer: issuers[cols.i[k]],
         date: dStr,
@@ -1836,6 +1866,9 @@
         subflagsStr: sfStr,
         subflags: sfArr,
         isCapped: cols.cap[k] === 1,
+        isUwin,
+        uwinTs,
+        uwinDate,
       };
     }
 
@@ -1896,7 +1929,30 @@
     updateFilterSettingsIndicator(f);
 
     const cleanRows = [];
+    const uwinTapeRows = [];
     for (const r of state.rows) {
+      if (r.isUwin) {
+        if (
+          r.uwinTs !== null &&
+          r.uwinTs !== undefined &&
+          r.spread !== null &&
+          r.spread !== undefined &&
+          Number.isFinite(r.spread) &&
+          r.spread >= 0.5 &&
+          r.spread <= f.outlierCap
+        ) {
+          uwinTapeRows.push({
+            ...r,
+            ts: r.uwinTs,
+            date: r.uwinDate || r.date,
+            source: "uwin_unwind",
+            origExecDate: r.date,
+            origExecTs: r.ts,
+            isUwin: true,
+          });
+        }
+        continue;
+      }
       if (f.hideBilateral && isBilateralAction(r.source)) continue;
       if (f.hideChumBucket && (isChumBucket(r.source) || isLifecycleUnpriced(r.source))) continue;
       if (r.spread === null || r.spread === undefined || !Number.isFinite(r.spread) || r.spread < 0.5 || r.spread > f.outlierCap) continue;
@@ -1904,6 +1960,7 @@
       if (f.hideCappedUfro && isFlaggedCappedUfro(r.source, r.isCapped)) continue;
       cleanRows.push(r);
     }
+    state.uwinTapeRows = uwinTapeRows;
 
     // Determine latest date and 30-day cutoff for smart groupings
     const maxDate =
@@ -3226,6 +3283,31 @@
     }
   }
 
+  function appendUwinTapeRows(baseRows, { issuers = null, tenors = null, exactDate = null } = {}) {
+    const uRows = state.uwinTapeRows;
+    if (!Array.isArray(uRows) || !uRows.length) return baseRows;
+    const issSet = issuers ? new Set(issuers) : null;
+    const tenSet = tenors ? new Set(tenors) : null;
+    const extra = [];
+    for (const r of uRows) {
+      if (issSet && !issSet.has(r.issuer)) continue;
+      if (tenSet && !tenSet.has(r.tenor)) continue;
+      if (exactDate !== null && (!exactDate || r.date !== exactDate)) continue;
+      extra.push(r);
+    }
+    if (!extra.length) return baseRows;
+    if (exactDate !== null) return baseRows.concat(extra);
+    if (state.tv.range === "1D") {
+      let baseLatest = "";
+      for (const b of baseRows) {
+        if (b.date > baseLatest) baseLatest = b.date;
+      }
+      if (!baseLatest) return baseRows;
+      return baseRows.concat(extra.filter((r) => r.date === baseLatest));
+    }
+    return baseRows.concat(filterRowsByTvRange(extra));
+  }
+
   function renderTvTape(tapeRows, { multiTenor = false, activeTenors = [] } = {}) {
     const canvas = el("tvTapeCanvas");
     const emptyEl = el("tvTapeEmpty");
@@ -3243,7 +3325,8 @@
       .map((s) => {
         const muted = state.tv.hiddenSources.has(s);
         const col = SOURCE_COLORS[s] || "#94a3b8";
-        return `<button type="button" class="tv-source-pill ${muted ? "muted" : ""}" data-tape-src="${escapeHtml(s)}" title="Toggle ${escapeHtml(sourceLabel(s))}"><span class="tv-dot" style="background:${col}"></span>${escapeHtml(sourceLabel(s))}</button>`;
+        const dotCls = s === "uwin_unwind" ? "tv-dot is-uwin-dot" : "tv-dot";
+        return `<button type="button" class="tv-source-pill ${muted ? "muted" : ""}" data-tape-src="${escapeHtml(s)}" title="Toggle ${escapeHtml(sourceLabel(s))}"><span class="${dotCls}" style="background:${col}"></span>${escapeHtml(sourceLabel(s))}</button>`;
       })
       .join("");
 
@@ -3270,66 +3353,100 @@
       showVol: true,
     });
 
+    // Assign unique monotonic integer timestamps across all active rows so concentric UWIN rings & inner dots align identically
+    const sortedAll = [...activeRows].sort((a, b) => a.ts - b.ts);
+    let prevTapeT = -Infinity;
+    const timedRows = sortedAll.map((r) => {
+      let t = Math.floor(r.ts);
+      if (t <= prevTapeT) t = prevTapeT + 1;
+      prevTapeT = t;
+      return { ...r, _tapeTime: t };
+    });
+
     const seriesMetaList = [];
+    const addTapePointSeries = (rowsSubset, fillColor, isUwinSeries) => {
+      if (!rowsSubset.length) return;
+      const points = [];
+      const metaByTime = new Map();
+      for (const r of rowsSubset) {
+        const themeInfo = classifyIssuerTheme(r.issuer);
+        const tenorUse = r.tenor || state.tv.tenor;
+        const val = tvMetricVal(r.spread, tenorUse, themeInfo.recovery, r.effRec);
+        if (val === null || !Number.isFinite(val)) continue;
+        points.push({ time: r._tapeTime, value: Number(val.toFixed(4)) });
+        metaByTime.set(r._tapeTime, { ...r, themeInfo, plotVal: val });
+      }
+      if (!points.length) return;
+      const mobile = isMobileViewport();
+      if (isUwinSeries) {
+        const outer = tvTapeChart.addLineSeries({
+          color: "#ef4444",
+          lineVisible: false,
+          pointMarkersVisible: true,
+          pointMarkersRadius: mobile ? 5.4 : 6.4,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        outer.setData(points);
+      }
+      const s = tvTapeChart.addLineSeries({
+        color: fillColor,
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: isUwinSeries ? (mobile ? 3.2 : 4.0) : (mobile ? 3.5 : 4.2),
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: true,
+      });
+      s.setData(points);
+      seriesMetaList.push({ series: s, metaByTime, lastPoint: points[points.length - 1] });
+    };
+
     if (multiTenor) {
       const byTenor = new Map();
-      for (const r of activeRows) {
-        if (!byTenor.has(r.tenor)) byTenor.set(r.tenor, []);
-        byTenor.get(r.tenor).push(r);
+      const uwinByTenor = new Map();
+      for (const r of timedRows) {
+        const bucketMap = r.isUwin ? uwinByTenor : byTenor;
+        if (!bucketMap.has(r.tenor)) bucketMap.set(r.tenor, []);
+        bucketMap.get(r.tenor).push(r);
       }
       for (const t of TENOR_ORDER) {
         const list = byTenor.get(t);
-        if (!list || !list.length) continue;
-        const { points, metaByTime } = buildUniqueTimePoints(list, t);
-        if (!points.length) continue;
-        const s = tvTapeChart.addLineSeries({
-          color: TV_TENOR_COLORS[t] || "#94a3b8",
-          lineVisible: false,
-          pointMarkersVisible: true,
-          pointMarkersRadius: isMobileViewport() ? 3.5 : 4.2,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: true,
-        });
-        s.setData(points);
-        seriesMetaList.push({ series: s, metaByTime, lastPoint: points[points.length - 1] });
+        if (list && list.length) addTapePointSeries(list, TV_TENOR_COLORS[t] || "#94a3b8", false);
+      }
+      for (const t of TENOR_ORDER) {
+        const uList = uwinByTenor.get(t);
+        if (uList && uList.length) addTapePointSeries(uList, TV_TENOR_COLORS[t] || "#a855f7", true);
       }
     } else {
       const bySource = new Map();
-      for (const r of activeRows) {
+      for (const r of timedRows) {
         if (!bySource.has(r.source)) bySource.set(r.source, []);
         bySource.get(r.source).push(r);
       }
       for (const [srcName, list] of bySource.entries()) {
-        const { points, metaByTime } = buildUniqueTimePoints(list, state.tv.tenor);
-        if (!points.length) continue;
-        const s = tvTapeChart.addLineSeries({
-          color: SOURCE_COLORS[srcName] || "#94a3b8",
-          lineVisible: false,
-          pointMarkersVisible: true,
-          pointMarkersRadius: isMobileViewport() ? 3.5 : 4.2,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: true,
-        });
-        s.setData(points);
-        seriesMetaList.push({ series: s, metaByTime, lastPoint: points[points.length - 1] });
+        if (srcName === "uwin_unwind") continue;
+        addTapePointSeries(list, SOURCE_COLORS[srcName] || "#94a3b8", false);
+      }
+      const uList = bySource.get("uwin_unwind");
+      if (uList && uList.length) {
+        addTapePointSeries(uList, SOURCE_COLORS.uwin_unwind || "#a855f7", true);
       }
     }
 
     // Bottom notional histogram across active tape prints
-    const sortedAll = [...activeRows].sort((a, b) => a.ts - b.ts);
     const volPts = [];
-    let prevVolT = -Infinity;
-    for (const r of sortedAll) {
+    for (const r of timedRows) {
       if (!r.notionalM || r.notionalM <= 0) continue;
-      let t = Math.floor(r.ts);
-      if (t <= prevVolT) t = prevVolT + 1;
-      prevVolT = t;
       const col = multiTenor
         ? TV_TENOR_COLORS[r.tenor] || "#94a3b8"
         : SOURCE_COLORS[r.source] || "#94a3b8";
-      volPts.push({ time: t, value: Number(r.notionalM.toFixed(3)), color: `${col}80` });
+      volPts.push({
+        time: r._tapeTime,
+        value: Number(r.notionalM.toFixed(3)),
+        color: r.isUwin ? "rgba(239, 68, 68, 0.42)" : `${col}80`,
+      });
     }
     if (volPts.length) {
       const vSer = tvTapeChart.addHistogramSeries({
@@ -3344,7 +3461,7 @@
 
     tvTapeChart.timeScale().fitContent();
 
-    const defaultRow = sortedAll[sortedAll.length - 1];
+    const defaultRow = timedRows[timedRows.length - 1];
     const defaultTenor = defaultRow.tenor || state.tv.tenor;
     const defaultTheme = classifyIssuerTheme(defaultRow.issuer);
     const defaultMeta = {
@@ -3367,8 +3484,12 @@
       const tenorBadge = multiTenor
         ? `<span class="tv-tape-tenor" style="background:${col}">${escapeHtml(metaTenor)}</span>`
         : "";
+      const dotCls = meta.isUwin ? "tv-dot is-uwin-dot" : "tv-dot";
+      const srcTxt = meta.isUwin
+        ? `Unwind (UWIN${meta.origExecDate ? ` · Opened ${meta.origExecDate}` : ""})`
+        : sourceLabel(meta.source);
       legendEl.innerHTML = `<div class="tv-ohlc-row">
-        <span class="tv-dot" style="background:${col}"></span>
+        <span class="${dotCls}" style="background:${col}"></span>
         ${tenorBadge}
         <strong>${escapeHtml(meta.issuer)}</strong>
         <span>${fmtLocalDateTime(meta.ts)}</span>
@@ -3377,7 +3498,7 @@
         <span>Vol: ${escapeHtml(notTxt)}</span>
         <span>${escapeHtml(cpnTxt)}</span>
         ${pufNote ? `<span class="tv-metric-note">${escapeHtml(pufNote)}</span>` : ""}
-        <span>${escapeHtml(sourceLabel(meta.source))}</span>
+        <span>${escapeHtml(srcTxt)}</span>
       </div>`;
     };
 
@@ -3593,7 +3714,7 @@
         renderIntradayLegend(null);
       });
 
-      renderTvTape(dayRows, { multiTenor: isMultiTenor, activeTenors });
+      renderTvTape(appendUwinTapeRows(dayRows, { issuers: [issuer], tenors: activeTenors, exactDate: latestDate }), { multiTenor: isMultiTenor, activeTenors });
       return;
     }
 
@@ -3732,7 +3853,7 @@
         renderMultiLegend(String(param.time));
       });
 
-      renderTvTape(filterRowsByTvRange(selectedRows), { multiTenor: true, activeTenors });
+      renderTvTape(appendUwinTapeRows(filterRowsByTvRange(selectedRows), { issuers: [issuer], tenors: activeTenors }), { multiTenor: true, activeTenors });
       return;
     }
 
@@ -3931,7 +4052,7 @@
       else renderSingleLegend(null, dStr);
     });
 
-    renderTvTape(filterRowsByTvRange(issuerTenorRows), { multiTenor: false, activeTenors: [primaryTenor] });
+    renderTvTape(appendUwinTapeRows(filterRowsByTvRange(issuerTenorRows), { issuers: [issuer], tenors: [primaryTenor] }), { multiTenor: false, activeTenors: [primaryTenor] });
   }
 
   function renderTvCompare(filteredRows) {
@@ -4127,7 +4248,7 @@
       });
     });
 
-    renderTvTape(filterRowsByTvRange(tenorRows), { multiTenor: false, activeTenors: [tv.tenor] });
+    renderTvTape(appendUwinTapeRows(filterRowsByTvRange(tenorRows), { issuers: [...state.selectedIssuers], tenors: [tv.tenor] }), { multiTenor: false, activeTenors: [tv.tenor] });
   }
 
   function renderTrends(filteredRows) {
@@ -4628,7 +4749,7 @@
     const ambTip = fmtTip("Ambiguous UFRO", r.ambigUfroCount || 0, r.rawAmbigUfroCount || 0);
     const capTip = fmtTip("Unverified Capped UFRO", r.cappedUfroCount || 0, r.rawCappedUfroCount || 0);
     const bilatTip = fmtTip("Bilateral Action Type (MODI/TERM/EXER/REVI)", r.bilateralCount || 0, r.rawBilateralCount || 0, "bilateral");
-    const chumTip = fmtTip("Chum Bucket (Corrupt / Uncalculable)", r.chumCount || 0, r.rawChumCount || 0);
+    const chumTip = fmtTip("Chum Bucket (Corrupt / Uncalculable)", r.chumCount || 0, r.rawChumCount || 0, "chum");
     const flagSvg = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="ufro-flag-pole" d="M3.25 1.75v12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="ufro-flag-cloth" d="M3.5 2.5h8.25l-1.9 3 1.9 3H3.5z" stroke-linejoin="round"/></svg>`;
     return `<span class="ufro-flags-wrap">
       <span class="ufro-flag-icon${r.hasUnpriced ? " is-active is-flag-unpriced" : ""}" title="${escapeHtml(unpTip)}" aria-label="${escapeHtml(unpTip)}">${flagSvg}</span>
@@ -6329,7 +6450,7 @@
           const ambTip = isAmb ? "Ambiguous UFRO: Yes" : "Ambiguous UFRO: No";
           const capTip = isCapU ? "Unverified Capped UFRO: Yes" : "Unverified Capped UFRO: No";
           const bilatTip = isBilat ? `Bilateral Action Type: Yes${fmtSfTip("bilateral")}` : "Bilateral Action Type: No";
-          const chumTip = isChum ? "Chum Bucket: Yes" : "Chum Bucket: No";
+          const chumTip = isChum ? `Chum Bucket: Yes${fmtSfTip("chum")}` : "Chum Bucket: No";
           return `<td class="ufro-flags-col${dCls}"><span class="ufro-flags-wrap">
             <span class="ufro-flag-icon${isUnp ? " is-active is-flag-unpriced" : ""}" title="${escapeHtml(unpTip)}">${RAW_FLAG_SVG}</span>
             <span class="ufro-flag-icon${isAmb ? " is-active" : ""}" title="${escapeHtml(ambTip)}">${RAW_FLAG_SVG}</span>
@@ -6342,7 +6463,13 @@
           if (!sfKeys.length) return `<td class="${dCls.trim()}">—</td>`;
           const pills = sfKeys
             .map((k) => {
-              const pCls = k.startsWith("unpriced:") ? " is-unpriced" : k.startsWith("bilateral:") ? " is-bilateral" : "";
+              const pCls = k.startsWith("unpriced:")
+                ? " is-unpriced"
+                : k.startsWith("bilateral:")
+                ? " is-bilateral"
+                : k.startsWith("chum:")
+                ? " is-chum"
+                : "";
               return `<span class="raw-subflag-pill${pCls}" title="${escapeHtml(k)}">${escapeHtml(getSubflagLabel(k))}</span>`;
             })
             .join("");

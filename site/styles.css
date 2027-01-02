@@ -2281,10 +2281,18 @@ html[data-issuer-fresh="1"] .wl-table td.wl-issuer-col {
 }
 
 .tv-dot.is-uwin-dot {
-  width: 10px;
-  height: 10px;
-  border: 2px solid #ef4444;
+  width: 11px;
+  height: 11px;
+  background: #fef08a !important;
+  border: 2.5px solid #ff4757;
+  box-shadow: 0 0 0 2px rgba(255, 71, 87, 0.28);
   box-sizing: border-box;
+}
+
+[data-theme="light"] .tv-dot.is-uwin-dot {
+  background: #fef08a !important;
+  border-color: #dc2626;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.22);
 }
 
 .tv-footer {
@@ -2352,6 +2360,11 @@ html[data-issuer-fresh="1"] .wl-table td.wl-issuer-col {
 .tv-source-pill.muted {
   opacity: 0.4;
   text-decoration: line-through;
+}
+
+.tv-source-pill[data-tape-src="uwin_unwind"]:not(.muted) {
+  border-color: rgba(255, 71, 87, 0.5);
+  background: rgba(255, 71, 87, 0.08);
 }
 
 .chart-jump-btn {

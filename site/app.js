@@ -597,11 +597,11 @@
 
   const SOURCE_COLORS = {
     direct_bps: "#3b82f6",
-    direct_spread: "#10b981",
+    direct_spread: "#14b8a6",
     clean_price: "#f59e0b",
     ufro_signed: "#06b6d4",
-    ufro_unambiguous: "#8b5cf6",
-    ufro_anchored: "#ec4899",
+    ufro_unambiguous: "#a78bfa",
+    ufro_anchored: "#38bdf8",
     ufro_prior: "#eab308",
     ufro_capped_verified: "#22c55e",
     ufro_ambiguous: "#94a3b8",
@@ -611,7 +611,7 @@
     bilateral_action: "#a855f7",
     lifecycle_unpriced: "#64748b",
     chum_bucket: "#ec4899",
-    uwin_unwind: "#a855f7",
+    uwin_unwind: "#ff4757",
   };
   const SOURCE_LABELS = {
     direct_bps: "Direct BPS",
@@ -3330,13 +3330,42 @@
       })
       .join("");
 
-    const activeRows = tapeRows.filter((r) => !state.tv.hiddenSources.has(r.source));
-    if (!activeRows.length) {
+    if (!tapeRows.length) {
       canvas.classList.add("hidden");
       legendEl.innerHTML = "";
-      emptyEl.textContent = tapeRows.length
-        ? "All pricing sources are muted. Click a source pill above to show trades."
-        : state.tv.range !== "ALL"
+      emptyEl.textContent = state.tv.range !== "ALL"
+        ? `No ${tenorLbl} execution prints in the selected timeframe (${state.tv.range}).`
+        : `No ${tenorLbl} execution prints match the current filters and timeframe.`;
+      emptyEl.classList.remove("hidden");
+      return;
+    }
+
+    // Assign unique monotonic integer timestamps across ALL tapeRows so disabling any source
+    // keeps x-axis spacing, histogram bar widths, and y-axis bps scale 100% locked.
+    const sortedAll = [...tapeRows].sort((a, b) => a.ts - b.ts);
+    let prevTapeT = -Infinity;
+    const timedRows = [];
+    for (const r of sortedAll) {
+      const themeInfo = classifyIssuerTheme(r.issuer);
+      const tenorUse = r.tenor || state.tv.tenor;
+      const plotVal = tvMetricVal(r.spread, tenorUse, themeInfo.recovery, r.effRec);
+      if (plotVal === null || !Number.isFinite(plotVal)) continue;
+      let t = Math.floor(r.ts);
+      if (t <= prevTapeT) t = prevTapeT + 1;
+      prevTapeT = t;
+      timedRows.push({
+        ...r,
+        themeInfo,
+        plotVal,
+        _tapeTime: t,
+        _isMuted: state.tv.hiddenSources.has(r.source),
+      });
+    }
+
+    if (!timedRows.length) {
+      canvas.classList.add("hidden");
+      legendEl.innerHTML = "";
+      emptyEl.textContent = state.tv.range !== "ALL"
         ? `No ${tenorLbl} execution prints in the selected timeframe (${state.tv.range}).`
         : `No ${tenorLbl} execution prints match the current filters and timeframe.`;
       emptyEl.classList.remove("hidden");
@@ -3346,6 +3375,8 @@
     canvas.classList.remove("hidden");
     emptyEl.classList.add("hidden");
 
+    const isDark = state.theme === "dark";
+    const mobile = isMobileViewport();
     const activeScale = state.tv.mode === "single" ? state.tv.singleScale : state.tv.compareScale;
     tvTapeChart = createTvChartInstance(canvas, {
       isIntraday: true,
@@ -3353,99 +3384,151 @@
       showVol: true,
     });
 
-    // Assign unique monotonic integer timestamps across all active rows so concentric UWIN rings & inner dots align identically
-    const sortedAll = [...activeRows].sort((a, b) => a.ts - b.ts);
-    let prevTapeT = -Infinity;
-    const timedRows = sortedAll.map((r) => {
-      let t = Math.floor(r.ts);
-      if (t <= prevTapeT) t = prevTapeT + 1;
-      prevTapeT = t;
-      return { ...r, _tapeTime: t };
-    });
+    const ghostDotColor = isDark ? "rgba(148, 163, 184, 0.20)" : "rgba(100, 116, 139, 0.22)";
+    const ghostUwinRingColor = isDark ? "rgba(148, 163, 184, 0.28)" : "rgba(100, 116, 139, 0.30)";
+    const ghostUwinInnerColor = isDark ? "#1e293b" : "#e2e8f0";
+    const ghostVolColor = isDark ? "rgba(148, 163, 184, 0.13)" : "rgba(100, 116, 139, 0.15)";
 
-    const seriesMetaList = [];
-    const addTapePointSeries = (rowsSubset, fillColor, isUwinSeries) => {
+    const mutedRows = timedRows.filter((r) => r._isMuted);
+    const enabledRows = timedRows.filter((r) => !r._isMuted);
+    const mutedMetaByTime = new Map();
+    const activeMetaByTime = new Map();
+    for (const r of mutedRows) mutedMetaByTime.set(r._tapeTime, r);
+    for (const r of enabledRows) activeMetaByTime.set(r._tapeTime, r);
+
+    const toPts = (list) => list.map((r) => ({ time: r._tapeTime, value: Number(r.plotVal.toFixed(4)) }));
+
+    // Layer 1 (bottom z-layer): disabled print types rendered as faded gray background points
+    const mutedNormal = mutedRows.filter((r) => !r.isUwin);
+    if (mutedNormal.length) {
+      const s = tvTapeChart.addLineSeries({
+        color: ghostDotColor,
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 2.8 : 3.4,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      });
+      s.setData(toPts(mutedNormal));
+    }
+    const mutedUwin = mutedRows.filter((r) => r.isUwin);
+    if (mutedUwin.length) {
+      const uPts = toPts(mutedUwin);
+      const outer = tvTapeChart.addLineSeries({
+        color: ghostUwinRingColor,
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 4.8 : 5.6,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      });
+      outer.setData(uPts);
+      const inner = tvTapeChart.addLineSeries({
+        color: ghostUwinInnerColor,
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 2.5 : 3.0,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      });
+      inner.setData(uPts);
+    }
+
+    // Layer 2 (middle z-layer): enabled normal print types
+    const enabledNormal = enabledRows.filter((r) => !r.isUwin);
+    const addNormalSeries = (rowsSubset, fillColor) => {
       if (!rowsSubset.length) return;
-      const points = [];
-      const metaByTime = new Map();
-      for (const r of rowsSubset) {
-        const themeInfo = classifyIssuerTheme(r.issuer);
-        const tenorUse = r.tenor || state.tv.tenor;
-        const val = tvMetricVal(r.spread, tenorUse, themeInfo.recovery, r.effRec);
-        if (val === null || !Number.isFinite(val)) continue;
-        points.push({ time: r._tapeTime, value: Number(val.toFixed(4)) });
-        metaByTime.set(r._tapeTime, { ...r, themeInfo, plotVal: val });
-      }
-      if (!points.length) return;
-      const mobile = isMobileViewport();
-      if (isUwinSeries) {
-        const outer = tvTapeChart.addLineSeries({
-          color: "#ef4444",
-          lineVisible: false,
-          pointMarkersVisible: true,
-          pointMarkersRadius: mobile ? 5.4 : 6.4,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-        });
-        outer.setData(points);
-      }
       const s = tvTapeChart.addLineSeries({
         color: fillColor,
         lineVisible: false,
         pointMarkersVisible: true,
-        pointMarkersRadius: isUwinSeries ? (mobile ? 3.2 : 4.0) : (mobile ? 3.5 : 4.2),
+        pointMarkersRadius: mobile ? 3.5 : 4.2,
         priceLineVisible: false,
         lastValueVisible: false,
         crosshairMarkerVisible: true,
       });
-      s.setData(points);
-      seriesMetaList.push({ series: s, metaByTime, lastPoint: points[points.length - 1] });
+      s.setData(toPts(rowsSubset));
     };
 
     if (multiTenor) {
       const byTenor = new Map();
-      const uwinByTenor = new Map();
-      for (const r of timedRows) {
-        const bucketMap = r.isUwin ? uwinByTenor : byTenor;
-        if (!bucketMap.has(r.tenor)) bucketMap.set(r.tenor, []);
-        bucketMap.get(r.tenor).push(r);
+      for (const r of enabledNormal) {
+        if (!byTenor.has(r.tenor)) byTenor.set(r.tenor, []);
+        byTenor.get(r.tenor).push(r);
       }
       for (const t of TENOR_ORDER) {
         const list = byTenor.get(t);
-        if (list && list.length) addTapePointSeries(list, TV_TENOR_COLORS[t] || "#94a3b8", false);
-      }
-      for (const t of TENOR_ORDER) {
-        const uList = uwinByTenor.get(t);
-        if (uList && uList.length) addTapePointSeries(uList, TV_TENOR_COLORS[t] || "#a855f7", true);
+        if (list && list.length) addNormalSeries(list, TV_TENOR_COLORS[t] || "#94a3b8");
       }
     } else {
       const bySource = new Map();
-      for (const r of timedRows) {
+      for (const r of enabledNormal) {
         if (!bySource.has(r.source)) bySource.set(r.source, []);
         bySource.get(r.source).push(r);
       }
       for (const [srcName, list] of bySource.entries()) {
-        if (srcName === "uwin_unwind") continue;
-        addTapePointSeries(list, SOURCE_COLORS[srcName] || "#94a3b8", false);
-      }
-      const uList = bySource.get("uwin_unwind");
-      if (uList && uList.length) {
-        addTapePointSeries(uList, SOURCE_COLORS.uwin_unwind || "#a855f7", true);
+        addNormalSeries(list, SOURCE_COLORS[srcName] || "#94a3b8");
       }
     }
 
-    // Bottom notional histogram across active tape prints
+    // Layer 3 (top z-layer): high-contrast 3-layer UWIN bullseye beacons
+    const enabledUwin = enabledRows.filter((r) => r.isUwin);
+    if (enabledUwin.length) {
+      const uPts = toPts(enabledUwin);
+      const halo = tvTapeChart.addLineSeries({
+        color: isDark ? "rgba(255, 71, 87, 0.30)" : "rgba(220, 38, 38, 0.24)",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 7.8 : 9.4,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      });
+      halo.setData(uPts);
+      const ring = tvTapeChart.addLineSeries({
+        color: isDark ? "#ff4757" : "#dc2626",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 5.6 : 6.7,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+      });
+      ring.setData(uPts);
+      const core = tvTapeChart.addLineSeries({
+        color: "#fef08a",
+        lineVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: mobile ? 3.0 : 3.6,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: true,
+      });
+      core.setData(uPts);
+    }
+
+    // Locked-width notional histogram across ALL timedRows
     const volPts = [];
     for (const r of timedRows) {
       if (!r.notionalM || r.notionalM <= 0) continue;
-      const col = multiTenor
-        ? TV_TENOR_COLORS[r.tenor] || "#94a3b8"
-        : SOURCE_COLORS[r.source] || "#94a3b8";
+      let vColor;
+      if (r._isMuted) {
+        vColor = ghostVolColor;
+      } else if (r.isUwin) {
+        vColor = isDark ? "rgba(255, 71, 87, 0.72)" : "rgba(220, 38, 38, 0.62)";
+      } else {
+        const col = multiTenor
+          ? TV_TENOR_COLORS[r.tenor] || "#94a3b8"
+          : SOURCE_COLORS[r.source] || "#94a3b8";
+        vColor = `${col}80`;
+      }
       volPts.push({
         time: r._tapeTime,
         value: Number(r.notionalM.toFixed(3)),
-        color: r.isUwin ? "rgba(239, 68, 68, 0.42)" : `${col}80`,
+        color: vColor,
       });
     }
     if (volPts.length) {
@@ -3461,19 +3544,16 @@
 
     tvTapeChart.timeScale().fitContent();
 
-    const defaultRow = timedRows[timedRows.length - 1];
-    const defaultTenor = defaultRow.tenor || state.tv.tenor;
-    const defaultTheme = classifyIssuerTheme(defaultRow.issuer);
-    const defaultMeta = {
-      ...defaultRow,
-      themeInfo: defaultTheme,
-      plotVal: tvMetricVal(defaultRow.spread, defaultTenor, defaultTheme.recovery, defaultRow.effRec),
-    };
+    const defaultMeta = enabledRows.length
+      ? enabledRows[enabledRows.length - 1]
+      : timedRows[timedRows.length - 1];
 
     const renderTapeLegend = (meta) => {
       if (!meta) return;
       const metaTenor = meta.tenor || state.tv.tenor;
-      const col = multiTenor
+      const col = meta._isMuted
+        ? "#64748b"
+        : multiTenor
         ? TV_TENOR_COLORS[metaTenor] || "#94a3b8"
         : SOURCE_COLORS[meta.source] || "#94a3b8";
       const pdVal = computeImpliedDefaultPct(meta.spread, metaTenor, meta.themeInfo.recovery, meta.effRec);
@@ -3484,10 +3564,11 @@
       const tenorBadge = multiTenor
         ? `<span class="tv-tape-tenor" style="background:${col}">${escapeHtml(metaTenor)}</span>`
         : "";
-      const dotCls = meta.isUwin ? "tv-dot is-uwin-dot" : "tv-dot";
+      const dotCls = meta.isUwin && !meta._isMuted ? "tv-dot is-uwin-dot" : "tv-dot";
       const srcTxt = meta.isUwin
         ? `Unwind (UWIN${meta.origExecDate ? ` · Opened ${meta.origExecDate}` : ""})`
         : sourceLabel(meta.source);
+      const mutedNote = meta._isMuted ? `<span class="tv-metric-note">Muted</span>` : "";
       legendEl.innerHTML = `<div class="tv-ohlc-row">
         <span class="${dotCls}" style="background:${col}"></span>
         ${tenorBadge}
@@ -3499,26 +3580,52 @@
         <span>${escapeHtml(cpnTxt)}</span>
         ${pufNote ? `<span class="tv-metric-note">${escapeHtml(pufNote)}</span>` : ""}
         <span>${escapeHtml(srcTxt)}</span>
+        ${mutedNote}
       </div>`;
     };
 
     renderTapeLegend(defaultMeta);
 
+    const activeMetaList = enabledRows;
     tvTapeChart.subscribeCrosshairMove((param) => {
-      if (!param || param.time === undefined || !param.seriesData) {
+      if (!param || param.time === undefined) {
         renderTapeLegend(defaultMeta);
         return;
       }
-      for (const item of seriesMetaList) {
-        if (param.seriesData.has(item.series)) {
-          const hit = item.metaByTime.get(param.time);
-          if (hit) {
-            renderTapeLegend(hit);
+      if (activeMetaList.length > 0) {
+        const exact = activeMetaByTime.get(param.time);
+        if (exact) {
+          renderTapeLegend(exact);
+          return;
+        }
+        const tsApi = tvTapeChart && tvTapeChart.timeScale ? tvTapeChart.timeScale() : null;
+        if (
+          param.point &&
+          Number.isFinite(param.point.x) &&
+          tsApi &&
+          typeof tsApi.timeToCoordinate === "function"
+        ) {
+          let bestMeta = null;
+          let bestDist = 14;
+          for (const m of activeMetaList) {
+            const cx = tsApi.timeToCoordinate(m._tapeTime);
+            if (cx === null || cx === undefined || !Number.isFinite(cx)) continue;
+            const d = Math.abs(cx - param.point.x);
+            if (d <= bestDist) {
+              bestDist = d;
+              bestMeta = m;
+            }
+          }
+          if (bestMeta) {
+            renderTapeLegend(bestMeta);
             return;
           }
         }
+        renderTapeLegend(defaultMeta);
+        return;
       }
-      renderTapeLegend(defaultMeta);
+      const mutedHit = mutedMetaByTime.get(param.time);
+      renderTapeLegend(mutedHit || defaultMeta);
     });
   }
 
